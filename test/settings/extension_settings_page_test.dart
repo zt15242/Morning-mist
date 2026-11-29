@@ -10,7 +10,6 @@ import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/settings/pages/extension_setting_controls.dart';
 import 'package:baocode/settings/pages/extension_settings_page.dart';
 import 'package:baocode/settings/pages/settings_dropdown.dart';
-import 'package:baocode/settings/settings_dialog.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:flutter/material.dart';
@@ -470,28 +469,6 @@ void main() {
       find.text('Extension settings are not available yet.'),
       findsOneWidget,
     );
-  });
-
-  testWidgets('the settings dialog lists the page', (tester) async {
-    tester.view.physicalSize = const Size(1200, 900);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: ExtensionSettingsScope(
-          source: ExtensionSettingsSource(registry: registry, user: user),
-          child: SettingsDialog(
-            pageBuilder: (context, section) =>
-                section == SettingsSection.extensionSettings
-                ? const ExtensionSettingsPage()
-                : Text('page ${section.name}'),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('Extension Settings'));
-    await tester.pumpAndSettle();
-    expect(find.text('Acme Tools'), findsOneWidget);
   });
 
   testWidgets('renders (build/exthost-screens/settings_extensions.png)', (

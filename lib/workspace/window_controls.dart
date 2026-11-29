@@ -62,12 +62,18 @@ abstract final class WindowControls {
   /// GTK ones on `baocode/window`.
   static bool get isDesktop => AppPlatform.isDesktop;
 
-  /// Whether the window is the app's own to draw: Windows, where the header
-  /// carries the menus, the session's tools and the window buttons (see
-  /// workspace/window_header/). Elsewhere the system draws the caption —
-  /// macOS with its traffic lights over a title bar Flutter paints under
-  /// them.
-  static bool get drawsHeader => AppPlatform.isWindows;
+  /// Whether the window is the app's own to draw: Windows and Linux, where
+  /// the header carries the menus, the session's tools and the window
+  /// buttons, at its right on both (see workspace/window_header/). On macOS
+  /// the system draws the caption, its traffic lights over a title bar
+  /// Flutter paints under them.
+  static bool get drawsHeader => AppPlatform.isWindows || AppPlatform.isLinux;
+
+  /// Whether the app itself moves the window by its header and runs its
+  /// buttons: Linux, whose window has no caption of the system's left (see
+  /// linux/runner/my_application.cc). On Windows the system hit-tests the
+  /// header's pixels as its own caption ([setHitTestAreas]).
+  static bool get movesByHeader => AppPlatform.isLinux;
 
   /// How far from the window's top what shows over everything (menus,
   /// popovers, dialogs, quick picks) starts: below the header Windows draws,
@@ -165,11 +171,17 @@ abstract final class WindowControls {
 
   /// Moves the window with the press under way, as a drag on the system's
   /// title bar would: macOS, where the window leaves that to the title bar
-  /// Flutter draws (see title_bar_double_click.dart).
-  static Future<void> dragWindow({int? viewId}) async {
-    if (!handlesTitleDoubleClick) return;
+  /// Flutter draws (see title_bar_double_click.dart), and Linux, by the
+  /// header ([movesByHeader]). There the press is the window manager's
+  /// then, and the view is told of its release [at] the pointer event's
+  /// time.
+  static Future<void> dragWindow({int? viewId, Duration? at}) async {
+    if (!handlesTitleDoubleClick && !movesByHeader) return;
     try {
-      await _of(viewId).invokeMethod<void>('dragWindow');
+      await _of(viewId).invokeMethod<void>(
+        'dragWindow',
+        movesByHeader && at != null ? {'time': at.inMilliseconds} : null,
+      );
     } on MissingPluginException {
       // A host without the channel (e.g. tests).
     }
@@ -183,9 +195,10 @@ abstract final class WindowControls {
 
   /// Does what the system's settings say a double click on the title bar
   /// does: zoom (by default), fill, minimize or nothing (see
-  /// MainFlutterWindow.swift).
+  /// MainFlutterWindow.swift); on Linux, GTK's `gtk-titlebar-double-click`
+  /// (maximize, by default).
   static Future<void> handleTitleDoubleClick({int? viewId}) async {
-    if (!handlesTitleDoubleClick) return;
+    if (!handlesTitleDoubleClick && !movesByHeader) return;
     try {
       await _of(viewId).invokeMethod<void>('handleTitleDoubleClick');
     } on MissingPluginException {
@@ -203,6 +216,7 @@ abstract final class WindowControls {
 
   static final Map<int, ValueNotifier<WindowButton?>> _hovered = {};
   static final Map<int, ValueNotifier<bool>> _maximized = {};
+  static final Map<int, ValueNotifier<double>> _corners = {};
 
   /// [hoveredWindowButton] of [viewId]'s window.
   static ValueNotifier<WindowButton?> hoveredButtonOf(int viewId) =>
@@ -212,12 +226,29 @@ abstract final class WindowControls {
   static ValueNotifier<bool> maximizedOf(int viewId) =>
       _maximized.putIfAbsent(viewId, () => ValueNotifier(false));
 
+  /// How round [viewId]'s window's corners are, for what the app draws to
+  /// keep inside them: GTK draws the frame round on Linux, the view under
+  /// it square (see linux/runner/my_application.cc); 0 while the window
+  /// fills the screen or sits against its edges, and everywhere else.
+  static ValueNotifier<double> roundCornersOf(int viewId) =>
+      _corners.putIfAbsent(viewId, () => ValueNotifier(0));
+
   /// Starts taking what [viewId]'s window reports back: which button the
   /// pointer is over, whether it is maximized (Windows); the menu bar's
   /// commands (macOS). One handler takes both (see [handleEditCommands]).
   static void handleWindowEvents([int viewId = 0]) {
     if (!drawsHeader) return;
     _listen(viewId);
+    if (AppPlatform.isLinux) _askCorners(viewId);
+  }
+
+  static Future<void> _askCorners(int viewId) async {
+    try {
+      final radius = await channelFor(viewId).invokeMethod<num>('corners');
+      roundCornersOf(viewId).value = radius?.toDouble() ?? 0;
+    } on MissingPluginException {
+      // A host without the channel (e.g. tests).
+    }
   }
 
   static void _listen(int viewId) {
@@ -227,6 +258,9 @@ abstract final class WindowControls {
           hoveredButtonOf(viewId).value = _buttonNamed('${call.arguments}');
         case 'maximized':
           maximizedOf(viewId).value = call.arguments == true;
+        case 'corners':
+          roundCornersOf(viewId).value =
+              (call.arguments as num?)?.toDouble() ?? 0;
         case 'editCommand':
           activeViewId = viewId;
           runEditCommand('${call.arguments}');
@@ -246,6 +280,7 @@ abstract final class WindowControls {
     _menuCommands.remove(viewId);
     _hovered.remove(viewId)?.dispose();
     _maximized.remove(viewId)?.dispose();
+    _corners.remove(viewId)?.dispose();
     _channels.remove(viewId);
     _titleBarDrops.remove(viewId);
   }
@@ -291,7 +326,7 @@ abstract final class WindowControls {
     required Rect maximize,
     required Rect close,
   }) async {
-    if (!drawsHeader) return;
+    if (!drawsHeader || movesByHeader) return;
     try {
       await _of(viewId).invokeMethod<void>('setHitTestAreas', {
         'height': height,
@@ -553,7 +588,13 @@ abstract final class WindowControls {
         // A host without the channel (tests).
       }
     }
-    return (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    try {
+      return (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    } on PlatformException {
+      // On Windows, another app holding the clipboard open makes OpenClipboard
+      // fail with ERROR_ACCESS_DENIED (5).
+      return null;
+    }
   }
 
   /// The clipboard's HTML (a web page's, a document's copied), where the

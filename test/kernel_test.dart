@@ -278,6 +278,8 @@ List<String> shown(Transcript transcript) => [
         'diff: $fileName +${lines.length}',
       AgentItem(:final description) => 'agent: $description',
       NoticeItem(:final kind, :final text) => 'notice ${kind.name}: $text',
+      KernelSwitchItem(:final fromKernel, :final toKernel) =>
+        'switch: $fromKernel -> $toKernel',
       PlanItem(:final round, :final status, :final writes) =>
         'plan v$round ${status.name} ×$writes',
       LiveStatusItem(:final label) => 'status: $label',
@@ -1107,6 +1109,55 @@ void main() {
         ]);
         expect(card(transcript).status, CommandStatus.succeeded);
         expect(card(transcript).children, hasLength(2));
+      });
+
+      test('run from a slash command, read as it goes: its lines in its '
+          'card while it works, not shown again once done (#1131)', () {
+        final transcript = Transcript();
+        var seq = 0;
+        final told = <String>[];
+        final translator =
+            ClaudeTranslator(emit: transcript.apply, nextSeq: () => ++seq)
+              ..turnId = '11111111-1111-4111-8111-111111111111'
+              ..onForkedCommand = ((command) => told.add('start $command'))
+              ..onForkedCommandEnded = ((command) => told.add('end $command'));
+        translator.translate(started('a4'));
+        expect(told, ['start forked-command-count-lines']);
+
+        // As the subagent's transcript has them: no parent of the CLI's.
+        Map<String, Object?> line(String uuid, String text) => {
+          'type': 'assistant',
+          'uuid': uuid,
+          'isSidechain': true,
+          'message': {
+            'id': 'msg-$uuid',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': text},
+            ],
+          },
+        };
+        translator.forkedLine(
+          'forked-command-count-lines',
+          line('u1', 'Counting'),
+        );
+        expect(card(transcript).status, CommandStatus.running);
+        expect(card(transcript).children, hasLength(1));
+        translator.forkedLine('forked-command-count-lines', line('u2', '7'));
+        expect(card(transcript).children, hasLength(2));
+
+        translator.translate(ended('a4'));
+        expect(told.last, 'end forked-command-count-lines');
+        translator
+          ..translate(said('forked-command-count-lines', 'Counting'))
+          ..translate(said('forked-command-count-lines', '7'))
+          ..translate(said(null, 'a.py has 7 lines.'));
+        expect(card(transcript).status, CommandStatus.succeeded);
+        expect(card(transcript).children, hasLength(2));
+        expect(shown(transcript), [
+          'agent: /count-lines',
+          'text: a.py has 7 lines.',
+        ]);
       });
 
       test(
@@ -3942,6 +3993,81 @@ void main() {
       kernel.dispose();
     });
 
+    test('out of view, a process with jobs scheduled is kept until they are '
+        'deleted, a loop\'s round until it comes (#994)', () async {
+      final cli = FakeCli();
+      final (:kernel, transcript: _, events: _) = claude(cli);
+      const result = {
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+      };
+      Future<void> called(
+        String turn,
+        String call,
+        String tool,
+        Map<String, Object?> input, {
+        Map<String, Object?>? answered,
+      }) async {
+        kernel.send(KernelTurn(id: turn, text: 'schedule it'));
+        await pumpEventQueue();
+        cli
+          ..push({
+            'type': 'assistant',
+            'parent_tool_use_id': null,
+            'message': {
+              'id': 'msg-$call',
+              'role': 'assistant',
+              'content': [
+                {'type': 'tool_use', 'id': call, 'name': tool, 'input': input},
+              ],
+            },
+          })
+          ..push({
+            'type': 'user',
+            'parent_tool_use_id': null,
+            'message': {
+              'role': 'user',
+              'content': [
+                {'type': 'tool_result', 'tool_use_id': call, 'content': 'ok'},
+              ],
+            },
+            'tool_use_result': ?answered,
+          })
+          ..push(result);
+        await pumpEventQueue();
+      }
+
+      await called(
+        'u1',
+        'toolu_1',
+        'CronCreate',
+        {'cron': '0 23 * * *', 'prompt': 'report', 'recurring': false},
+        answered: {'id': 'job1'},
+      );
+      kernel.release();
+      expect(cli.closed, isFalse, reason: 'its job comes at 23:00');
+      await called('u2', 'toolu_2', 'CronDelete', {'id': 'job1'});
+      kernel.release();
+      expect(cli.closed, isTrue);
+
+      cli.closed = false;
+      await called('u3', 'toolu_3', 'ScheduleWakeup', {
+        'delaySeconds': 1200,
+        'prompt': '/loop check',
+      });
+      kernel.release();
+      expect(cli.closed, isFalse, reason: 'the next round is to come');
+      // The round comes: a prompt of the CLI's own.
+      cli
+        ..push({'type': 'system', 'subtype': 'status', 'status': 'requesting'})
+        ..push(result);
+      await pumpEventQueue();
+      kernel.release();
+      expect(cli.closed, isTrue);
+      kernel.dispose();
+    });
+
     test(
       'renamed in the CLI (/rename): told; the names sent, not (#171)',
       () async {
@@ -5505,6 +5631,174 @@ void main() {
           kernel.dispose();
         },
       );
+
+      test(
+        'on Antigravity ACP, no quota is fetched and Claude limits are hidden',
+        () async {
+          final cli = FakeCli(answers: {'get_usage': usage});
+          final claudeSession = claude(cli);
+          await claudeSession.kernel.refreshUsage();
+          await pumpEventQueue();
+          expect(claudeSession.kernel.accountLimits, isNotEmpty);
+
+          final providers = ModelProviders.memory(
+            providers: [
+              ModelProvider.fromJson({
+                'id': 'agy',
+                'name': 'Antigravity',
+                'protocol': 'antigravity-cli',
+                'models': [
+                  {'id': 'gemini-3-pro'},
+                ],
+              })!,
+            ],
+          );
+          final launches = <ClaudeLaunch>[];
+          final agyKernel = ClaudeCodeKernel(
+            MockKernels.claudeCode,
+            const KernelContext(
+              cwd: '/p',
+              settings: {'model': '@agy/gemini-3-pro'},
+            ),
+            providers: providers,
+            start: (launch) async {
+              launches.add(launch);
+              return FakeCli();
+            },
+          );
+          final transcript = Transcript();
+          agyKernel.events.listen(transcript.apply);
+
+          expect(agyKernel.accountLimits, isEmpty);
+          await agyKernel.refreshUsage();
+          await pumpEventQueue();
+          expect(launches, isEmpty);
+          expect(agyKernel.accountLimits, isEmpty);
+          expect(transcript.stats!.limits, isEmpty);
+          expect(transcript.stats!.limitsState, LimitsState.idle);
+
+          agyKernel.dispose();
+          claudeSession.kernel.dispose();
+        },
+      );
+
+      test(
+        'on Antigravity ACP, live context_usage updates during a turn and supersedes stale totals',
+        () async {
+          final providers = ModelProviders.memory(
+            providers: [
+              ModelProvider.fromJson({
+                'id': 'agy',
+                'name': 'Antigravity',
+                'protocol': 'antigravity-cli',
+                'models': [
+                  {'id': 'gemini-4-neon', 'contextWindow': 400000},
+                ],
+              })!,
+            ],
+          );
+          final answers = <String, Map<String, Object?>>{
+            'get_context_usage': {
+              'totalTokens': 0,
+              'maxTokens': 400000,
+              'categories': [
+                {'name': 'Free space', 'tokens': 400000, 'kind': 'free'},
+              ],
+            },
+          };
+          final cli = FakeCli(answers: answers);
+          final session = SessionRecord(
+            id: 's-agy',
+            cwd: '/p',
+            title: 'mixed',
+            updatedAt: DateTime(2026),
+          );
+          final agyKernel = ClaudeCodeKernel(
+            MockKernels.claudeCode,
+            KernelContext(
+              cwd: '/p',
+              resume: session,
+              settings: const {'model': '@agy/gemini-4-neon'},
+            ),
+            providers: providers,
+            start: (_) async => cli,
+            // Replayed history from an earlier Claude turn sets a stale _toldContext.
+            readHistory: (_) async => [
+              {
+                'type': 'assistant',
+                'parent_tool_use_id': null,
+                'message': {
+                  'id': 'msg_prev',
+                  'model': 'claude-sonnet-5',
+                  'role': 'assistant',
+                  'content': const [],
+                  'usage': {'input_tokens': 50000, 'output_tokens': 500},
+                },
+              },
+            ],
+          );
+          final transcript = Transcript();
+          agyKernel.events.listen(transcript.apply);
+
+          agyKernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+          await pumpEventQueue();
+          // Launching on Antigravity ACP supersedes the stale Claude total with agy's count.
+          expect(transcript.usage!.used, 0);
+          expect(transcript.usage!.window, 400000);
+
+          // Live context_usage from agy updates immediately mid-turn.
+          cli.push({
+            'type': 'system',
+            'subtype': 'context_usage',
+            'usage': {
+              'totalTokens': 9800,
+              'maxTokens': 1048576,
+              'categories': [
+                {'name': 'System prompt', 'tokens': 8000, 'kind': 'used'},
+                {'name': 'Messages', 'tokens': 1800, 'kind': 'used'},
+                {'name': 'Free space', 'tokens': 1038776, 'kind': 'free'},
+              ],
+            },
+          });
+          await pumpEventQueue();
+          expect(transcript.usage!.used, 9800);
+          expect(transcript.usage!.window, 1048576);
+
+          // A second mid-turn update refreshes again before result.
+          cli.push({
+            'type': 'system',
+            'subtype': 'context_usage',
+            'usage': {
+              'totalTokens': 15200,
+              'maxTokens': 1048576,
+              'categories': [
+                {'name': 'System prompt', 'tokens': 8000, 'kind': 'used'},
+                {'name': 'Messages', 'tokens': 7200, 'kind': 'used'},
+                {'name': 'Free space', 'tokens': 1033376, 'kind': 'free'},
+              ],
+            },
+          });
+          await pumpEventQueue();
+          expect(transcript.usage!.used, 15200);
+
+          // Turn end refreshes final breakdown and still supersedes any stale total.
+          answers['get_context_usage'] = {
+            'totalTokens': 16000,
+            'maxTokens': 1048576,
+            'categories': [
+              {'name': 'System prompt', 'tokens': 8000, 'kind': 'used'},
+              {'name': 'Messages', 'tokens': 8000, 'kind': 'used'},
+              {'name': 'Free space', 'tokens': 1032576, 'kind': 'free'},
+            ],
+          };
+          cli.push({'type': 'result', 'subtype': 'success'});
+          await pumpEventQueue();
+          expect(transcript.usage!.used, 16000);
+          expect(transcript.usage!.window, 1048576);
+
+          agyKernel.dispose();
+        },
+      );
     });
 
     test('one that exits while starting says what it printed', () async {
@@ -5708,7 +6002,7 @@ void main() {
               },
               model('opus', 'claude-opus-4-6', ['low', 'high']),
               model('opus[1m]', 'claude-opus-4-6[1m]', ['low', 'high']),
-              model('fable[1m]', 'claude-fable-5-1', ['low', 'max']),
+              model('fable[1m]', 'claude-fable-5-2', ['low', 'max']),
               model('haiku', 'claude-haiku-4-5'),
             ],
           },

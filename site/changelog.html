@@ -30,6 +30,110 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.0.10">
+    <h2 class="plain"><a href="#v2.0.10">2.0.10</a></h2>
+    <p>This release introduces end-to-end encrypted live remote screen preview and control from your phone, a sidebar &quot;Recent attention&quot; popover, a major Antigravity ACP upgrade (native Plan mode, remote SSH, Bots, auto memory, Swarm/background tasks, and web search source icons), Gemini-compatible API support, plugin UI slots, terminal and SSH upgrades, and broad UI responsiveness improvements.</p>
+    <p>New</p>
+    <ul>
+    <li>Phone remote screen: preview and control your desktop screen from your phone over E2EE, with local-first input yield on Windows and hardware cursor compositing on Linux X11.</li>
+    <li>Sidebar &quot;Recent attention&quot;: a new bell popover gathers conversations awaiting approval, answers, or plan confirmation, unread replies, and recently completed chats across local and remote hosts, with one-click &quot;Mark all read&quot; and direct jump.</li>
+    <li>Antigravity ACP upgrade: adds native Plan mode, remote SSH support, Bot/group chat support, Claude auto memory, background tasks and subagents wired into the Activity Strip, web search result summaries with source site favicons, and lossless cross-kernel handoff.</li>
+    <li>Mobile link &amp; queue sync: queued AI messages and edit/cancel controls stay in sync with mobile; relay connections eliminate the 3-second startup delay and self-heal wedged endpoints.</li>
+    <li>Models &amp; Git: adds a Gemini-compatible protocol (<code>/v1beta</code> endpoint), customizable Git commit message generation rules in settings, periodic auto-fetch for remote updates, and pull-then-push recovery on non-fast-forward push rejections.</li>
+    <li>Chat &amp; Editor: adds live tail (<code>tail -f</code>) monitoring mode in the editor, kernel switch indicators, session index search, nested delegated sub-conversations in the sidebar, right-click word-wrap toggling for overflowing code blocks and tables, and declarative plugin UI slots above the prompt.</li>
+    <li>Terminal &amp; Remote SSH: adds copy-on-selection, <code>Shift+Insert</code> paste, and safe shell-escaped file/folder drops in the terminal; replaces the remote quick pick with a new Remote Host dialog, projects local user skills to remote SSH kernels, and adds <code>session_rename</code> to rename other conversations.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Major UI responsiveness pass: moves blocking I/O, transcript/swarm polling, archive work, and Windows shell actions off the main UI thread.</li>
+    <li>Chat polish: full previews for queued messages with preserved order when editing, image and rich-chip preservation on copy, cancellable prompt enhancement, directory browsing and remote <code>~/</code> resolution in <code>@</code> mentions, and stacked first-character todo badges while folded.</li>
+    <li>Remote SSH reliability: multiplexes jump hosts, prevents OTP reconnect loops, auto-dismisses expired prompts, rebuilds gone sessions in place, and prunes old <code>baocode-server</code> builds asynchronously.</li>
+    <li>Platform polish: rounded window corners on Linux, control characters shown as symbols in the editor without breaking line height, and Unicode 15 grapheme widths in the terminal.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Keeps the context window indicator in sync after switching models or context sizes, fixes cold <code>/compact</code> usage reporting, and resets list layout offsets when rows change above the viewport.</li>
+    <li>Prevents concurrent Antigravity ACP child tool calls from splitting main replies or leaking into the main feed, preserves chronological Swarm replay order, and queues mid-turn messages cleanly while foreground tools run.</li>
+    <li>Prevents remote SSH channel overflows with byte-level ACKs and stream coalescing, stops dropping agent-message or titled sessions on scan, plays Windows notification sounds off the UI thread, and dismisses the model welcome dialog when opening settings.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.9">
+    <h2 class="plain"><a href="#v2.0.9">2.0.9</a></h2>
+    <p>This release draws the app's own header on Linux, lets Antigravity ask you questions and no longer takes its long commands for a hang, and folds a <code>&lt;details&gt;</code> written on one line.</p>
+    <p>New</p>
+    <ul>
+    <li>Linux: the top of the window is the app's own header, as on Windows; drag its empty part to move the window, and a double click maximizes or minimizes as the system is set.</li>
+    <li>Antigravity: its questions come to you as question cards, its subagents' too.</li>
+    <li>Antigravity: its checklist of steps shows as tasks, and a message sent mid-turn goes to it at once instead of waiting for the turn to end.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Antigravity: calls to BaoCode's own MCP tools (browser, sessions…) show what they returned instead of &quot;(no output)&quot;, and MCP tools it calls through <code>call_mcp_tool</code> are shown and approved as MCP tools, not as Bash commands.</li>
+    <li>A <code>&lt;details&gt;&lt;summary&gt;…&lt;/summary&gt;</code> written on one line folds, as does one written whole on one line, its <code>&lt;/details&gt;</code> too; a long reply is no longer cut inside one.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Antigravity: commands and MCP calls that run long are no longer taken for a hang and restarted; if it doesn't honor Stop within 15 seconds, its process is ended, so Stop still works.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.8">
+    <h2 class="plain"><a href="#v2.0.8">2.0.8</a></h2>
+    <p>This release greets new users with a demo conversation, lets you drag upstreams and their models into your own order, makes deleting undoable, and lifts the size cap on files to and from the phone.</p>
+    <p>New</p>
+    <ul>
+    <li>On first launch with no project yet, a ~/BaoCode project is set up and a demo conversation plays in it: web search, subagents, edits, tests and a picture made, none of it really run. Show the Demo Conversation in Ctrl+P plays it again.</li>
+    <li>Settings → Models: drag upstreams, and the models in each, into your own order; the model picker and every model menu follow it.</li>
+    <li>Deleting agents, removing a project from the list and deleting a workspace no longer ask first: they are hidden at once, with Undo at the bottom left for 5 seconds.</li>
+    <li>Files to and from the phone go in pieces, with no 8 MB cap.</li>
+    <li>The built-in core honors CLAUDE_AUTOCOMPACT_PCT_OVERRIDE to compact earlier.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>File edits show folded to one line by default, opening to the diff; Settings → Appearance switches back to the card.</li>
+    <li>The conversation is 1040 wide by default; 720 is still the narrowest.</li>
+    <li>More than three background tasks are no longer folded by default.</li>
+    <li>With no model set up, the model welcome no longer pops up by itself: the banner and button below the conversation open it.</li>
+    <li>Pictures made in past conversations still show with the image model turned off.</li>
+    <li>In a multi-folder workspace, the commit panel lists only the repository picked in the Git log.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Antigravity: session info updates no longer overwrite an existing title.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.7">
+    <h2 class="plain"><a href="#v2.0.7">2.0.7</a></h2>
+    <p>This release lets you copy, quote or ask by the way about text selected in the conversation, frees the chat grid from its 2×2, runs a stopped or failed last turn again in one click, and fixes several issues on Linux and Windows.</p>
+    <p>New</p>
+    <ul>
+    <li>Text selected in the conversation gets a bar over it: Copy, Quote (into the message being written, as a tag) and By the Way.</li>
+    <li>The chat grid is no longer a fixed 2×2: split panes along rows or columns, as many as the window has room for.</li>
+    <li>A stopped or failed last turn has a Run this turn again button; the model can be changed first, and as with an edit you're asked whether the files it changed go back.</li>
+    <li>The agent suggests two to four replies; hold ⌘ or Ctrl while clicking to pick several and send them together.</li>
+    <li>Images sent are kept as files and the agent is told where, so it can upload or attach the very one you sent.</li>
+    <li>The conversation's files page has Open in Terminal.</li>
+    <li>A model that failed its test: click Failed to copy the error, or use Copy Error in the row's menu.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>A skill run from a slash command (such as /code-review) shows its work as it goes instead of staying empty until done.</li>
+    <li>Messages queued behind a running turn go back into the composer when the app quits, kept for the next run.</li>
+    <li>A conversation with scheduled jobs or a loop waiting keeps its process when you switch away, so they come on time.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>The selection bar showing on only every other selection.</li>
+    <li>A message's editor opening off its message when Interface Size isn't 100%, or going out of view in a short window.</li>
+    <li>Windows: closing the window with no tray icon up minimizes it instead of leaving the app running out of reach; PowerShell Store execution aliases are recognized.</li>
+    <li>Windows: Ctrl+Y redoes in the markdown editor and the composer.</li>
+    <li>Linux: the package declares its GL libraries, fixing a crash at start on minimal desktops; a certificate bundle with stray bytes no longer drops every certificate; code fonts stay monospaced under CJK locales.</li>
+    <li>Suggested replies with inline code in them no longer all show as plain text.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.0.6">
     <h2 class="plain"><a href="#v2.0.6">2.0.6</a></h2>
     <p>This release adds the Antigravity ACP upstream, so one conversation can move between its models and other upstreams', opens files picked in the search palette or a terminal in the chat's side panel, and fixes PDFs failing on OpenAI upstreams.</p>
