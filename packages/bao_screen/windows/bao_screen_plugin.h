@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -19,6 +20,7 @@
 
 #include "dxgi_capture.h"
 #include "mf_h264_decoder.h"
+#include "vdd_client.h"
 #include "win_input.h"
 
 namespace bao_screen {
@@ -54,11 +56,21 @@ class BaoScreenPlugin : public flutter::Plugin {
                             int32_t* out_width,
                             int32_t* out_height,
                             std::string* error_out);
-  void StopCaptureInternal();
+  void StopCaptureInternal(bool notify_dart = true);
   void CaptureLoop(CaptureConfig cfg, WinDisplayInfo target_display);
 
   void PostEncodedFrameToUiThread(std::vector<uint8_t> packet, bool is_idr);
   void DrainEncodedFramesOnUiThread();
+  struct UiDispatchState {
+    std::mutex mutex;
+    bool alive = true;
+    HWND msg_hwnd = nullptr;
+    std::deque<std::function<void()>> callbacks;
+  };
+
+  static void PostUiCallback(const std::shared_ptr<UiDispatchState>& dispatch,
+                             std::function<void()> fn);
+  void DrainUiCallbacksOnUiThread();
 
   bool CreateMessageWindow();
   void DestroyMessageWindow();
@@ -89,6 +101,8 @@ class BaoScreenPlugin : public flutter::Plugin {
       control_channel_;
 
   HWND msg_hwnd_ = nullptr;
+  std::shared_ptr<UiDispatchState> ui_dispatch_ =
+      std::make_shared<UiDispatchState>();
   std::mutex queue_mutex_;
   std::deque<std::vector<uint8_t>> pending_frames_;
 
@@ -109,6 +123,7 @@ class BaoScreenPlugin : public flutter::Plugin {
   std::atomic<bool> hook_anchor_valid_{false};
   std::atomic<int32_t> hook_anchor_x_{0};
   std::atomic<int32_t> hook_anchor_y_{0};
+  std::atomic<uint64_t> hook_anchor_ms_{0};
   bool local_yield_notified_ = false;
 
   std::mutex displays_mutex_;

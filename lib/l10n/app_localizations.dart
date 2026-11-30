@@ -7016,6 +7016,12 @@ abstract class AppLocalizations {
   /// **'Unable to open \'{name}\' in its default app.'**
   String openInDefaultAppFailed(String name);
 
+  /// No description provided for @revealInFileManagerFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to show \'{name}\' in {manager}.'**
+  String revealInFileManagerFailed(String name, String manager);
+
   /// No description provided for @placeholderTryAgain.
   ///
   /// In en, this message translates to:
@@ -10245,6 +10251,18 @@ abstract class AppLocalizations {
   /// **'e.g. .git, node_modules, *.log'**
   String get explorerExcludeSettingPlaceholder;
 
+  /// No description provided for @explorerCompactFoldersSetting.
+  ///
+  /// In en, this message translates to:
+  /// **'Compact folders'**
+  String get explorerCompactFoldersSetting;
+
+  /// No description provided for @explorerCompactFoldersSettingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)'**
+  String get explorerCompactFoldersSettingDescription;
+
   /// No description provided for @gitAutoFetchSetting.
   ///
   /// In en, this message translates to:
@@ -10302,7 +10320,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsGeneralKeywords.
   ///
   /// In en, this message translates to:
-  /// **'git commit message prompt rules attribution window ide claude'**
+  /// **'git commit message prompt rules attribution window ide claude compact folders explorer'**
   String get settingsGeneralKeywords;
 
   /// No description provided for @claudePathSetting.
@@ -11991,6 +12009,12 @@ abstract class AppLocalizations {
   /// **'Signed in: {count} models'**
   String agySignedIn(int count);
 
+  /// No description provided for @agySignedInAs.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed in as {account} · {count} models'**
+  String agySignedInAs(String account, int count);
+
   /// No description provided for @agyNotSignedIn.
   ///
   /// In en, this message translates to:
@@ -13550,6 +13574,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Each agent in the sidebar ends with when it last did something. Off: only its hover tells it.'**
   String get appearanceSettingsSidebarTimesDescription;
+
+  /// No description provided for @appearanceSettingsMessageTimes.
+  ///
+  /// In en, this message translates to:
+  /// **'Message Times'**
+  String get appearanceSettingsMessageTimes;
+
+  /// No description provided for @appearanceSettingsMessageTimesDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Show when each message and reply was sent, and date dividers across days. Hover or click a time for the full date and time.'**
+  String get appearanceSettingsMessageTimesDescription;
+
+  /// A full date with year for a chat date divider: month is 1 to 12.
+  ///
+  /// In en, this message translates to:
+  /// **'{month, select, 1{Jan {day}, {year}} 2{Feb {day}, {year}} 3{Mar {day}, {year}} 4{Apr {day}, {year}} 5{May {day}, {year}} 6{Jun {day}, {year}} 7{Jul {day}, {year}} 8{Aug {day}, {year}} 9{Sep {day}, {year}} 10{Oct {day}, {year}} 11{Nov {day}, {year}} 12{Dec {day}, {year}} other{{year}-{month}-{day}}}'**
+  String chatDateYearMonthDay(int year, String month, int day);
 
   /// No description provided for @appearanceSettingsMinimapGlass.
   ///
@@ -15764,6 +15806,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No public address yet: check again once this computer is online, or forward the port to it if it is behind a router.'**
   String get mobileDirectAddressNone;
+
+  /// No description provided for @mobilePortmap.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic Port Mapping'**
+  String get mobilePortmap;
+
+  /// No description provided for @mobilePortmapDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask the router to map a port over UPnP, NAT-PMP, or PCP. Turn off if you already configured static port forwarding.'**
+  String get mobilePortmapDescription;
+
+  /// No description provided for @mobilePublicAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Public Address or DDNS'**
+  String get mobilePublicAddress;
+
+  /// No description provided for @mobilePublicAddressDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional public IP or domain name (e.g. home.example.com or 203.0.113.7:47100). If the port is omitted, the direct port is used.'**
+  String get mobilePublicAddressDescription;
+
+  /// No description provided for @mobilePublicAddressInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an IPv4, [IPv6], or domain name, with an optional port (1–65535).'**
+  String get mobilePublicAddressInvalid;
 
   /// No description provided for @mobileStatusDirect.
   ///
@@ -18613,6 +18685,12 @@ abstract class AppLocalizations {
   /// **'Signing in was cancelled.'**
   String get remoteFailCancelled;
 
+  /// No description provided for @remoteFailSignInRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign-in is required to reconnect (such as a verification code or password). Click Retry when ready.'**
+  String get remoteFailSignInRequired;
+
   /// No description provided for @remoteFailHostKey.
   ///
   /// In en, this message translates to:
@@ -20605,6 +20683,12 @@ abstract class AppLocalizations {
   /// **'{count} paths'**
   String gitLogPathCount(int count);
 
+  /// No description provided for @gitLogBranchCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} branches'**
+  String gitLogBranchCount(int count);
+
   /// No description provided for @gitLogLinesOf.
   ///
   /// In en, this message translates to:
@@ -20766,6 +20850,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Show Only This in the Log'**
   String get gitBranchShowOnly;
+
+  /// No description provided for @gitBranchAddToLog.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to Log Filter'**
+  String get gitBranchAddToLog;
+
+  /// No description provided for @gitBranchRemoveFromLog.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove from Log Filter'**
+  String get gitBranchRemoveFromLog;
 
   /// No description provided for @gitBranchDelete.
   ///
@@ -22254,6 +22350,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{read} read · {written} written'**
   String ustatCacheDetail(String read, String written);
+
+  /// No description provided for @ustatCacheUnreported.
+  ///
+  /// In en, this message translates to:
+  /// **'Not reported'**
+  String get ustatCacheUnreported;
 
   /// No description provided for @ustatFirstToken.
   ///
@@ -26654,6 +26756,66 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Granted'**
   String get mobileScreenPermissionGranted;
+
+  /// No description provided for @mobileScreenVirtualDisplay.
+  ///
+  /// In en, this message translates to:
+  /// **'Headless Virtual Display'**
+  String get mobileScreenVirtualDisplay;
+
+  /// No description provided for @mobileScreenVirtualDisplayDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatically enables a virtual monitor when this Windows PC has no physical display connected, and disables it once remote viewing ends.'**
+  String get mobileScreenVirtualDisplayDescription;
+
+  /// No description provided for @mobileScreenVirtualDisplayInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Install'**
+  String get mobileScreenVirtualDisplayInstall;
+
+  /// No description provided for @mobileScreenVirtualDisplayInstalling.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing...'**
+  String get mobileScreenVirtualDisplayInstalling;
+
+  /// No description provided for @mobileScreenVirtualDisplayRepair.
+  ///
+  /// In en, this message translates to:
+  /// **'Reinstall Service'**
+  String get mobileScreenVirtualDisplayRepair;
+
+  /// No description provided for @mobileScreenVirtualDisplayUninstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Uninstall'**
+  String get mobileScreenVirtualDisplayUninstall;
+
+  /// No description provided for @mobileScreenVirtualDisplayUninstalling.
+  ///
+  /// In en, this message translates to:
+  /// **'Uninstalling...'**
+  String get mobileScreenVirtualDisplayUninstalling;
+
+  /// No description provided for @mobileScreenVirtualDisplayActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Active'**
+  String get mobileScreenVirtualDisplayActive;
+
+  /// No description provided for @mobileScreenVirtualDisplayStandby.
+  ///
+  /// In en, this message translates to:
+  /// **'Standby'**
+  String get mobileScreenVirtualDisplayStandby;
+
+  /// No description provided for @mobileScreenVirtualDisplayError.
+  ///
+  /// In en, this message translates to:
+  /// **'Virtual display action failed: {error}'**
+  String mobileScreenVirtualDisplayError(String error);
 
   /// No description provided for @mobileScreenOpenSettings.
   ///

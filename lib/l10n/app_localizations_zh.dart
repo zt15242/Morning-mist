@@ -4001,6 +4001,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String revealInFileManagerFailed(String name, String manager) {
+    return '无法在$manager中显示“$name”。';
+  }
+
+  @override
   String get placeholderTryAgain => '重试';
 
   @override
@@ -5975,6 +5980,13 @@ class AppLocalizationsZh extends AppLocalizations {
       '例如 .git, node_modules, *.log';
 
   @override
+  String get explorerCompactFoldersSetting => '折叠单子文件夹';
+
+  @override
+  String get explorerCompactFoldersSettingDescription =>
+      '以紧凑形式显示文件夹，将仅包含单个子文件夹的层级合并为一行（例如 java/com/example）。（explorer.compactFolders）';
+
+  @override
   String get gitAutoFetchSetting => 'Git 自动获取';
 
   @override
@@ -6010,7 +6022,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsGeneralKeywords =>
-      'git 提交信息 提示词 规则 署名 窗口 排除 ide claude commit message prompt';
+      'git 提交信息 提示词 规则 署名 窗口 排除 折叠 文件夹 目录 ide claude commit message prompt compact folders';
 
   @override
   String get claudePathSetting => '路径';
@@ -6984,6 +6996,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String agySignedInAs(String account, int count) {
+    return '已登录：$account · $count 个模型';
+  }
+
+  @override
   String get agyNotSignedIn => '未登录';
 
   @override
@@ -7901,6 +7918,18 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get appearanceSettingsSidebarTimesDescription =>
       '在侧边栏每个智能体的右侧显示它最后一次活动的时间。关闭后只在鼠标悬停时显示。';
+
+  @override
+  String get appearanceSettingsMessageTimes => '显示消息时间';
+
+  @override
+  String get appearanceSettingsMessageTimesDescription =>
+      '在对话中的用户消息和助手回复旁显示发送时间，并在跨天对话中插入日期分隔线。悬停或点击时间可查看完整日期时间。';
+
+  @override
+  String chatDateYearMonthDay(int year, String month, int day) {
+    return '$year年$month月$day日';
+  }
 
   @override
   String get appearanceSettingsMinimapGlass => '液态玻璃不透明度';
@@ -9232,6 +9261,24 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get mobileDirectAddressNone => '还没有公网地址：电脑上线后再看；在路由器后面的话，需要把端口转发过来。';
+
+  @override
+  String get mobilePortmap => '自动端口映射';
+
+  @override
+  String get mobilePortmapDescription =>
+      '通过 UPnP、NAT-PMP 或 PCP 向路由器自动申请端口映射。已在路由器上手动配置静态端口转发时可以关闭。';
+
+  @override
+  String get mobilePublicAddress => '公网地址 / DDNS';
+
+  @override
+  String get mobilePublicAddressDescription =>
+      '可选，填写公网 IP 或动态域名（如 home.example.com 或 203.0.113.7:47100）。省略端口时默认使用直连端口。';
+
+  @override
+  String get mobilePublicAddressInvalid =>
+      '请填写合法的 IPv4、[IPv6] 或域名，端口可选（1–65535）。';
 
   @override
   String get mobileStatusDirect => '已开启 · 仅直连';
@@ -10828,6 +10875,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get remoteFailCancelled => '已取消登录。';
 
   @override
+  String get remoteFailSignInRequired => '需要重新验证（如动态验证码或密码）才能继续连接，请点击重试。';
+
+  @override
   String get remoteFailHostKey =>
       '服务器的指纹未知，而你的 ssh 配置要求不自动接受新指纹（StrictHostKeyChecking）。';
 
@@ -12004,6 +12054,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String gitLogBranchCount(int count) {
+    return '$count 个分支';
+  }
+
+  @override
   String gitLogLinesOf(String file, int start, int end) {
     return '$file：第 $start–$end 行';
   }
@@ -12103,6 +12158,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get gitBranchShowOnly => '日志里只看它';
+
+  @override
+  String get gitBranchAddToLog => '加入日志筛选';
+
+  @override
+  String get gitBranchRemoveFromLog => '从日志筛选中移除';
 
   @override
   String get gitBranchDelete => '删除';
@@ -12953,6 +13014,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String ustatCacheDetail(String read, String written) {
     return '读 $read · 写 $written';
   }
+
+  @override
+  String get ustatCacheUnreported => '未回报';
 
   @override
   String get ustatFirstToken => '首字耗时';
@@ -15593,6 +15657,39 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get mobileScreenPermissionGranted => '已授权';
+
+  @override
+  String get mobileScreenVirtualDisplay => '无显示器自动虚拟屏';
+
+  @override
+  String get mobileScreenVirtualDisplayDescription =>
+      '当这台 Windows 电脑未连接物理显示器时自动启用虚拟屏，远程查看结束后自动关闭。';
+
+  @override
+  String get mobileScreenVirtualDisplayInstall => '安装驱动';
+
+  @override
+  String get mobileScreenVirtualDisplayInstalling => '安装中…';
+
+  @override
+  String get mobileScreenVirtualDisplayRepair => '修复服务';
+
+  @override
+  String get mobileScreenVirtualDisplayUninstall => '卸载';
+
+  @override
+  String get mobileScreenVirtualDisplayUninstalling => '卸载中…';
+
+  @override
+  String get mobileScreenVirtualDisplayActive => '运行中';
+
+  @override
+  String get mobileScreenVirtualDisplayStandby => '待机中';
+
+  @override
+  String mobileScreenVirtualDisplayError(String error) {
+    return '虚拟显示器操作失败：$error';
+  }
 
   @override
   String get mobileScreenOpenSettings => '前往系统设置';

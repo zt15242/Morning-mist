@@ -53,6 +53,98 @@ class _FakeBaoScreenHost extends BaoScreenHost {
   final List<Uint8List> injectedInputs = [];
   final List<ScreenPermissionKind> openedSettings = [];
 
+  VirtualDisplayStatus virtualDisplayStatus = VirtualDisplayStatus.unsupported;
+  final List<bool> virtualDisplayToggleCalls = [];
+  final List<String> virtualDisplayInstallDirs = [];
+  int virtualDisplayUninstallCalls = 0;
+  void Function(bool enabled)? onSetVirtualDisplayEnabled;
+
+  List<ScreenDisplayMode> displayModes = const [
+    ScreenDisplayMode(width: 2560, height: 1440, refreshHz: 60, current: true),
+    ScreenDisplayMode(width: 1920, height: 1080, refreshHz: 60),
+    ScreenDisplayMode(width: 1366, height: 768, refreshHz: 60),
+  ];
+  final List<({int displayId, int width, int height})> setResolutionCalls = [];
+  bool setResolutionResult = true;
+
+  @override
+  Future<List<ScreenDisplayMode>> listDisplayModes(int displayId) async =>
+      displayModes;
+
+  @override
+  Future<bool> setDisplayResolution({
+    required int displayId,
+    required int width,
+    required int height,
+  }) async {
+    setResolutionCalls.add((
+      displayId: displayId,
+      width: width,
+      height: height,
+    ));
+    if (!setResolutionResult) return false;
+    displayModes = [
+      for (final m in displayModes)
+        ScreenDisplayMode(
+          width: m.width,
+          height: m.height,
+          scale: m.scale,
+          refreshHz: m.refreshHz,
+          current: m.width == width && m.height == height,
+        ),
+    ];
+    displays = [
+      for (final d in displays)
+        if (d.id == displayId) d.copyWith(width: width, height: height) else d,
+    ];
+    return true;
+  }
+
+  @override
+  Future<VirtualDisplayStatus> getVirtualDisplayStatus() async =>
+      virtualDisplayStatus;
+
+  @override
+  Future<VirtualDisplayActionResult> installVirtualDisplay({
+    required String driverDir,
+  }) async {
+    virtualDisplayInstallDirs.add(driverDir);
+    virtualDisplayStatus = const VirtualDisplayStatus(
+      supported: true,
+      installed: true,
+      serviceRunning: true,
+      enabled: false,
+    );
+    return const VirtualDisplayActionResult(ok: true);
+  }
+
+  @override
+  Future<VirtualDisplayActionResult> uninstallVirtualDisplay() async {
+    virtualDisplayUninstallCalls++;
+    virtualDisplayStatus = const VirtualDisplayStatus(
+      supported: true,
+      installed: false,
+      serviceRunning: false,
+      enabled: false,
+    );
+    return const VirtualDisplayActionResult(ok: true);
+  }
+
+  @override
+  Future<VirtualDisplayActionResult> setVirtualDisplayEnabled(
+    bool enabled,
+  ) async {
+    virtualDisplayToggleCalls.add(enabled);
+    virtualDisplayStatus = VirtualDisplayStatus(
+      supported: true,
+      installed: virtualDisplayStatus.installed,
+      serviceRunning: virtualDisplayStatus.serviceRunning,
+      enabled: enabled,
+    );
+    onSetVirtualDisplayEnabled?.call(enabled);
+    return const VirtualDisplayActionResult(ok: true);
+  }
+
   @override
   Stream<EncodedVideoFrame> get frames => framesController.stream;
 
@@ -866,5 +958,184 @@ void main() {
     );
     await pumpEventQueue();
     expect(host.injectedInputs, hasLength(2));
+  });
+
+  test(
+    'throws noDisplay when headless and virtual display is unavailable',
+    () async {
+      final host = _FakeBaoScreenHost()..displays = const [];
+      final service = ScreenHostService(host: host)..setAllowView(true);
+      addTearDown(() async {
+        service.dispose();
+        await host.dispose();
+      });
+
+      final (client, server, _, _) = await _peerPair();
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+
+      await expectLater(
+        client.openChannel(LinkMethods.screenStream, {'mode': 'preview'}),
+        throwsA(
+          isA<LinkRemoteException>().having((e) => e.code, 'code', 'noDisplay'),
+        ),
+      );
+      expect(host.virtualDisplayToggleCalls, isEmpty);
+    },
+  );
+
+  test('auto-enables virtual display when headless and disables after session ends', () async {
+    final host = _FakeBaoScreenHost()
+      ..displays = const []
+      ..virtualDisplayStatus = const VirtualDisplayStatus(
+        supported: true,
+        installed: true,
+        serviceRunning: true,
+        enabled: false,
+      );
+    host.onSetVirtualDisplayEnabled = (enabled) {
+      host.displays = enabled
+          ? const [
+              ScreenDisplay(
+                id: 9,
+                name: 'Generic Monitor (VDD by MTT)',
+                width: 1920,
+                height: 1080,
+                primary: true,
+                active: true,
+              ),
+            ]
+          : const [];
+    };
+
+    final service = ScreenHostService(
+      host: host,
+      virtualDisplayPollInterval: const Duration(milliseconds: 5),
+      virtualDisplayReadyTimeout: const Duration(milliseconds: 200),
+      virtualDisplayIdleDisableDelay: const Duration(milliseconds: 20),
+    )..setAllowView(true);
+    addTearDown(() async {
+      service.dispose();
+      await host.dispose();
+    });
+
+    final (client, server, _, _) = await _peerPair();
+    addTearDown(() async {
+      await client.close();
+      await server.close();
+    });
+
+    server.onChannel = (method, params, channel) =>
+        service.handleChannel(server, 'iPhone', params, channel);
+
+    final channel = await client.openChannel(LinkMethods.screenStream, {
+      'mode': 'control',
+    });
+    expect(host.virtualDisplayToggleCalls, [true]);
+    expect(service.virtualDisplayOwned, isTrue);
+    expect(host.startCalls.single['displayId'], 9);
+
+    // Closing the session schedules automatic disable after idle delay.
+    await channel.close();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+
+    expect(host.virtualDisplayToggleCalls, [true, false]);
+    expect(service.virtualDisplayOwned, isFalse);
+  });
+
+  test(
+    'does not touch virtual display when a physical monitor is already present',
+    () async {
+      final host = _FakeBaoScreenHost()
+        ..virtualDisplayStatus = const VirtualDisplayStatus(
+          supported: true,
+          installed: true,
+          serviceRunning: true,
+          enabled: false,
+        );
+      final service = ScreenHostService(
+        host: host,
+        virtualDisplayIdleDisableDelay: const Duration(milliseconds: 10),
+      )..setAllowView(true);
+      addTearDown(() async {
+        service.dispose();
+        await host.dispose();
+      });
+
+      final (client, server, _, _) = await _peerPair();
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+
+      final channel = await client.openChannel(LinkMethods.screenStream, {
+        'mode': 'preview',
+      });
+      await channel.close();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(host.virtualDisplayToggleCalls, isEmpty);
+      expect(service.virtualDisplayOwned, isFalse);
+    },
+  );
+
+  test('lists and switches physical display resolution, restarting capture and '
+      'restoring original resolution when session closes', () async {
+    final host = _FakeBaoScreenHost();
+    final service = ScreenHostService(
+      host: host,
+      resolutionSettleDelay: Duration.zero,
+    )..configure(allowView: true, allowControl: true);
+    addTearDown(() async {
+      service.dispose();
+      await host.dispose();
+    });
+
+    final (client, server, _, _) = await _peerPair();
+    addTearDown(() async {
+      await client.close();
+      await server.close();
+    });
+
+    server.onChannel = (method, params, channel) =>
+        service.handleChannel(server, 'iPhone', params, channel);
+
+    final channel = await client.openChannel(LinkMethods.screenStream, {
+      'mode': 'control',
+    });
+    final sub = channel.incoming.listen((_) {}, onError: (Object _) {});
+    addTearDown(sub.cancel);
+
+    final modesResp = await service.listDisplayModes();
+    expect(modesResp['displayId'], 1);
+    final modes = modesResp['modes'] as List<Object?>;
+    expect(modes, hasLength(3));
+
+    // Switch from 2560x1440 to 1920x1080, then to 1366x768.
+    final res1 = await service.setDisplayResolution(width: 1920, height: 1080);
+    expect(res1['ok'], isTrue);
+    expect(host.startCalls, hasLength(2));
+
+    final res2 = await service.setDisplayResolution(width: 1366, height: 768);
+    expect(res2['ok'], isTrue);
+    expect(host.startCalls, hasLength(3));
+
+    // Closing the session restores the ORIGINAL 2560x1440 (not 1920x1080).
+    await channel.close();
+    await pumpEventQueue();
+
+    expect(host.setResolutionCalls, [
+      (displayId: 1, width: 1920, height: 1080),
+      (displayId: 1, width: 1366, height: 768),
+      (displayId: 1, width: 2560, height: 1440),
+    ]);
   });
 }

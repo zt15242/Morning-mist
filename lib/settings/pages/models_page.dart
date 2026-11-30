@@ -14,6 +14,7 @@ import '../../ide/ide_menu.dart';
 import '../../icons/brand_logos.dart';
 import '../../icons/project_icon.dart';
 import '../../icons/project_icon_picker.dart';
+import '../../kernel/antigravity/agy_runtime.dart';
 import '../../kernel/claude_code/claude_haiku.dart';
 import '../../l10n/l10n.dart';
 import '../../models/claude_resets.dart';
@@ -489,7 +490,7 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                     else if (provider.protocol.usesAccounts)
                       l10n.modelsAccountCount(provider.accounts.length)
                     else if (provider.protocol == ProviderProtocol.agy)
-                      'ACP'
+                      AgyRuntime.local.signedInAccount ?? 'ACP'
                     else if (provider.host.isEmpty)
                       l10n.modelsProviderNoUrl
                     else
@@ -1345,19 +1346,56 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
     await _providers.remove(_provider.id);
   }
 
-  /// Deletes this upstream, once confirmed. Shown in its advanced section,
-  /// or at its foot for Antigravity, which has none.
-  Widget _deleteRow(BuildContext context) {
+  /// The upstream's title, with duplicate and delete right beside it so they
+  /// are easy to find without opening Advanced.
+  Widget _header(BuildContext context) {
     final l10n = context.l10n;
-    return SettingsRow(
-      label: l10n.modelsDelete,
-      description: l10n.modelsDeleteDescription,
-      trailing: IdeButton(
-        label: l10n.modelsDelete,
-        icon: Codicons.trash,
-        secondary: true,
-        onPressed: () => unawaited(_delete()),
+    final provider = _provider;
+    final title = Text(
+      provider.name,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: SettingsText.title,
+    );
+    final actions = [
+      if (!_follows && provider.protocol != ProviderProtocol.agy)
+        IdeHover(
+          message: l10n.modelsDuplicateProviderDescription,
+          child: IdeButton(
+            label: l10n.modelsDuplicateProvider,
+            icon: Codicons.copy,
+            secondary: true,
+            onPressed: () => unawaited(_duplicate()),
+          ),
+        ),
+      IdeHover(
+        message: l10n.modelsDeleteDescription,
+        child: IdeButton(
+          label: l10n.modelsDelete,
+          icon: Codicons.trash,
+          secondary: true,
+          onPressed: () => unawaited(_delete()),
+        ),
       ),
+    ];
+    return LayoutBuilder(
+      builder: (context, constraints) =>
+          constraints.maxWidth < SettingsRow.stackBelow
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                title,
+                const SizedBox(height: 10),
+                Wrap(spacing: 6, runSpacing: 6, children: actions),
+              ],
+            )
+          : Row(
+              children: [
+                Expanded(child: title),
+                const SizedBox(width: 12),
+                SettingsButtons(children: actions),
+              ],
+            ),
     );
   }
 
@@ -1404,7 +1442,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           ),
         ),
         const SizedBox(height: 8),
-        Text(provider.name, style: SettingsText.title),
+        _header(context),
         const SizedBox(height: 16),
         _connection(context),
         if (provider.protocol == ProviderProtocol.agy) ...[
@@ -1440,9 +1478,6 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
             onToggle: () => setState(() => _advancedOpen = !_advancedOpen),
             children: _advanced(context),
           ),
-        ] else ...[
-          const SizedBox(height: 16),
-          _deleteRow(context),
         ],
       ],
     );
@@ -2331,18 +2366,6 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           ),
         ],
       ),
-      if (!_follows)
-        SettingsRow(
-          label: l10n.modelsDuplicateProvider,
-          description: l10n.modelsDuplicateProviderDescription,
-          trailing: IdeButton(
-            label: l10n.modelsDuplicateProvider,
-            icon: Codicons.copy,
-            secondary: true,
-            onPressed: () => unawaited(_duplicate()),
-          ),
-        ),
-      _deleteRow(context),
     ];
   }
 }

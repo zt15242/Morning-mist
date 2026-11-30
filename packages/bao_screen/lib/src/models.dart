@@ -117,6 +117,60 @@ class ScreenDisplay {
       'origin: ($x,$y), primary: $primary, active: $active)';
 }
 
+/// A supported OS display resolution mode for a desktop monitor.
+@immutable
+class ScreenDisplayMode {
+  const ScreenDisplayMode({
+    required this.width,
+    required this.height,
+    this.scale = 1.0,
+    this.refreshHz = 0,
+    this.current = false,
+  });
+
+  final int width;
+  final int height;
+  final double scale;
+  final int refreshHz;
+  final bool current;
+
+  String get label => '$width×$height';
+
+  factory ScreenDisplayMode.fromMap(Map<Object?, Object?> map) {
+    return ScreenDisplayMode(
+      width: (map['width'] as num?)?.toInt() ?? 0,
+      height: (map['height'] as num?)?.toInt() ?? 0,
+      scale: (map['scale'] as num?)?.toDouble() ?? 1.0,
+      refreshHz: (map['refreshHz'] as num?)?.toInt() ?? 0,
+      current: map['current'] as bool? ?? false,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'width': width,
+    'height': height,
+    'scale': scale,
+    'refreshHz': refreshHz,
+    'current': current,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is ScreenDisplayMode &&
+      other.width == width &&
+      other.height == height &&
+      other.scale == scale &&
+      other.refreshHz == refreshHz &&
+      other.current == current;
+
+  @override
+  int get hashCode => Object.hash(width, height, scale, refreshHz, current);
+
+  @override
+  String toString() =>
+      'ScreenDisplayMode(${width}x$height@${refreshHz}Hz, scale: $scale, current: $current)';
+}
+
 /// OS-level permissions needed by the desktop host for screen capture and input.
 @immutable
 class ScreenPermissions {
@@ -172,6 +226,107 @@ class ScreenPermissions {
   @override
   String toString() =>
       'ScreenPermissions(screen: $screen, input: $input, platform: $platform)';
+}
+
+/// Status of the optional headless virtual display driver on the host OS
+/// (Windows MttVDD + BaoCodeVdd auto-toggle service).
+@immutable
+class VirtualDisplayStatus {
+  const VirtualDisplayStatus({
+    required this.supported,
+    required this.installed,
+    required this.serviceRunning,
+    required this.enabled,
+  });
+
+  static const unsupported = VirtualDisplayStatus(
+    supported: false,
+    installed: false,
+    serviceRunning: false,
+    enabled: false,
+  );
+
+  /// Whether this host platform supports managed virtual displays.
+  final bool supported;
+
+  /// Whether the virtual display driver device node is installed.
+  final bool installed;
+
+  /// Whether the privileged auto-toggle service is running and reachable.
+  final bool serviceRunning;
+
+  /// Whether the virtual display device node is currently enabled.
+  final bool enabled;
+
+  /// Whether BaoCode can automatically enable/disable the virtual display
+  /// without UAC prompts.
+  bool get readyForAutoToggle => supported && installed && serviceRunning;
+
+  factory VirtualDisplayStatus.fromMap(Map<Object?, Object?> map) {
+    return VirtualDisplayStatus(
+      supported: map['supported'] as bool? ?? false,
+      installed: map['installed'] as bool? ?? false,
+      serviceRunning: map['serviceRunning'] as bool? ?? false,
+      enabled: map['enabled'] as bool? ?? false,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'supported': supported,
+    'installed': installed,
+    'serviceRunning': serviceRunning,
+    'enabled': enabled,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is VirtualDisplayStatus &&
+      other.supported == supported &&
+      other.installed == installed &&
+      other.serviceRunning == serviceRunning &&
+      other.enabled == enabled;
+
+  @override
+  int get hashCode =>
+      Object.hash(supported, installed, serviceRunning, enabled);
+
+  @override
+  String toString() =>
+      'VirtualDisplayStatus(supported: $supported, installed: $installed, '
+      'serviceRunning: $serviceRunning, enabled: $enabled)';
+}
+
+/// Result of an install / uninstall / enable / disable virtual display action.
+@immutable
+class VirtualDisplayActionResult {
+  const VirtualDisplayActionResult({required this.ok, this.error});
+
+  static const unsupported = VirtualDisplayActionResult(
+    ok: false,
+    error: 'unsupported',
+  );
+
+  final bool ok;
+  final String? error;
+
+  factory VirtualDisplayActionResult.fromMap(Map<Object?, Object?> map) {
+    return VirtualDisplayActionResult(
+      ok: map['ok'] as bool? ?? false,
+      error: map['error'] as String?,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is VirtualDisplayActionResult &&
+      other.ok == ok &&
+      other.error == error;
+
+  @override
+  int get hashCode => Object.hash(ok, error);
+
+  @override
+  String toString() => 'VirtualDisplayActionResult(ok: $ok, error: $error)';
 }
 
 /// Operating mode of a remote screen stream.

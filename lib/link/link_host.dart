@@ -324,6 +324,12 @@ class LinkHost extends ChangeNotifier {
   /// (requires [allowScreenView]).
   bool get allowScreenControl => _allowScreenView && _allowScreenControl;
 
+  bool _autoVirtualDisplay = true;
+
+  /// Automatically enable an installed Windows virtual display when a remote
+  /// screen request finds 0 displays and disable it once the session ends.
+  bool get autoVirtualDisplay => _autoVirtualDisplay;
+
   /// Advertised on the LAN now.
   bool get advertised => _advertised != null;
 
@@ -360,6 +366,36 @@ class LinkHost extends ChangeNotifier {
 
   /// A port a phone may be told: not one of the well-known ones.
   static bool validLinkPort(int port) => port >= 1024 && port <= 65535;
+
+  bool _portmap = true;
+
+  /// Automatic port mapping on the router (UPnP / NAT-PMP / PCP).
+  bool get portmap => _portmap;
+
+  PublicAddress? _publicAddress;
+
+  /// Optional user-configured public address or DDNS domain (with optional port).
+  String? get publicAddress => _publicAddress?.toString();
+
+  /// [publicAddress] with [linkPort] filled in when no port was given.
+  String? get effectivePublicAddress =>
+      _publicAddress?.withDefaultPort(_linkPort);
+
+  /// Literal external socket addresses passed to iroh's `external_addr`.
+  List<String> get _externalAddrs => switch (_publicAddress) {
+    final addr? when addr.isIp => [addr.withDefaultPort(_linkPort)],
+    _ => const [],
+  };
+
+  /// Public / manual direct addresses shown in settings and advertised to phones.
+  List<String> get directAddresses {
+    final manual = effectivePublicAddress;
+    return {
+      ?manual,
+      for (final addr in _info?.addrs ?? const <String>[])
+        if (!isLanAddress(addr)) addr,
+    }.toList();
+  }
 
   /// The relays kept to; while [relayMode] is pinned, those listed, in
   /// order.
@@ -466,19 +502,26 @@ class LinkHost extends ChangeNotifier {
     _allowScreenView = json['allowScreenView'] == true;
     _allowScreenControl =
         _allowScreenView && json['allowScreenControl'] == true;
+    _autoVirtualDisplay = json['autoVirtualDisplay'] != false;
     screenHost.configure(
       allowView: _allowScreenView,
       allowControl: _allowScreenControl,
+      autoVirtualDisplay: _autoVirtualDisplay,
     );
     if (_allowScreenView) {
       unawaited(screenHost.refreshPermissions());
     }
+    unawaited(screenHost.refreshVirtualDisplayStatus());
     _pinnedRelays = _relayList(json['pinnedRelays']);
     if (_pinnedRelays.isEmpty && json['pinnedRelay'] is String) {
       _pinnedRelays = _relayList([json['pinnedRelay']]);
     }
     if (json['linkPort'] case final int port when validLinkPort(port)) {
       _linkPort = port;
+    }
+    _portmap = json['portmap'] != false;
+    if (json['publicAddress'] case final String text) {
+      _publicAddress = PublicAddress.parse(text);
     }
     _relayMode =
         LinkRelayMode.values.asNameMap()[json['relayMode']] ??
@@ -542,11 +585,14 @@ class LinkHost extends ChangeNotifier {
     'discoverable': _discoverable,
     'allowScreenView': _allowScreenView,
     'allowScreenControl': allowScreenControl,
+    'autoVirtualDisplay': _autoVirtualDisplay,
     'relayMode': _relayMode.name,
     if (_pinnedRelays.isNotEmpty) 'pinnedRelays': _pinnedRelays,
     // For a version before there were more than one.
     'pinnedRelay': ?_pinnedRelays.firstOrNull,
     'linkPort': _linkPort,
+    'portmap': _portmap,
+    if (_publicAddress != null) 'publicAddress': _publicAddress.toString(),
     if (_mobileDeviceIds.isNotEmpty) 'mobileDevices': _mobileDeviceIds,
     'phones': [for (final phone in _phones.values) phone.toJson()],
     if (_legacy.isNotEmpty)
@@ -821,6 +867,14 @@ class LinkHost extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setAutoVirtualDisplay(bool enabled) {
+    if (!_loaded || enabled == _autoVirtualDisplay) return;
+    _autoVirtualDisplay = enabled;
+    screenHost.configure(autoVirtualDisplay: _autoVirtualDisplay);
+    unawaited(_save());
+    notifyListeners();
+  }
+
   void _onScreenHostChanged() {
     if (!_disposed) notifyListeners();
   }
@@ -861,6 +915,37 @@ class LinkHost extends ChangeNotifier {
     if (!validLinkPort(port)) return false;
     if (!_loaded || port == _linkPort) return true;
     await _relaysChanging(() => _linkPort = port, always: true);
+    return true;
+  }
+
+  /// Enables or disables automatic router port mapping (UPnP / NAT-PMP / PCP).
+  Future<void> setPortmap(bool enabled) async {
+    if (!_loaded || enabled == _portmap) return;
+    await _relaysChanging(() => _portmap = enabled, always: true);
+  }
+
+  /// Sets or clears the optional public address / DDNS domain (`IPv4[:port]`,
+  /// `[IPv6]:port`, `IPv6`, or `domain[:port]`). Empty or null clears it.
+  /// Returns false without changing anything if invalid.
+  Future<bool> setPublicAddress(String? text) async {
+    final trimmed = text?.trim() ?? '';
+    final PublicAddress? parsed;
+    if (trimmed.isEmpty) {
+      parsed = null;
+    } else {
+      parsed = PublicAddress.parse(trimmed);
+      if (parsed == null) return false;
+    }
+    if (!_loaded || parsed == _publicAddress) return true;
+    final beforeExternal = _externalAddrs;
+    _publicAddress = parsed;
+    final afterExternal = _externalAddrs;
+    unawaited(_save());
+    notifyListeners();
+    if (_enabled && !listEquals(beforeExternal, afterExternal)) {
+      await _stop();
+      await _start();
+    }
     return true;
   }
 
@@ -1074,6 +1159,8 @@ class LinkHost extends ChangeNotifier {
         port: _linkPort,
         // Direct-only: phones were told this port, so there is no other.
         strictPort: _relayMode == LinkRelayMode.direct,
+        portmap: _portmap,
+        externalAddrs: _externalAddrs,
       );
       if (!_enabled || _disposed) {
         await node.close();
@@ -1142,12 +1229,29 @@ class LinkHost extends ChangeNotifier {
       : {...?_info?.relays, ...relays}.toList();
 
   /// The addresses to tell a phone: on the LAN first, a few at most (the
-  /// QR code stays easy to scan).
+  /// QR code stays easy to scan), reserving room for manual and public
+  /// addresses so virtual interfaces cannot crowd them out.
   List<String> get _tellAddrs {
-    final addrs = [...?_info?.addrs];
-    final lan = addrs.where(isLanAddress);
-    final other = addrs.where((addr) => !isLanAddress(addr));
-    return [...lan, ...other].take(8).toList();
+    const limit = 8;
+    final manual = effectivePublicAddress;
+    final discovered = _info?.addrs ?? const <String>[];
+    final lan = <String>[];
+    final publicAddrs = <String>[?manual];
+    for (final addr in discovered) {
+      if (addr == manual) continue;
+      if (isLanAddress(addr)) {
+        if (!lan.contains(addr)) lan.add(addr);
+      } else {
+        if (!publicAddrs.contains(addr)) publicAddrs.add(addr);
+      }
+    }
+    if (lan.length + publicAddrs.length <= limit) {
+      return [...lan, ...publicAddrs];
+    }
+    final reservedPublic = publicAddrs.length.clamp(0, limit ~/ 2);
+    final lanCount = lan.length.clamp(0, limit - reservedPublic);
+    final publicCount = (limit - lanCount).clamp(0, publicAddrs.length);
+    return [...lan.take(lanCount), ...publicAddrs.take(publicCount)];
   }
 
   DeviceInfo _deviceInfo() =>

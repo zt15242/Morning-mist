@@ -23,6 +23,7 @@ import 'chat/composer/composer_files.dart' show ComposerFile, pastedAsPicture;
 import 'chat/chat_width.dart';
 import 'chat/reply_scroll.dart';
 import 'chat/edit_detail.dart';
+import 'chat/message_times.dart';
 import 'chat/user_message_style.dart';
 import 'chat/widgets/chat_minimap.dart';
 import 'chat/widgets/pixel_loader.dart';
@@ -43,6 +44,7 @@ import 'extensions/workbench/jsonc_settings_file.dart';
 import 'extensions/workbench/window_file_pickers.dart';
 import 'ide/editor_minimap_setting.dart';
 import 'ide/editor_word_wrap.dart';
+import 'ide/explorer_compact_folders.dart';
 import 'ide/git/commit_message.dart' show CommitMessagePromptSetting;
 import 'ide/git/git_repository.dart';
 import 'ide/git/repository_scan.dart';
@@ -88,6 +90,7 @@ import 'models/model_providers.dart';
 import 'models/model_runtime.dart';
 import 'models/model_welcome.dart';
 import 'network/network_proxy.dart';
+import 'notifications/attention_host.dart' show ChannelAttentionHost;
 import 'notifications/attention_settings.dart';
 import 'platform/memory_budget.dart';
 import 'platform/native_md_clipboard.dart';
@@ -382,6 +385,7 @@ Future<void> main(List<String> arguments) async {
           ),
     hasTray: () =>
         AttentionSettings.parse(files?.settings.values ?? const {}).tray,
+    ensureTray: () => ChannelAttentionHost.instance.ensureTray(),
   );
   await windows.start();
   // The `code` command of the remote hosts' terminals (see ServerCli).
@@ -744,6 +748,11 @@ void followSettingsFiles(SettingsFiles files) {
     files.settings,
     () => files.settings[SidebarTimes.settingKey],
   );
+  // Settings → Appearance: whether conversation messages show their times.
+  MessageTimes.follow(
+    files.settings,
+    () => files.settings[MessageTimes.settingKey],
+  );
   // Settings → Browser: whether the agents may use the user's browsers,
   // and which one they use.
   BrowserBridge.instance
@@ -779,6 +788,8 @@ void followSettingsFiles(SettingsFiles files) {
   EditorWordWrap.follow(files.settings);
   // Whether the code editors show their minimap.
   EditorMinimap.follow(files.settings);
+  // Whether the explorer compresses single-child folders into one row.
+  ExplorerCompactFolders.follow(files.settings);
   // Whether selecting text in a terminal copies it to the clipboard.
   TerminalCopyOnSelection.follow(files.settings);
   // settings.json's git.autofetchInterval: seconds between background

@@ -23,11 +23,35 @@ constexpr char kDecodeFrameChannelName[] =
 
 constexpr UINT kWmDrainEncodedFrames = WM_APP + 0x201;
 constexpr UINT kWmLocalInputYield = WM_APP + 0x202;
+constexpr UINT kWmRunUiCallbacks = WM_APP + 0x203;
 constexpr UINT_PTR kTimerLocalYieldCheck = 0xBA01;
 constexpr uint64_t kLocalYieldDurationMs = 3000;
-constexpr int32_t kMouseMoveJitterPx = 4;
+constexpr int32_t kMouseMoveThresholdPx = 20;
+constexpr uint64_t kMouseMoveWindowMs = 300;
 constexpr wchar_t kMsgWindowClassName[] = L"BaoScreenMsgWindowClass";
 constexpr size_t kMaxPendingFrames = 4;
+
+#ifndef LLMHF_INJECTED
+#define LLMHF_INJECTED 0x00000001
+#endif
+#ifndef LLMHF_LOWER_IL_INJECTED
+#define LLMHF_LOWER_IL_INJECTED 0x00000002
+#endif
+#ifndef LLKHF_INJECTED
+#define LLKHF_INJECTED 0x00000010
+#endif
+#ifndef LLKHF_LOWER_IL_INJECTED
+#define LLKHF_LOWER_IL_INJECTED 0x00000002
+#endif
+
+// Filter out synthetic/firmware ghost virtual keys (e.g. keep-awake tools or
+// laptop/peripheral HID status reports) that do not represent physical typing.
+bool IsPhysicalUserKey(DWORD vk) {
+  if (vk == 0 || vk == 0xFF || vk == VK_PACKET) return false;
+  // F13-F24 are commonly emitted by keep-awake utilities and HID drivers.
+  if (vk >= VK_F13 && vk <= VK_F24) return false;
+  return true;
+}
 
 std::atomic<BaoScreenPlugin*> g_active_hook_owner{nullptr};
 
@@ -133,21 +157,29 @@ BaoScreenPlugin::BaoScreenPlugin(flutter::PluginRegistrarWindows* registrar)
 }
 
 BaoScreenPlugin::~BaoScreenPlugin() {
-  StopLocalInputMonitor(/*notify_dart=*/false);
-  StopCaptureInternal();
+  {
+    std::lock_guard<std::mutex> lock(ui_dispatch_->mutex);
+    ui_dispatch_->alive = false;
+    ui_dispatch_->msg_hwnd = nullptr;
+    ui_dispatch_->callbacks.clear();
+  }
+  // On Windows, PluginRegistrarWindows destroys registered plugins during
+  // FlutterDesktopViewControllerDestroy after the engine has already torn down
+  // its messenger and texture registrar. Do not call SetMessageHandler,
+  // SetMethodCallHandler, InvokeMethod, or UnregisterTexture here: calling
+  // FlutterDesktopMessengerSetCallback on the shut-down messenger dereferences
+  // a null engine pointer (flutter_windows.dll+0x1551f, 0xc0000005).
+  messenger_ = nullptr;
+  registrar_ = nullptr;
 
-  if (messenger_) {
-    messenger_->SetMessageHandler(kDecodeFrameChannelName, nullptr);
-  }
-  if (control_channel_) {
-    control_channel_->SetMethodCallHandler(nullptr);
-  }
+  StopLocalInputMonitor(/*notify_dart=*/false);
+  StopCaptureInternal(/*notify_dart=*/false);
 
   {
     std::lock_guard<std::mutex> lock(viewers_mutex_);
     for (auto& kv : viewers_) {
       if (kv.second) {
-        kv.second->Dispose();
+        kv.second->Dispose(/*unregister_texture=*/false);
       }
     }
     viewers_.clear();
@@ -174,10 +206,18 @@ bool BaoScreenPlugin::CreateMessageWindow() {
 
   msg_hwnd_ = CreateWindowExW(0, kMsgWindowClassName, L"", 0, 0, 0, 0, 0,
                               HWND_MESSAGE, nullptr, hinst, this);
+  {
+    std::lock_guard<std::mutex> lock(ui_dispatch_->mutex);
+    ui_dispatch_->msg_hwnd = msg_hwnd_;
+  }
   return msg_hwnd_ != nullptr;
 }
 
 void BaoScreenPlugin::DestroyMessageWindow() {
+  {
+    std::lock_guard<std::mutex> lock(ui_dispatch_->mutex);
+    ui_dispatch_->msg_hwnd = nullptr;
+  }
   if (msg_hwnd_) {
     DestroyWindow(msg_hwnd_);
     msg_hwnd_ = nullptr;
@@ -201,6 +241,10 @@ LRESULT CALLBACK BaoScreenPlugin::MessageWndProc(HWND hwnd,
     self->DrainEncodedFramesOnUiThread();
     return 0;
   }
+  if (self && msg == kWmRunUiCallbacks) {
+    self->DrainUiCallbacksOnUiThread();
+    return 0;
+  }
   if (self && msg == kWmLocalInputYield) {
     self->OnLocalYieldMessage(wparam != 0);
     return 0;
@@ -219,28 +263,40 @@ LRESULT CALLBACK BaoScreenPlugin::LowLevelMouseProc(int n_code,
     auto* self = g_active_hook_owner.load(std::memory_order_acquire);
     if (self) {
       const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
-      if (info->dwExtraInfo == static_cast<ULONG_PTR>(kBaoInjectExtraInfo)) {
-        // Keep move anchor synced with our own synthetic pointer moves so a
-        // subsequent tiny physical sensor jitter does not look like a jump.
-        self->hook_anchor_x_.store(info->pt.x, std::memory_order_relaxed);
-        self->hook_anchor_y_.store(info->pt.y, std::memory_order_relaxed);
-        self->hook_anchor_valid_.store(true, std::memory_order_release);
+      const bool is_injected =
+          info->dwExtraInfo == static_cast<ULONG_PTR>(kBaoInjectExtraInfo) ||
+          (info->flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0;
+      if (is_injected) {
+        // Ignore all software-injected mouse events (our own SendInput,
+        // re-injected events whose dwExtraInfo was stripped by another hook,
+        // keep-awake jigglers, IME/utility tools, etc.) and invalidate the
+        // physical move anchor so coordinate/DPI differences between injected
+        // and physical events never look like a local mouse jump.
+        self->hook_anchor_valid_.store(false, std::memory_order_release);
       } else {
         if (wparam == WM_MOUSEMOVE) {
-          if (!self->hook_anchor_valid_.load(std::memory_order_acquire)) {
-            self->hook_anchor_x_.store(info->pt.x, std::memory_order_relaxed);
-            self->hook_anchor_y_.store(info->pt.y, std::memory_order_relaxed);
+          const uint64_t now = GetTickCount64();
+          const int32_t px = static_cast<int32_t>(info->pt.x);
+          const int32_t py = static_cast<int32_t>(info->pt.y);
+          const bool valid =
+              self->hook_anchor_valid_.load(std::memory_order_acquire);
+          const uint64_t anchor_ms =
+              self->hook_anchor_ms_.load(std::memory_order_relaxed);
+          if (!valid || now < anchor_ms ||
+              (now - anchor_ms) > kMouseMoveWindowMs) {
+            self->hook_anchor_x_.store(px, std::memory_order_relaxed);
+            self->hook_anchor_y_.store(py, std::memory_order_relaxed);
+            self->hook_anchor_ms_.store(now, std::memory_order_relaxed);
             self->hook_anchor_valid_.store(true, std::memory_order_release);
           } else {
-            const int32_t px = static_cast<int32_t>(info->pt.x);
-            const int32_t py = static_cast<int32_t>(info->pt.y);
             const int32_t dx = std::abs(
                 px - self->hook_anchor_x_.load(std::memory_order_relaxed));
             const int32_t dy = std::abs(
                 py - self->hook_anchor_y_.load(std::memory_order_relaxed));
-            if (dx >= kMouseMoveJitterPx || dy >= kMouseMoveJitterPx) {
+            if (dx >= kMouseMoveThresholdPx || dy >= kMouseMoveThresholdPx) {
               self->hook_anchor_x_.store(px, std::memory_order_relaxed);
               self->hook_anchor_y_.store(py, std::memory_order_relaxed);
+              self->hook_anchor_ms_.store(now, std::memory_order_relaxed);
               self->OnLocalInputDetectedFromHook();
             }
           }
@@ -263,7 +319,10 @@ LRESULT CALLBACK BaoScreenPlugin::LowLevelKeyboardProc(int n_code,
     auto* self = g_active_hook_owner.load(std::memory_order_acquire);
     if (self) {
       const auto* info = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lparam);
-      if (info->dwExtraInfo != static_cast<ULONG_PTR>(kBaoInjectExtraInfo)) {
+      const bool is_injected =
+          info->dwExtraInfo == static_cast<ULONG_PTR>(kBaoInjectExtraInfo) ||
+          (info->flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0;
+      if (!is_injected && IsPhysicalUserKey(info->vkCode)) {
         self->OnLocalInputDetectedFromHook();
       }
     }
@@ -283,14 +342,8 @@ void BaoScreenPlugin::OnLocalInputDetectedFromHook() {
 void BaoScreenPlugin::StartLocalInputMonitor() {
   StopLocalInputMonitor();
 
-  POINT pt = {};
-  if (GetCursorPos(&pt)) {
-    hook_anchor_x_.store(pt.x, std::memory_order_relaxed);
-    hook_anchor_y_.store(pt.y, std::memory_order_relaxed);
-    hook_anchor_valid_.store(true, std::memory_order_release);
-  } else {
-    hook_anchor_valid_.store(false, std::memory_order_release);
-  }
+  hook_anchor_valid_.store(false, std::memory_order_release);
+  hook_anchor_ms_.store(0, std::memory_order_relaxed);
   last_local_input_ms_.store(0, std::memory_order_release);
   local_yield_active_.store(false, std::memory_order_release);
   local_yield_notified_ = false;
@@ -352,6 +405,7 @@ void BaoScreenPlugin::StopLocalInputMonitor(bool notify_dart) {
   local_yield_active_.store(false, std::memory_order_release);
   last_local_input_ms_.store(0, std::memory_order_release);
   hook_anchor_valid_.store(false, std::memory_order_release);
+  hook_anchor_ms_.store(0, std::memory_order_relaxed);
   if (local_yield_notified_) {
     local_yield_notified_ = false;
     if (notify_dart) {
@@ -422,7 +476,7 @@ void BaoScreenPlugin::OnLocalYieldTimer() {
 }
 
 void BaoScreenPlugin::NotifyLocalInputYieldToDart(bool active) {
-  if (!control_channel_) return;
+  if (!messenger_ || !control_channel_) return;
   flutter::EncodableMap args;
   args[flutter::EncodableValue("active")] = flutter::EncodableValue(active);
   control_channel_->InvokeMethod(
@@ -462,6 +516,35 @@ void BaoScreenPlugin::DrainEncodedFramesOnUiThread() {
     if (!pkt.empty()) {
       messenger_->Send(kEncodedFramesChannelName, pkt.data(), pkt.size());
     }
+  }
+}
+
+void BaoScreenPlugin::PostUiCallback(
+    const std::shared_ptr<UiDispatchState>& dispatch,
+    std::function<void()> fn) {
+  HWND hwnd = nullptr;
+  bool should_post = false;
+  {
+    std::lock_guard<std::mutex> lock(dispatch->mutex);
+    if (!dispatch->alive || !dispatch->msg_hwnd) return;
+    should_post = dispatch->callbacks.empty();
+    dispatch->callbacks.push_back(std::move(fn));
+    hwnd = dispatch->msg_hwnd;
+  }
+  if (should_post && hwnd) {
+    PostMessageW(hwnd, kWmRunUiCallbacks, 0, 0);
+  }
+}
+
+void BaoScreenPlugin::DrainUiCallbacksOnUiThread() {
+  std::deque<std::function<void()>> batch;
+  {
+    std::lock_guard<std::mutex> lock(ui_dispatch_->mutex);
+    if (!ui_dispatch_->alive) return;
+    batch.swap(ui_dispatch_->callbacks);
+  }
+  for (auto& fn : batch) {
+    if (fn) fn();
   }
 }
 
@@ -564,6 +647,18 @@ bool BaoScreenPlugin::StartCaptureInternal(const CaptureConfig& cfg,
 
   const WinDisplayInfo target_display = *target;
 
+  // Keep the display awake while a remote screen session is active, and nudge
+  // a sleeping physical monitor awake with a zero-delta synthetic move.
+  SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED |
+                          ES_SYSTEM_REQUIRED);
+  {
+    INPUT wake = {};
+    wake.type = INPUT_MOUSE;
+    wake.mi.dwFlags = MOUSEEVENTF_MOVE;
+    wake.mi.dwExtraInfo = static_cast<ULONG_PTR>(kBaoInjectExtraInfo);
+    SendInput(1, &wake, sizeof(INPUT));
+  }
+
   StartLocalInputMonitor();
 
   std::lock_guard<std::mutex> lock(capture_mutex_);
@@ -573,9 +668,10 @@ bool BaoScreenPlugin::StartCaptureInternal(const CaptureConfig& cfg,
   return true;
 }
 
-void BaoScreenPlugin::StopCaptureInternal() {
+void BaoScreenPlugin::StopCaptureInternal(bool notify_dart) {
   capture_running_.store(false);
-  StopLocalInputMonitor();
+  SetThreadExecutionState(ES_CONTINUOUS);
+  StopLocalInputMonitor(notify_dart);
   std::thread to_join;
   {
     std::lock_guard<std::mutex> lock(capture_mutex_);
@@ -809,6 +905,82 @@ void BaoScreenPlugin::HandleMethodCall(
     return;
   }
 
+  if (method == "listDisplayModes") {
+    int32_t display_id = 0;
+    if (const auto* args =
+            std::get_if<flutter::EncodableMap>(method_call.arguments())) {
+      display_id = GetIntArg(*args, "displayId", 0);
+    }
+    auto displays = EnumerateDisplays(GetFlutterViewHwnd());
+    {
+      std::lock_guard<std::mutex> lock(displays_mutex_);
+      cached_displays_ = displays;
+    }
+    const WinDisplayInfo* target = nullptr;
+    for (const auto& d : displays) {
+      if (d.id == display_id) {
+        target = &d;
+        break;
+      }
+    }
+    if (!target && !displays.empty()) {
+      target = &displays.front();
+    }
+    flutter::EncodableList list;
+    if (target) {
+      const auto modes = ListDisplayModes(*target);
+      list.reserve(modes.size());
+      for (const auto& m : modes) {
+        flutter::EncodableMap item;
+        item[flutter::EncodableValue("width")] =
+            flutter::EncodableValue(m.width);
+        item[flutter::EncodableValue("height")] =
+            flutter::EncodableValue(m.height);
+        item[flutter::EncodableValue("scale")] =
+            flutter::EncodableValue(m.scale);
+        item[flutter::EncodableValue("refreshHz")] =
+            flutter::EncodableValue(m.refresh_hz);
+        item[flutter::EncodableValue("current")] =
+            flutter::EncodableValue(m.current);
+        list.push_back(flutter::EncodableValue(std::move(item)));
+      }
+    }
+    result->Success(flutter::EncodableValue(std::move(list)));
+    return;
+  }
+
+  if (method == "setDisplayResolution") {
+    int32_t display_id = 0;
+    int32_t width = 0;
+    int32_t height = 0;
+    if (const auto* args =
+            std::get_if<flutter::EncodableMap>(method_call.arguments())) {
+      display_id = GetIntArg(*args, "displayId", 0);
+      width = GetIntArg(*args, "width", 0);
+      height = GetIntArg(*args, "height", 0);
+    }
+    auto displays = EnumerateDisplays(GetFlutterViewHwnd());
+    const WinDisplayInfo* target = nullptr;
+    for (const auto& d : displays) {
+      if (d.id == display_id) {
+        target = &d;
+        break;
+      }
+    }
+    if (!target && !displays.empty()) {
+      target = &displays.front();
+    }
+    const bool ok =
+        target ? SetDisplayResolution(*target, width, height) : false;
+    if (ok) {
+      auto refreshed = EnumerateDisplays(GetFlutterViewHwnd());
+      std::lock_guard<std::mutex> lock(displays_mutex_);
+      cached_displays_ = std::move(refreshed);
+    }
+    result->Success(flutter::EncodableValue(ok));
+    return;
+  }
+
   if (method == "startCapture") {
     CaptureConfig cfg;
     if (const auto* args =
@@ -951,6 +1123,95 @@ void BaoScreenPlugin::HandleMethodCall(
     }
     const bool ok = WinInputInjector::WriteClipboard(text);
     result->Success(flutter::EncodableValue(ok));
+    return;
+  }
+
+  if (method == "getVirtualDisplayStatus") {
+    auto shared_result = std::shared_ptr<
+        flutter::MethodResult<flutter::EncodableValue>>(std::move(result));
+    auto dispatch = ui_dispatch_;
+    std::thread([dispatch, shared_result]() {
+      const VirtualDisplayStatus st = VddClient::GetStatus();
+      PostUiCallback(dispatch, [shared_result, st]() {
+        flutter::EncodableMap resp;
+        resp[flutter::EncodableValue("supported")] =
+            flutter::EncodableValue(st.supported);
+        resp[flutter::EncodableValue("installed")] =
+            flutter::EncodableValue(st.installed);
+        resp[flutter::EncodableValue("serviceRunning")] =
+            flutter::EncodableValue(st.service_running);
+        resp[flutter::EncodableValue("enabled")] =
+            flutter::EncodableValue(st.enabled);
+        shared_result->Success(flutter::EncodableValue(std::move(resp)));
+      });
+    }).detach();
+    return;
+  }
+
+  if (method == "installVirtualDisplay") {
+    std::string driver_dir;
+    if (const auto* args =
+            std::get_if<flutter::EncodableMap>(method_call.arguments())) {
+      driver_dir = GetStringArg(*args, "driverDir", "");
+    }
+    auto shared_result = std::shared_ptr<
+        flutter::MethodResult<flutter::EncodableValue>>(std::move(result));
+    auto dispatch = ui_dispatch_;
+    std::thread([dispatch, shared_result, driver_dir]() {
+      const VirtualDisplayActionResult res = VddClient::Install(driver_dir);
+      PostUiCallback(dispatch, [shared_result, res]() {
+        flutter::EncodableMap resp;
+        resp[flutter::EncodableValue("ok")] = flutter::EncodableValue(res.ok);
+        if (!res.error.empty()) {
+          resp[flutter::EncodableValue("error")] =
+              flutter::EncodableValue(res.error);
+        }
+        shared_result->Success(flutter::EncodableValue(std::move(resp)));
+      });
+    }).detach();
+    return;
+  }
+
+  if (method == "uninstallVirtualDisplay") {
+    auto shared_result = std::shared_ptr<
+        flutter::MethodResult<flutter::EncodableValue>>(std::move(result));
+    auto dispatch = ui_dispatch_;
+    std::thread([dispatch, shared_result]() {
+      const VirtualDisplayActionResult res = VddClient::Uninstall();
+      PostUiCallback(dispatch, [shared_result, res]() {
+        flutter::EncodableMap resp;
+        resp[flutter::EncodableValue("ok")] = flutter::EncodableValue(res.ok);
+        if (!res.error.empty()) {
+          resp[flutter::EncodableValue("error")] =
+              flutter::EncodableValue(res.error);
+        }
+        shared_result->Success(flutter::EncodableValue(std::move(resp)));
+      });
+    }).detach();
+    return;
+  }
+
+  if (method == "setVirtualDisplayEnabled") {
+    bool enabled = false;
+    if (const auto* args =
+            std::get_if<flutter::EncodableMap>(method_call.arguments())) {
+      enabled = GetBoolArg(*args, "enabled", false);
+    }
+    auto shared_result = std::shared_ptr<
+        flutter::MethodResult<flutter::EncodableValue>>(std::move(result));
+    auto dispatch = ui_dispatch_;
+    std::thread([dispatch, shared_result, enabled]() {
+      const VirtualDisplayActionResult res = VddClient::SetEnabled(enabled);
+      PostUiCallback(dispatch, [shared_result, res]() {
+        flutter::EncodableMap resp;
+        resp[flutter::EncodableValue("ok")] = flutter::EncodableValue(res.ok);
+        if (!res.error.empty()) {
+          resp[flutter::EncodableValue("error")] =
+              flutter::EncodableValue(res.error);
+        }
+        shared_result->Success(flutter::EncodableValue(std::move(resp)));
+      });
+    }).detach();
     return;
   }
 

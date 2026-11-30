@@ -616,15 +616,16 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return _lastSuggestions;
   }
 
-  /// The suggestions of the agent's last text, if its turn ended with it:
-  /// none once the user has written since.
+  /// The suggestions of the agent's last reply in the current turn: none
+  /// once the user has written since. Falls back across earlier text items in
+  /// the same turn if the agent appended a trailing note after writing them.
   List<String> get _lastSuggestions {
     for (var i = _transcript.length - 1; i >= 0; i--) {
       switch (_transcript.itemAt(i)) {
         case UserMessageItem():
           return const [];
         case final AssistantTextItem text:
-          return text.suggestions;
+          if (text.suggestions.isNotEmpty) return text.suggestions;
         default:
       }
     }
@@ -1123,9 +1124,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     if (cwd == null) return path;
     final paths = RemoteLocation.pathsOf(cwd);
     path = nativePath(path, paths);
-    return paths.isAbsolute(path)
-        ? path
-        : paths.join(RemoteLocation.pathOf(cwd), path);
+    return paths.normalize(
+      paths.isAbsolute(path)
+          ? path
+          : paths.join(RemoteLocation.pathOf(cwd), path),
+    );
   }
 
   Iterable<({int seq, FileChange change, String? turnId})> get _pendingEdits {

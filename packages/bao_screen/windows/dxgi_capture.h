@@ -26,12 +26,29 @@ struct WinDisplayInfo {
   uint32_t adapter_index = 0;
   uint32_t output_index = 0;
   HMONITOR monitor = nullptr;
+  std::wstring device_name;
+};
+
+struct WinDisplayMode {
+  int32_t width = 0;
+  int32_t height = 0;
+  double scale = 1.0;
+  int32_t refresh_hz = 0;
+  bool current = false;
 };
 
 // Enumerates all attached desktop outputs. Uses Win32 EnumDisplayMonitors (GDI)
 // in RDP sessions (SM_REMOTESESSION) or whenever DXGI returns 0 outputs;
 // otherwise enumerates all DXGI adapters and outputs (multi-GPU safe).
 std::vector<WinDisplayInfo> EnumerateDisplays(HWND active_hwnd);
+
+// Lists deduplicated OS display resolution modes for |display|.
+std::vector<WinDisplayMode> ListDisplayModes(const WinDisplayInfo& display);
+
+// Applies a temporary (non-persistent) OS resolution change on |display|.
+bool SetDisplayResolution(const WinDisplayInfo& display,
+                          int32_t width,
+                          int32_t height);
 
 class DxgiCapture {
  public:
@@ -92,6 +109,7 @@ class DxgiCapture {
   void ConvertBgraBufferToNV12(const uint8_t* bgra,
                                size_t pitch,
                                std::vector<uint8_t>* out_nv12) const;
+  void CompositePointerOntoNV12(std::vector<uint8_t>* nv12) const;
 
   // DXGI / D3D11 capture state (console sessions).
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
@@ -112,6 +130,15 @@ class DxgiCapture {
 
   // CPU fallback path for DXGI.
   Microsoft::WRL::ComPtr<ID3D11Texture2D> staging_bgra_;
+
+  // DXGI hardware cursor state + cursor-free NV12 cache for mouse-only frames.
+  std::vector<uint8_t> pointer_shape_;
+  DXGI_OUTDUPL_POINTER_SHAPE_INFO pointer_shape_info_ = {};
+  bool has_pointer_shape_ = false;
+  bool pointer_visible_ = false;
+  int32_t pointer_x_ = 0;
+  int32_t pointer_y_ = 0;
+  std::vector<uint8_t> last_nv12_base_;
 
   // GDI BitBlt capture state (RDP sessions & virtual adapter fallback).
   bool use_gdi_ = false;

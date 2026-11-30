@@ -1337,6 +1337,7 @@ class ClaudeCodeKernel
         interrupted: interrupted,
         worked: worked,
         usage: usage,
+        finishedAt: DateTime.now(),
       ),
     );
   }
