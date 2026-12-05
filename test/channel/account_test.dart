@@ -310,13 +310,19 @@ void main() {
     late ModelProviders providers;
     late List<FakeLoginWindow> windows;
 
-    ChannelAccount accountOf(ChannelAccountSite on) => ChannelAccount(
+    ChannelAccount accountOf(
+      ChannelAccountSite on, {
+      List<RemoteModel>? secondKeyModels,
+    }) => ChannelAccount(
       site: on,
       channelName: 'Example',
       store: store,
       send: site.send,
       listModels: (provider, key) async {
         expect(key, startsWith('sk-'));
+        if (key == 'sk-newWHOLEkey0' && secondKeyModels != null) {
+          return secondKeyModels;
+        }
         return const [
           RemoteModel('claude-haiku-4-5'),
           RemoteModel('claude-sonnet-4-5'),
@@ -366,8 +372,27 @@ void main() {
         [for (final m in upstream.enabledModels) m.id],
         ['claude-haiku-4-5', 'claude-sonnet-4-5'],
       );
+      expect(upstream.imageModels.map((model) => model.id), ['gpt-image-1']);
       expect(providers.defaultModel, '@channel/claude-sonnet-4-5');
       expect(providers.builtinHidden, isTrue);
+
+      // Migrate a catalog saved by the version that disabled image models.
+      await providers.save(
+        upstream.copyWith(
+          models: [
+            for (final model in upstream.models)
+              if (model.kind.generatesImages)
+                model.copyWith(enabled: false)
+              else
+                model,
+          ],
+        ),
+      );
+      expect(providers.imageModels, isEmpty);
+      await account.settle();
+      expect(providers.imageModels.map((entry) => entry.model.id), [
+        'gpt-image-1',
+      ]);
 
       // Read back the next run.
       final again = accountOf(_newApi);
@@ -414,6 +439,25 @@ void main() {
       await account.setDefaultModel('claude-haiku-4-5');
       expect(account.defaultModel, 'claude-haiku-4-5');
       expect(providers.defaultModel, '@channel/claude-haiku-4-5');
+    });
+
+    test('a dedicated image key offers its image models only', () async {
+      final account = accountOf(
+        _newApi,
+        secondKeyModels: const [RemoteModel('gpt-image-2')],
+      );
+      await account.load();
+      final signingIn = account.signIn(title: 'Example');
+      await pumpEventQueue();
+      windows.single.cookieJar = {'new_api_refresh': 'r0'};
+      await signingIn;
+      final imageKey = await account.create('image');
+      await account.use(imageKey!);
+
+      expect(account.models, isEmpty);
+      expect(providers.imageModels.map((entry) => entry.model.id), [
+        'gpt-image-2',
+      ]);
     });
 
     test('signs out: the session ended, the upstream gone', () async {

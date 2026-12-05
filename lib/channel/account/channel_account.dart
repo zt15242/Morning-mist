@@ -389,6 +389,18 @@ class ChannelAccount extends ChangeNotifier {
     if (kept != null &&
         currentProvider != null &&
         currentProvider.protocol == _adapter.protocolFor(kept)) {
+      bool wasDisabled(ProviderModel model) =>
+          !model.enabled && !model.missing && model.kind.generatesImages;
+      if (currentProvider.models.any(wasDisabled)) {
+        await providers.save(
+          currentProvider.copyWith(
+            models: [
+              for (final model in currentProvider.models)
+                wasDisabled(model) ? model.copyWith(enabled: true) : model,
+            ],
+          ),
+        );
+      }
       return;
     }
     final key = kept ?? keys.firstOrNull ?? await create(keyName);
@@ -515,16 +527,16 @@ class ChannelAccount extends ChangeNotifier {
           enabled: true,
         );
     final listed = await listModels(upstream, whole);
+    final models = mergeModelList(
+      before?.protocol == protocol ? before!.models : const [],
+      listed,
+      enable: {for (final model in listed) model.id},
+    );
     upstream = upstream.copyWith(
-      models: mergeModelList(
-        before?.protocol == protocol ? before!.models : const [],
-        listed,
-        enable: {
-          for (final model in listed)
-            if (!(model.kind ?? guessModelKind(model.id)).generatesImages)
-              model.id,
-        },
-      ),
+      models: [
+        for (final model in models)
+          if (model.missing) model.copyWith(enabled: false) else model,
+      ],
     );
     final main = _defaultOf(upstream, providers.defaultModel);
     if (main != null) {
