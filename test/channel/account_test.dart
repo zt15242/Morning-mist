@@ -4,6 +4,7 @@ import 'package:baocode/channel/account/newapi_adapter.dart';
 import 'package:baocode/channel/account/sub2api_adapter.dart';
 import 'package:baocode/channel/channel_gate.dart';
 import 'package:baocode/channel/channel_setup.dart';
+import 'package:baocode/images/image_tools.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/models/upstream.dart';
@@ -440,24 +441,79 @@ void main() {
       expect(providers.defaultModel, '@channel/claude-haiku-4-5');
     });
 
-    test('a dedicated image key offers its image models only', () async {
-      final account = accountOf(
-        _newApi,
-        secondKeyModels: const [RemoteModel('gpt-image-2')],
-      );
-      await account.load();
-      final signingIn = account.signIn(title: 'Example');
-      await pumpEventQueue();
-      windows.single.cookieJar = {'new_api_refresh': 'r0'};
-      await signingIn;
-      final imageKey = await account.create('image');
-      await account.use(imageKey!);
+    test(
+      'a dedicated image key keeps chat routing and uses its own secret',
+      () async {
+        final account = accountOf(
+          _newApi,
+          secondKeyModels: const [RemoteModel('gpt-image-2')],
+        );
+        await account.load();
+        final signingIn = account.signIn(title: 'Example');
+        await pumpEventQueue();
+        windows.single.cookieJar = {'new_api_refresh': 'r0'};
+        await signingIn;
+        final imageKey = await account.create('image');
+        await account.use(imageKey!);
 
-      expect(account.models, isEmpty);
-      expect(providers.imageModels.map((entry) => entry.model.id), [
-        'gpt-image-2',
-      ]);
-    });
+        expect(account.models.map((model) => model.id), [
+          'claude-haiku-4-5',
+          'claude-sonnet-4-5',
+        ]);
+        expect(account.inUse?.id, '7');
+        expect(account.imageInUse?.id, imageKey.id);
+        expect(providers.defaultModel, '@channel/claude-sonnet-4-5');
+        expect(
+          await providers.key(ChannelAccount.providerId),
+          'sk-abcdWHOLEwxyz',
+        );
+        expect(
+          await providers.key(ChannelAccount.imageProviderId),
+          'sk-newWHOLEkey0',
+        );
+        final image = ImageTools.imageModels(providers).single;
+        expect(image.provider.id, ChannelAccount.imageProviderId);
+        expect(image.model.id, 'gpt-image-2');
+        await account.setDefaultImageModel(image.model.id);
+        expect(providers.imageModel, '@channel-image/gpt-image-2');
+
+        final reopened = accountOf(_newApi);
+        await reopened.load();
+        expect(reopened.inUse?.id, '7');
+        expect(reopened.imageInUse?.id, imageKey.id);
+        expect(reopened.defaultImageModel, 'gpt-image-2');
+      },
+    );
+
+    test(
+      'moves a previously selected image-only key out of the chat slot',
+      () async {
+        store
+          ..credential = 'r1'
+          ..state = {
+            'site': '${_newApi.url}',
+            'key': {'id': '7', 'name': 'image', 'masked': 'sk-••••'},
+          };
+        await providers.setKey(ChannelAccount.providerId, 'sk-image');
+        await providers.save(
+          const ModelProvider(
+            id: ChannelAccount.providerId,
+            name: 'Example',
+            models: [ProviderModel(id: 'gpt-image-2', enabled: false)],
+          ),
+        );
+        await providers.setImageModel('@channel/gpt-image-2');
+
+        final account = accountOf(_newApi);
+        await account.load();
+        expect(account.inUse, isNull);
+        expect(account.models, isEmpty);
+        expect(account.imageInUse?.id, '7');
+        expect(await providers.key(ChannelAccount.imageProviderId), 'sk-image');
+        expect(providers.imageModel, '@channel-image/gpt-image-2');
+        expect(account.defaultImageModel, 'gpt-image-2');
+      },
+    );
 
     test('signs out: the session ended, the upstream gone', () async {
       final account = accountOf(_newApi);
@@ -770,7 +826,7 @@ void main() {
     expect(find.text('gpt-image-2'), findsOneWidget);
 
     expect(find.text('我的 API Key'), findsOneWidget);
-    expect(find.text('使用中'), findsOneWidget);
+    expect(find.text('对话使用中'), findsOneWidget);
     expect(find.text('创建 Key'), findsOneWidget);
 
     // A key made in the group picked.

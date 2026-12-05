@@ -670,6 +670,7 @@ class _Keys extends StatelessWidget {
     final l10n = context.l10n;
     final keys = account.keys;
     final inUse = account.inUse?.id;
+    final imageInUse = account.imageInUse?.id;
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: Column(
@@ -707,6 +708,8 @@ class _Keys extends StatelessWidget {
                     description: key.masked,
                     trailing: key.id == inUse
                         ? _InUse(l10n.channelAccountInUse)
+                        : key.id == imageInUse
+                        ? _InUse(l10n.channelAccountImageKeyInUse)
                         : IdeButton(
                             label: l10n.channelAccountUseKey,
                             secondary: true,

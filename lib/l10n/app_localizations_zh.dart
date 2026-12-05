@@ -11131,7 +11131,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get channelAccountDefaultModel => '新对话默认模型';
 
   @override
-  String get channelAccountNoModels => '正在使用的 Key 没有可用的对话模型。';
+  String get channelAccountNoModels => '请在下方选择一个支持对话模型的 Key。';
 
   @override
   String get channelAccountImageModel => '默认生图模型';
@@ -11152,7 +11152,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get channelAccountUseKey => '使用此 Key';
 
   @override
-  String get channelAccountInUse => '使用中';
+  String get channelAccountInUse => '对话使用中';
+
+  @override
+  String get channelAccountImageKeyInUse => '生图使用中';
 
   @override
   String get channelAccountNoKeys => '还没有 API Key。';

@@ -84,7 +84,8 @@ class ChannelGate extends ChangeNotifier {
   ChannelStage get stage {
     if (!_setUp) return ChannelStage.setup;
     if (_account case final account?) {
-      return account.signedIn && account.provider != null
+      return account.signedIn &&
+              (account.provider != null || account.imageProvider != null)
           ? ChannelStage.ready
           : ChannelStage.signIn;
     }

@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
+import '../channel/account/channel_account.dart';
 import '../chat/chat_models.dart' show ToolKind;
 import '../ide/file_service.dart' show IdeFileExistsException;
 import '../kernel/claude_code/claude_sdk_tools.dart';
@@ -54,8 +55,18 @@ abstract final class ImageTools {
 
   /// The image models the tool makes pictures with: the one picked in
   /// Settings → Models first ([ModelProviders.imageModels]).
-  static List<ImageModel> imageModels(ModelProviders providers) =>
-      providers.imageModels;
+  static List<ImageModel> imageModels(ModelProviders providers) {
+    final models = providers.imageModels;
+    if (!models.any(
+      (entry) => entry.provider.id == ChannelAccount.imageProviderId,
+    )) {
+      return models;
+    }
+    return [
+      for (final entry in models)
+        if (entry.provider.id != ChannelAccount.providerId) entry,
+    ];
+  }
 
   /// The tool, offering [models].
   static ClaudeSdkTool tool(List<ImageModel> models) => ClaudeSdkTool(

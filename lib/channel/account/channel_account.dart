@@ -144,8 +144,7 @@ class GlobalChannelAccountStore implements ChannelAccountStore {
 typedef LoginWindowOpener = LoginWindow Function();
 
 /// The channel build's account: the user signed in to their channel's
-/// site ([site]), their keys there, and the one in use, kept as the app's
-/// only upstream ([providerId]).
+/// site ([site]), with separate keys for chat and dedicated image models.
 class ChannelAccount extends ChangeNotifier {
   ChannelAccount({
     required this.site,
@@ -162,8 +161,8 @@ class ChannelAccount extends ChangeNotifier {
   /// The app's, once the channel build knows its channel's site.
   static ChannelAccount? current;
 
-  /// The upstream the key in use is kept as.
   static const providerId = 'channel';
+  static const imageProviderId = 'channel-image';
 
   /// The key made for the user when they have none.
   static const keyName = 'Morning Mist';
@@ -202,6 +201,7 @@ class ChannelAccount extends ChangeNotifier {
   AccountProfile? _profile;
   List<AccountKey>? _keys;
   AccountKey? _inUse;
+  AccountKey? _imageInUse;
   bool _busy = false;
   bool _signingIn = false;
   Object? _error;
@@ -217,6 +217,7 @@ class ChannelAccount extends ChangeNotifier {
 
   /// The key the app calls the models with.
   AccountKey? get inUse => _inUse;
+  AccountKey? get imageInUse => _imageInUse;
 
   /// Reading or changing something on the site.
   bool get busy => _busy;
@@ -229,6 +230,7 @@ class ChannelAccount extends ChangeNotifier {
 
   /// The upstream the key in use is kept as, if it is.
   ModelProvider? get provider => providers.provider(providerId);
+  ModelProvider? get imageProvider => providers.provider(imageProviderId);
 
   /// Whether the saved key and upstream disagree about the API protocol.
   bool get needsProviderSync {
@@ -255,9 +257,12 @@ class ChannelAccount extends ChangeNotifier {
     if (state != null) {
       _profile = AccountProfile.fromJson(state['profile']);
       _inUse = _keyFromJson(state['key']);
+      _imageInUse = _keyFromJson(state['imageKey']);
     }
     if (signedIn && _inUse != null && !needsProviderSync) {
-      await _normalizeSavedCatalog(provider!);
+      final upstream = provider!;
+      await _normalizeSavedCatalog(upstream);
+      await _migrateImageKey();
     }
     notifyListeners();
   }
@@ -272,6 +277,7 @@ class ChannelAccount extends ChangeNotifier {
     _profile = null;
     _keys = null;
     _inUse = null;
+    _imageInUse = null;
     store.state = null;
     notifyListeners();
   }
@@ -281,6 +287,7 @@ class ChannelAccount extends ChangeNotifier {
       'site': '${site.url}',
       'profile': ?_profile?.toJson(),
       'key': ?_keyToJson(_inUse),
+      'imageKey': ?_keyToJson(_imageInUse),
     };
   }
 
@@ -385,7 +392,7 @@ class ChannelAccount extends ChangeNotifier {
   /// there, else the first, else one made.
   Future<void> settle() async {
     await refresh();
-    if (!signedIn) return;
+    if (!signedIn || (_inUse == null && _imageInUse != null)) return;
     final keys = _keys ?? const [];
     final kept = keys.where((key) => key.id == _inUse?.id).firstOrNull;
     final currentProvider = provider;
@@ -447,9 +454,10 @@ class ChannelAccount extends ChangeNotifier {
     final keys = await _adapter.keys();
     _profile = profile;
     _keys = keys;
-    if (_inUse case final inUse?) {
-      _inUse = keys.where((key) => key.id == inUse.id).firstOrNull ?? inUse;
-    }
+    AccountKey? fromList(AccountKey? key) =>
+        keys.where((item) => item.id == key?.id).firstOrNull ?? key;
+    _inUse = fromList(_inUse);
+    _imageInUse = fromList(_imageInUse);
     _save();
   });
 
@@ -530,15 +538,31 @@ class ChannelAccount extends ChangeNotifier {
     final providers = this.providers;
     final whole = await _adapter.reveal(key);
     final protocol = _adapter.protocolFor(key);
-    final before = provider;
-    var upstream = (before ?? ModelProvider(id: providerId, name: channelName))
+    final baseUrl = '${site.apiUrl}';
+    final listed = await listModels(
+      ModelProvider(
+        id: providerId,
+        name: channelName,
+        protocol: protocol,
+        baseUrl: baseUrl,
+      ),
+      whole,
+    );
+    if (listed.isEmpty) {
+      throw const AccountError('The key does not reach any models.');
+    }
+    final imageOnly = listed.every(
+      (model) => (model.kind ?? guessModelKind(model.id)).generatesImages,
+    );
+    final id = imageOnly ? imageProviderId : providerId;
+    final before = providers.provider(id);
+    var upstream = (before ?? ModelProvider(id: id, name: channelName))
         .copyWith(
           name: channelName,
           protocol: protocol,
-          baseUrl: '${site.apiUrl}',
+          baseUrl: baseUrl,
           enabled: true,
         );
-    final listed = await listModels(upstream, whole);
     final models = mergeModelList(
       before?.protocol == protocol ? before!.models : const [],
       listed,
@@ -550,6 +574,11 @@ class ChannelAccount extends ChangeNotifier {
           if (model.missing) model.copyWith(enabled: false) else model,
       ],
     );
+    if (imageOnly) {
+      await _saveImageKey(key, whole, upstream);
+      _save();
+      return;
+    }
     final main = _defaultOf(upstream, providers.defaultModel);
     if (main != null) {
       upstream = upstream.copyWith(
@@ -566,6 +595,52 @@ class ChannelAccount extends ChangeNotifier {
     _inUse = key;
     _save();
   });
+
+  Future<void> _saveImageKey(
+    AccountKey key,
+    String secret,
+    ModelProvider upstream,
+  ) async {
+    await providers.setKey(imageProviderId, secret);
+    await providers.save(upstream);
+    _imageInUse = key;
+  }
+
+  /// Moves the image-only key stored in the old, shared slot.
+  Future<void> _migrateImageKey() async {
+    final key = _inUse;
+    final chat = provider;
+    if (key == null ||
+        chat == null ||
+        chat.enabledModels.isNotEmpty ||
+        chat.imageModels.isEmpty) {
+      return;
+    }
+    final secret = await providers.key(providerId);
+    if (secret == null || secret.isEmpty) return;
+    if (_imageInUse == null || imageProvider == null) {
+      await _saveImageKey(
+        key,
+        secret,
+        ModelProvider(
+          id: imageProviderId,
+          name: chat.name,
+          protocol: chat.protocol,
+          baseUrl: chat.baseUrl,
+          models: chat.imageModels,
+        ),
+      );
+      if (parseModelRef(providers.imageModel) case (
+        provider: providerId,
+        :final model,
+      )) {
+        await providers.setImageModel(modelRef(imageProviderId, model));
+      }
+    }
+    await providers.save(chat.copyWith(enabled: false, models: const []));
+    _inUse = null;
+    _save();
+  }
 
   /// New conversations' model of [upstream]'s: the one before if it still
   /// has it, else a Sonnet, else a Claude, else its first.
@@ -605,17 +680,25 @@ class ChannelAccount extends ChangeNotifier {
     notifyListeners();
   }
 
-  List<ProviderModel> get imageModels => provider?.imageModels ?? const [];
+  ModelProvider? get _imageUpstream => imageProvider ?? provider;
+
+  List<ProviderModel> get imageModels =>
+      _imageUpstream?.imageModels ?? const [];
 
   String? get defaultImageModel =>
       switch (parseModelRef(providers.imageModel)) {
-        (provider: providerId, :final model) => model,
+        (:final provider, :final model) when provider == _imageUpstream?.id =>
+          model,
         _ => null,
       };
 
   Future<void> setDefaultImageModel(String? model) async {
+    final upstream = _imageUpstream;
+    if (upstream == null ||
+        (model != null && !imageModels.any((entry) => entry.id == model)))
+      return;
     await providers.setImageModel(
-      model == null ? null : modelRef(providerId, model),
+      model == null ? null : modelRef(upstream.id, model),
     );
     notifyListeners();
   }
@@ -627,6 +710,7 @@ class ChannelAccount extends ChangeNotifier {
     try {
       await _adapter.signOut();
       await providers.remove(providerId);
+      await providers.remove(imageProviderId);
     } finally {
       _busy = false;
       _signedOut();

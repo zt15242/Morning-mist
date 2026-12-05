@@ -11745,7 +11745,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get channelAccountNoModels =>
-      'The key in use doesn\'t reach any chat models.';
+      'Select an API key with chat models to send messages.';
 
   @override
   String get channelAccountImageModel => 'Default image model';
@@ -11766,7 +11766,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get channelAccountUseKey => 'Use This Key';
 
   @override
-  String get channelAccountInUse => 'In Use';
+  String get channelAccountInUse => 'Chat key';
+
+  @override
+  String get channelAccountImageKeyInUse => 'Image key';
 
   @override
   String get channelAccountNoKeys => 'No API keys yet.';
