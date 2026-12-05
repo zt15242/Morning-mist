@@ -257,7 +257,7 @@ class ChannelAccount extends ChangeNotifier {
       _inUse = _keyFromJson(state['key']);
     }
     if (signedIn && _inUse != null && !needsProviderSync) {
-      await _enableSavedImageModels(provider!);
+      await _normalizeSavedCatalog(provider!);
     }
     notifyListeners();
   }
@@ -392,24 +392,28 @@ class ChannelAccount extends ChangeNotifier {
     if (kept != null &&
         currentProvider != null &&
         currentProvider.protocol == _adapter.protocolFor(kept)) {
-      await _enableSavedImageModels(currentProvider);
+      await _normalizeSavedCatalog(currentProvider);
       return;
     }
     final key = kept ?? keys.firstOrNull ?? await create(keyName);
     if (key != null) await use(key);
   }
 
-  /// Retains image models from catalogs saved by older channel clients,
-  /// which used to turn these off on import.
-  Future<void> _enableSavedImageModels(ModelProvider currentProvider) async {
-    bool wasDisabled(ProviderModel model) =>
-        !model.enabled && !model.missing && model.kind.generatesImages;
-    if (!currentProvider.models.any(wasDisabled)) return;
+  /// Older channel clients disabled image models and kept unavailable
+  /// models enabled when switching keys.
+  Future<void> _normalizeSavedCatalog(ModelProvider currentProvider) async {
+    bool enabled(ProviderModel model) =>
+        !model.missing && (model.enabled || model.kind.generatesImages);
+    if (!currentProvider.models.any(
+      (model) => enabled(model) != model.enabled,
+    )) {
+      return;
+    }
     await providers.save(
       currentProvider.copyWith(
         models: [
           for (final model in currentProvider.models)
-            wasDisabled(model) ? model.copyWith(enabled: true) : model,
+            model.copyWith(enabled: enabled(model)),
         ],
       ),
     );
@@ -598,6 +602,21 @@ class ChannelAccount extends ChangeNotifier {
         upstream.copyWith(roles: upstream.roles.copyWith('main', model)),
       );
     }
+    notifyListeners();
+  }
+
+  List<ProviderModel> get imageModels => provider?.imageModels ?? const [];
+
+  String? get defaultImageModel =>
+      switch (parseModelRef(providers.imageModel)) {
+        (provider: providerId, :final model) => model,
+        _ => null,
+      };
+
+  Future<void> setDefaultImageModel(String? model) async {
+    await providers.setImageModel(
+      model == null ? null : modelRef(providerId, model),
+    );
     notifyListeners();
   }
 

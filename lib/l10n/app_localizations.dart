@@ -19150,8 +19150,14 @@ abstract class AppLocalizations {
   /// No description provided for @channelAccountNoModels.
   ///
   /// In en, this message translates to:
-  /// **'The key in use doesn\'t reach any models.'**
+  /// **'The key in use doesn\'t reach any chat models.'**
   String get channelAccountNoModels;
+
+  /// No description provided for @channelAccountImageModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Default image model'**
+  String get channelAccountImageModel;
 
   /// No description provided for @channelAccountKeys.
   ///

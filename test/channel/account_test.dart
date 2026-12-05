@@ -679,9 +679,31 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final site = newApiSite();
-    final store = MemoryChannelAccountStore();
-    final providers = ModelProviders.memory();
-    final windows = <FakeLoginWindow>[];
+    final store = MemoryChannelAccountStore()
+      ..credential = 'r0'
+      ..state = {
+        'site': '${_newApi.url}',
+        'profile': const AccountProfile(
+          name: 'Leo',
+          email: 'leo@example.com',
+          balance: 2.5,
+        ).toJson(),
+        'key': {'id': '7', 'name': 'BaoCode', 'masked': 'sk-abcd••••wxyz'},
+      };
+    final providers = ModelProviders.memory(
+      providers: const [
+        ModelProvider(
+          id: ChannelAccount.providerId,
+          name: 'Example',
+          baseUrl: 'https://api.example',
+          models: [
+            ProviderModel(id: 'claude-sonnet-4-5'),
+            ProviderModel(id: 'gpt-image-1'),
+            ProviderModel(id: 'gpt-image-2'),
+          ],
+        ),
+      ],
+    );
     final gate = ChannelGate(
       setup: null,
       setupStore: MemoryChannelSetupStore()
@@ -697,31 +719,23 @@ void main() {
         logo: null,
       ),
       makeAccount: (channel) => ChannelAccount(
-        site: channel.info.account!,
+        site: _newApi,
         channelName: channel.info.name,
         store: store,
         send: site.send,
         listModels: (_, _) async => const [
           RemoteModel('claude-sonnet-4-5'),
           RemoteModel('claude-haiku-4-5'),
+          RemoteModel('gpt-image-1'),
+          RemoteModel('gpt-image-2'),
         ],
         providers: () => providers,
-        openWindow: () {
-          final window = FakeLoginWindow()
-            ..cookieJar = {'new_api_refresh': 'r0'};
-          windows.add(window);
-          return window;
-        },
-        pollInterval: const Duration(milliseconds: 10),
+        openWindow: FakeLoginWindow.new,
       ),
     );
     addTearDown(gate.dispose);
     addTearDown(() => ChannelAccount.current = null);
-    await tester.runAsync(() async {
-      await gate.find('zh');
-      await gate.fetched;
-      await gate.account!.signIn(title: 'Example');
-    });
+    await gate.find('zh');
     expect(gate.ready, isTrue);
     await tester.pumpWidget(
       MaterialApp(
@@ -746,6 +760,15 @@ void main() {
     expect(find.text('刷新账户'), findsOneWidget);
     expect(find.text('退出登录'), findsOneWidget);
     expect(find.text('新对话默认模型'), findsWidgets);
+    expect(find.text('默认生图模型'), findsOneWidget);
+    expect(find.text('gpt-image-2'), findsNothing);
+    await tester.tap(find.text('每次询问'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('gpt-image-2'));
+    await tester.pumpAndSettle();
+    expect(providers.imageModel, '@channel/gpt-image-2');
+    expect(find.text('gpt-image-2'), findsOneWidget);
+
     expect(find.text('我的 API Key'), findsOneWidget);
     expect(find.text('使用中'), findsOneWidget);
     expect(find.text('创建 Key'), findsOneWidget);
@@ -773,7 +796,7 @@ void main() {
       (s) => s.method == 'POST' && s.url.path == '/api/token/',
     );
     expect(create.json, containsPair('group', 'vip'));
-    expect(create.json, containsPair('name', 'BaoCode'));
+    expect(create.json, containsPair('name', ChannelAccount.keyName));
     expect(find.text('分组'), findsNothing);
     expect(tester.takeException(), isNull);
   });

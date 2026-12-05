@@ -225,8 +225,11 @@ class _AccountView extends StatelessWidget {
               ),
             if (account.signedIn) ...[
               SettingsGroup(
-                title: l10n.channelAccountDefaultModel,
-                children: [_DefaultModelRow(account: account)],
+                title: l10n.settingsSectionModels,
+                children: [
+                  _DefaultModelRow(account: account),
+                  _ImageModelRow(account: account),
+                ],
               ),
               _Keys(account: account, onCreate: () => _create(context)),
             ],
@@ -604,6 +607,49 @@ class _DefaultModelRow extends StatelessWidget {
               model.displayName,
               checked: model.id == current,
               onSelected: () => unawaited(account.setDefaultModel(model.id)),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ImageModelRow extends StatelessWidget {
+  const _ImageModelRow({required this.account});
+
+  final ChannelAccount account;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final models = account.imageModels;
+    final label = l10n.channelAccountImageModel;
+    if (models.isEmpty) {
+      return SettingsRow(label: label, description: l10n.modelsImageNone);
+    }
+    final selected = models
+        .where((model) => model.id == account.defaultImageModel)
+        .firstOrNull;
+    final shown = selected?.displayName ?? l10n.modelsImageFirst;
+    return SettingsRow(
+      label: label,
+      trailing: SettingsDropdown(
+        current: shown,
+        width: 240,
+        semanticLabel: l10n.modelsChoiceLabel(label, shown),
+        entries: () => [
+          IdeMenuAction(
+            l10n.modelsImageFirst,
+            checked: selected == null,
+            onSelected: () => unawaited(account.setDefaultImageModel(null)),
+          ),
+          const IdeMenuSeparator(),
+          for (final model in models)
+            IdeMenuAction(
+              model.displayName,
+              checked: model.id == selected?.id,
+              onSelected: () =>
+                  unawaited(account.setDefaultImageModel(model.id)),
             ),
         ],
       ),
