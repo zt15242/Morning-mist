@@ -62,7 +62,6 @@ enum SettingsCategory {
     SettingsSection.notifications,
     SettingsSection.stash,
     SettingsSection.accounts,
-    SettingsSection.crmConnectors,
     SettingsSection.customize,
     SettingsSection.language,
     SettingsSection.keyboard,

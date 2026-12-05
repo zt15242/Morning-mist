@@ -236,6 +236,10 @@ void main() {
       tester.getTopLeft(find.text('Data Directory')).dy,
       greaterThan(tester.getTopLeft(find.text('Keyboard Shortcuts')).dy),
     );
+    expect(find.text('CRM Connectors'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'CRM');
+    await tester.pump();
+    expect(find.text('CRM Connectors'), findsNothing);
     // The search keeps the pages it names.
     await tester.enterText(find.byType(TextField), 'data');
     await tester.pump();
@@ -330,10 +334,15 @@ void main() {
     expect(find.text('General'), findsOneWidget);
   }, variant: _mac);
 
-  test('every settings page is listed under one heading', () {
-    expect([
-      for (final category in SettingsCategory.values) ...category.sections,
-    ], unorderedEquals(SettingsSection.values));
+  test('every visible settings page is listed under one heading', () {
+    expect(
+      [for (final category in SettingsCategory.values) ...category.sections],
+      unorderedEquals(
+        SettingsSection.values.where(
+          (section) => section != SettingsSection.crmConnectors,
+        ),
+      ),
+    );
   });
 
   testWidgets('over the settings, ⌘K ⌘T shows the color theme\'s page and '
