@@ -256,6 +256,9 @@ class ChannelAccount extends ChangeNotifier {
       _profile = AccountProfile.fromJson(state['profile']);
       _inUse = _keyFromJson(state['key']);
     }
+    if (signedIn && _inUse != null && !needsProviderSync) {
+      await _enableSavedImageModels(provider!);
+    }
     notifyListeners();
   }
 
@@ -389,22 +392,27 @@ class ChannelAccount extends ChangeNotifier {
     if (kept != null &&
         currentProvider != null &&
         currentProvider.protocol == _adapter.protocolFor(kept)) {
-      bool wasDisabled(ProviderModel model) =>
-          !model.enabled && !model.missing && model.kind.generatesImages;
-      if (currentProvider.models.any(wasDisabled)) {
-        await providers.save(
-          currentProvider.copyWith(
-            models: [
-              for (final model in currentProvider.models)
-                wasDisabled(model) ? model.copyWith(enabled: true) : model,
-            ],
-          ),
-        );
-      }
+      await _enableSavedImageModels(currentProvider);
       return;
     }
     final key = kept ?? keys.firstOrNull ?? await create(keyName);
     if (key != null) await use(key);
+  }
+
+  /// Retains image models from catalogs saved by older channel clients,
+  /// which used to turn these off on import.
+  Future<void> _enableSavedImageModels(ModelProvider currentProvider) async {
+    bool wasDisabled(ProviderModel model) =>
+        !model.enabled && !model.missing && model.kind.generatesImages;
+    if (!currentProvider.models.any(wasDisabled)) return;
+    await providers.save(
+      currentProvider.copyWith(
+        models: [
+          for (final model in currentProvider.models)
+            wasDisabled(model) ? model.copyWith(enabled: true) : model,
+        ],
+      ),
+    );
   }
 
   /// Calls Sub2API's account-scoped mobile-control API. A missing session or

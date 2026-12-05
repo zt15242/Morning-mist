@@ -389,14 +389,13 @@ void main() {
         ),
       );
       expect(providers.imageModels, isEmpty);
-      await account.settle();
+
+      // Read back the next run, and migrate without reselecting the key.
+      final again = accountOf(_newApi);
+      await again.load();
       expect(providers.imageModels.map((entry) => entry.model.id), [
         'gpt-image-1',
       ]);
-
-      // Read back the next run.
-      final again = accountOf(_newApi);
-      await again.load();
       expect(again.signedIn, isTrue);
       expect(again.inUse!.id, '7');
       expect(again.profile!.balance, 2.5);
