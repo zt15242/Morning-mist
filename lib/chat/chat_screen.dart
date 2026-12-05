@@ -6,6 +6,7 @@ import 'package:bao_editor/textmate/textmate_syntax.dart' show TextMateSyntax;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 
 import '../base/mouse_navigation.dart';
 import '../crm/crm_connectors.dart';
@@ -57,11 +58,13 @@ import 'panels/limit_reset_panel.dart';
 import 'panels/context_usage_panel.dart';
 import 'panels/goal_panel.dart';
 import 'panels/queue_panel.dart';
+import 'panels/todo_panel.dart';
 import 'panels/reply_suggestion_bar.dart';
 import 'panels/reset_credits_hint.dart';
 import 'side_panel/file_link.dart';
 import 'side_panel/file_open.dart';
 import 'stop_confirmation.dart';
+import 'todo_board.dart';
 import 'widgets/agent_step.dart';
 import 'widgets/chat_minimap.dart';
 import 'widgets/code_citation.dart';
@@ -890,6 +893,7 @@ class _ChatScreenState extends State<ChatScreen>
             ),
           );
     return ActivityStrip(
+      stateKey: _session,
       tasks: tasks,
       changes: changes,
       handed: handed,
@@ -900,6 +904,7 @@ class _ChatScreenState extends State<ChatScreen>
       root: _session.root ?? '.',
       paths: _session.paths,
       onKeep: _session.keepAllChanges,
+      onKeepPermanently: _session.keepAllChangesPermanently,
       onUndo: _session.undoAllChanges,
       onKeepFiles: _session.keepChanges,
       onUndoFiles: _session.undoChanges,
@@ -1077,11 +1082,15 @@ class _ChatScreenState extends State<ChatScreen>
   void _openFile(FileOpenRequest request) {
     final links = widget.fileLinks;
     if (links == null) return;
-    var opened = request;
-    if (request.diff && request.change == null) {
+    final paths = request.local ? p.context : (links.paths ?? _session.paths);
+    final native = nativePath(request.path, paths);
+    var opened = native == request.path
+        ? request
+        : request.copyWith(path: paths.normalize(native));
+    if (opened.diff && opened.change == null) {
       for (final change in _session.fileChanges) {
-        if (change.path == request.path) {
-          opened = request.copyWith(
+        if (change.path == opened.path) {
+          opened = opened.copyWith(
             change: change,
             original: _session.originalOf(change),
           );
@@ -1623,6 +1632,7 @@ class _ChatScreenState extends State<ChatScreen>
                         _PanelSlot(
                           child: showHealthBanner
                               ? HealthBanner(
+                                  stateKey: _session,
                                   health: health,
                                   kernelName: _session.kernel.label,
                                   onRetry: _session.restart,
@@ -1680,6 +1690,7 @@ class _ChatScreenState extends State<ChatScreen>
                 child: switch (_session.pendingInteraction) {
                   final request? => InteractionPanel(
                     key: ObjectKey(request),
+                    stateKey: _session,
                     request: request,
                     onAnswer: _answer,
                   ),
@@ -1813,6 +1824,16 @@ class _ChatScreenState extends State<ChatScreen>
           listenable: _session.draft,
           builder: (context, _) => _SoftSlot(child: _buildReplySuggestions()),
         ),
+        // Right beneath suggestions and above all cards: the agent's live plan.
+        TodoDock(
+          key: ObjectKey(_session),
+          stateKey: _session,
+          board: todoBoardOf(
+            _session.itemCount,
+            _session.itemAt,
+            running: _session.isStreaming,
+          ),
+        ),
         // Then: the agent stopped, till the usage limit resets.
         ListenableBuilder(
           listenable: ResumeAfterReset.current,
@@ -1822,6 +1843,7 @@ class _ChatScreenState extends State<ChatScreen>
         _PanelSlot(
           child: switch (_session.goal) {
             final goal? => GoalPanel(
+              stateKey: _session,
               goal: goal,
               activity: switch (_session) {
                 ChatSession(pendingInteraction: _?) => GoalActivity.needsYou,
@@ -1841,6 +1863,8 @@ class _ChatScreenState extends State<ChatScreen>
               usage: usage,
               stats: _session.stats,
               onClose: _toggleContextPanel,
+              onRefreshUsage: () =>
+                  unawaited(_session.refreshUsage(force: true)),
             ),
             _ => null,
           },
@@ -1849,6 +1873,7 @@ class _ChatScreenState extends State<ChatScreen>
         _PanelSlot(
           child: switch (_session.queued) {
             final queued when queued.isNotEmpty => QueuePanel(
+              stateKey: _session,
               messages: queued,
               onMove: _session.moveQueued,
               onEdit: (id) => unawaited(_session.editQueued(id)),

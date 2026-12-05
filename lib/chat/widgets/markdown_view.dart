@@ -10,6 +10,7 @@ import '../../ide/ide_quick_input.dart' show IdeKeycap;
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/pixel_snapped_text_scaler.dart';
 import '../../theme/workbench_theme.dart' show WorkbenchThemeScope, themeColors;
 import '../../workspace/editor_launcher.dart';
 import '../selection/chat_selection.dart' show ChatUnselectable;
@@ -165,9 +166,13 @@ class MarkdownView extends StatefulWidget {
 
   /// GitHub's, but struck through only between `~~`: a single `~` is how
   /// a range is written (`10-12~10-16`), and two of them on a line would
-  /// strike out what is between.
+  /// strike out what is between. Also wraps blockquotes to retain their
+  /// unquoted markdown source for the quote card's copy button.
   static final _extensions = md.ExtensionSet(
-    md.ExtensionSet.gitHubFlavored.blockSyntaxes,
+    [
+      ...md.ExtensionSet.gitHubFlavored.blockSyntaxes,
+      const _SourceBlockquoteSyntax(),
+    ],
     [
       for (final syntax in md.ExtensionSet.gitHubFlavored.inlineSyntaxes)
         if (syntax is! md.StrikethroughSyntax) syntax,
@@ -211,19 +216,28 @@ class _MarkdownViewState extends State<MarkdownView> {
 
   @override
   Widget build(BuildContext context) {
+    final snapRatio = PixelSnappedTextScaler.ratioFrom(
+      MediaQuery.textScalerOf(context),
+    );
     final from = (
       widget.data,
       widget.style,
       themeColors,
       WorkbenchThemeScope.restyles,
+      snapRatio,
     );
     if (_built case final built? when from == _builtFrom) return built;
     _builtFrom = from;
-    return _built = _build(context);
+    return _built = _build(context, snapRatio);
   }
 
-  Widget _build(BuildContext context) {
-    final from = (widget.style, themeColors, WorkbenchThemeScope.restyles);
+  Widget _build(BuildContext context, double? snapRatio) {
+    final from = (
+      widget.style,
+      themeColors,
+      WorkbenchThemeScope.restyles,
+      snapRatio,
+    );
     if (from != _segmentsFrom) _segments = const [];
     _segmentsFrom = from;
     final old = _segments;
@@ -697,9 +711,11 @@ class MarkdownBlocks extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scaler = MediaQuery.textScalerOf(context);
+    final snappedStyle = PixelSnappedTextScaler.snapLineHeight(style, scaler);
     final children = <Widget>[];
     for (final node in nodes) {
-      final block = _block(node, style, options);
+      final block = _block(node, snappedStyle, options, scaler);
       if (block == null) continue;
       if (children.isNotEmpty) children.add(SizedBox(height: _gap(node)));
       children.add(block);
@@ -714,7 +730,12 @@ class MarkdownBlocks extends StatelessWidget {
   double _gap(md.Node node) => _gapBefore(node, options);
 }
 
-Widget? _block(md.Node node, TextStyle style, MarkdownOptions options) {
+Widget? _block(
+  md.Node node,
+  TextStyle style,
+  MarkdownOptions options,
+  TextScaler scaler,
+) {
   if (node is md.Text) {
     if (node.text.trim().isEmpty || isHtmlComment(node.text)) return null;
     return Text.rich(TextSpan(style: style, text: node.text));
@@ -729,19 +750,19 @@ Widget? _block(md.Node node, TextStyle style, MarkdownOptions options) {
       );
     case 'h1' || 'h2' || 'h3' || 'h4' || 'h5' || 'h6':
       final level = int.parse(node.tag.substring(1));
+      final headingStyle = PixelSnappedTextScaler.snapLineHeight(
+        style.copyWith(
+          color: AppColors.textPrimary,
+          fontSize: options.headingSizes[level - 1],
+          fontWeight: FontWeight.w600,
+          height: 1.4,
+        ),
+        scaler,
+      );
       final heading = Padding(
         padding: const EdgeInsets.only(top: 2),
         child: InlineCodeText(
-          _inlines(
-            node.children ?? const [],
-            style.copyWith(
-              color: AppColors.textPrimary,
-              fontSize: options.headingSizes[level - 1],
-              fontWeight: FontWeight.w600,
-              height: 1.4,
-            ),
-            options,
-          ),
+          _inlines(node.children ?? const [], headingStyle, options),
         ),
       );
       if (!options.headingRules || level > 2) return heading;
@@ -781,8 +802,11 @@ Widget? _block(md.Node node, TextStyle style, MarkdownOptions options) {
     case 'blockquote':
       final children = node.children ?? const <md.Node>[];
       return MarkdownQuoteBlock(
-        // Its paragraphs' text, as they read.
-        text: children.map((child) => child.textContent).join('\n\n'),
+        // Its inner markdown (outer `>` stripped), falling back to rendered
+        // text if the node did not come from [MarkdownView.document].
+        text:
+            _blockquoteSource[node] ??
+            children.map((child) => child.textContent).join('\n\n'),
         child: MarkdownBlocks(
           nodes: children,
           style: style.copyWith(color: AppColors.textMuted),
@@ -824,6 +848,7 @@ class _List extends StatelessWidget {
       for (final child in node.children ?? const <md.Node>[])
         if (child is md.Element && child.tag == 'li') child,
     ];
+    final scaler = MediaQuery.textScalerOf(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -838,7 +863,7 @@ class _List extends StatelessWidget {
                   width: _isTask(item) ? 22 : (ordered ? 24 : 18),
                   child: _marker(item, ordered ? '${start + i}.' : '•'),
                 ),
-                Expanded(child: _itemBody(item)),
+                Expanded(child: _itemBody(item, scaler)),
               ],
             ),
           ),
@@ -901,7 +926,7 @@ class _List extends StatelessWidget {
 
   /// An item's text and blocks: a tight item's text is inline children, a
   /// loose one's is paragraphs.
-  Widget _itemBody(md.Element item) {
+  Widget _itemBody(md.Element item, TextScaler scaler) {
     final children = [
       for (final child in item.children ?? const <md.Node>[])
         if (!(child is md.Element && child.tag == 'input')) child,
@@ -935,7 +960,7 @@ class _List extends StatelessWidget {
         continue;
       }
       flush();
-      final block = _block(child, style, options);
+      final block = _block(child, style, options, scaler);
       if (block != null) blocks.add(block);
     }
     flush();
@@ -1475,4 +1500,54 @@ class _SpacedLocalLinkSyntax extends md.InlineSyntax {
 
   @override
   bool onMatch(md.InlineParser parser, Match match) => false;
+}
+
+/// Raw inner markdown (with the outer `>` markers stripped) for each
+/// `blockquote` element parsed by [_SourceBlockquoteSyntax]. Stored out of
+/// band so `element.attributes` (and `md.renderToHtml`) stay untouched.
+final _blockquoteSource = Expando<String>('blockquoteSource');
+
+/// Records each blockquote's inner markdown lines as [md.BlockquoteSyntax]
+/// parses them, supporting nested blockquotes via a parse stack.
+class _SourceBlockquoteSyntax extends md.BlockquoteSyntax {
+  const _SourceBlockquoteSyntax();
+
+  static final List<List<md.Line>?> _captured = [];
+
+  @override
+  List<md.Line> parseChildLines(md.BlockParser parser) {
+    final lines = super.parseChildLines(parser);
+    if (_captured.isNotEmpty) {
+      _captured[_captured.length - 1] = lines;
+    }
+    return lines;
+  }
+
+  @override
+  md.Node parse(md.BlockParser parser) {
+    _captured.add(null);
+    final md.Node node;
+    final List<md.Line>? lines;
+    try {
+      node = super.parse(parser);
+    } finally {
+      lines = _captured.removeLast();
+    }
+    if (node is md.Element && lines != null) {
+      _blockquoteSource[node] = _quoteSource(lines);
+    }
+    return node;
+  }
+
+  static String _quoteSource(List<md.Line> lines) {
+    var start = 0;
+    var end = lines.length;
+    while (start < end && lines[start].isBlankLine) {
+      start++;
+    }
+    while (end > start && lines[end - 1].isBlankLine) {
+      end--;
+    }
+    return [for (var i = start; i < end; i++) lines[i].content].join('\n');
+  }
 }

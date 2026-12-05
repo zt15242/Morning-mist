@@ -22,8 +22,10 @@ import '../kernel/antigravity/agy_transport.dart';
 import '../kernel/claude_code/dart_core_transport.dart';
 import '../kernel/claude_code/process_transport.dart';
 import '../models/launch_environment.dart';
+import '../models/model_providers.dart';
 import 'remote_agy.dart';
 import 'remote_claude_install.dart';
+import 'remote_host_settings.dart';
 import 'remote_location.dart';
 import 'remote_proxy.dart';
 import 'remote_skills.dart';
@@ -34,6 +36,13 @@ import 'port_forwards.dart';
 /// installed there for them, as its install guidance says.
 const remoteClaudeInstallCommand =
     'curl -fsSL https://claude.ai/install.sh | bash';
+
+/// Why a remote session without an upstream model cannot fall back to
+/// BaoCode's own core on [host].
+String remoteClaudeNoModel(String host) =>
+    'No model to run on ${RemoteLocation.hostName(host)}: BaoCode\'s own core '
+    'runs on the upstreams of Settings → Models. Add one there, or switch '
+    'this server\'s core to the Claude Code CLI in Settings → SSH.';
 
 /// Claude Code where [launch]'s project is: on its host for a remote one.
 /// BaoCode's own core only on an upstream's model ([ClaudeLaunch.env]):
@@ -56,11 +65,13 @@ Future<ClaudeCodeTransport> startClaude(ClaudeLaunch launch) async {
   return RemoteClaudeTransport.start(SshHosts.instance[host], launch);
 }
 
-/// What runs Claude Code on [host]: as its server saved in the app says;
-/// as ssh reaches it otherwise (one of ~/.ssh/config, one typed), the CLI
-/// where it has one, else BaoCode's own core: the CLI never installed.
+/// What runs Claude Code on [host]: as its server saved in the app says,
+/// else as kept for the host ([RemoteHostSettings.core], e.g. one of
+/// `~/.ssh/config`), defaulting to [SshCore.auto] (the CLI where it has
+/// one, else BaoCode's own core: the CLI never installed).
 SshCore remoteCoreOf(String host) =>
-    SshHosts.instance.savedServers()[host]?.core ?? SshCore.auto;
+    SshHosts.instance.savedServers()[host]?.core ??
+    RemoteHostSettings.instance.core(host);
 
 /// Starts Claude Code on [host] with [start], given the core to run
 /// ([RemoteClient.startClaude]'s `core`: `builtin`, or null for the CLI; a
@@ -76,6 +87,7 @@ Future<RemoteProcess> startRemoteCore(
   required bool model,
   bool builtin = false,
   bool install = true,
+  bool hasUpstreams = false,
   required Future<RemoteProcess> Function(String? core) start,
 }) async {
   if (builtin && model) return start('builtin');
@@ -91,7 +103,7 @@ Future<RemoteProcess> startRemoteCore(
 
   switch (remoteCoreOf(host.host)) {
     case SshCore.builtin:
-      if (!model) throw const ClaudeNoModel(ClaudeCore.noModel);
+      if (!model) throw ClaudeNoModel(remoteClaudeNoModel(host.host));
       return start('builtin');
     case SshCore.cli:
       return cli();
@@ -99,7 +111,10 @@ Future<RemoteProcess> startRemoteCore(
       try {
         return await start(null);
       } on ClaudeNotInstalled {
-        if (!model) throw const ClaudeNoModel(ClaudeCore.noModel);
+        if (!model) {
+          if (hasUpstreams) rethrow;
+          throw ClaudeNoModel(remoteClaudeNoModel(host.host));
+        }
         return start('builtin');
       }
   }
@@ -489,6 +504,7 @@ class RemoteClaudeTransport implements ClaudeCodeTransport {
         host,
         model: env != null,
         builtin: launch.builtinCore,
+        hasUpstreams: ModelProviders.current.enabled.isNotEmpty,
         start: (core) => client.startClaude(
           cwd: cwd,
           // A key in its flag settings: written to a file there instead.
@@ -523,7 +539,9 @@ class RemoteClaudeTransport implements ClaudeCodeTransport {
         'Claude Code is not installed on ${RemoteLocation.hostName(host.host)}',
         detail:
             '${error.detail ?? error.message}\n\nInstall it there, in a '
-            'terminal of the project:\n$remoteClaudeInstallCommand',
+            'terminal of the project:\n$remoteClaudeInstallCommand\n\n'
+            'Or switch this server\'s core to Claude Code CLI in '
+            'Settings → SSH to have BaoCode install it automatically.',
       );
     } on ClaudeUnavailable catch (error) {
       throw ClaudeUnavailable(

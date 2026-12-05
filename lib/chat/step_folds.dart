@@ -56,6 +56,8 @@ class StepFolds {
     this._items,
     this._thoughtRuns,
     this._thoughtOf,
+    this._supersededTodos,
+    this._liveTodo,
   );
 
   /// Nothing folded.
@@ -67,6 +69,8 @@ class StepFolds {
     const [],
     const {},
     const [],
+    const {},
+    null,
   );
 
   /// Folds the [count] items given by [itemAt]. While [live], the last turn
@@ -82,6 +86,40 @@ class StepFolds {
     final turnEnds = <int, int>{};
     final thoughtRuns = <int, int>{};
     final thoughtOf = List<int?>.filled(count, null);
+    final supersededTodos = <int>{};
+
+    final prompts = [
+      for (var i = 0; i < count; i++)
+        if (items[i] case UserMessageItem(queued: false)) i,
+    ];
+
+    // Within each turn (and before the first prompt, if any), the todo-list
+    // calls but the latest are superseded: shown as a light milestone, so
+    // repeated TodoWrite calls never clutter the conversation. The plan itself
+    // is docked over the composer (see `TodoDock`).
+    int? liveTodo;
+    int? partitionTodos(int start, int end) {
+      int? latest;
+      for (var i = start; i < end; i++) {
+        if (!hasTodoList(items[i])) continue;
+        if (latest != null) supersededTodos.add(latest);
+        latest = i;
+      }
+      return latest;
+    }
+
+    if (prompts.isEmpty) {
+      final latest = partitionTodos(0, count);
+      if (live) liveTodo = latest;
+    } else {
+      if (prompts.first > 0) partitionTodos(0, prompts.first);
+      for (var t = 0; t < prompts.length; t++) {
+        final start = prompts[t] + 1;
+        final end = t + 1 < prompts.length ? prompts[t + 1] : count;
+        final latest = partitionTodos(start, end);
+        if (live && t == prompts.length - 1) liveTodo = latest;
+      }
+    }
 
     for (var start = 0; start < count;) {
       if (items[start] is! ThinkingItem) {
@@ -117,10 +155,6 @@ class StepFolds {
       start = end;
     }
 
-    final prompts = [
-      for (var i = 0; i < count; i++)
-        if (items[i] case UserMessageItem(queued: false)) i,
-    ];
     for (var t = 0; t < prompts.length; t++) {
       final prompt = prompts[t];
       final message = items[prompt] as UserMessageItem;
@@ -150,9 +184,12 @@ class StepFolds {
       // Stopped with none, all of it folds but what was said of why (an
       // error); ended so on its own, it shows as it is.
       var answer = last + 1;
-      if (items[last] is AssistantTextItem) {
+      if (items[last] case final AssistantTextItem tail) {
         for (var i = last; i > prompt; i--) {
-          if (items[i] is AssistantTextItem) {
+          if (items[i] case final AssistantTextItem text) {
+            // An earlier intermediate message whose finalReply was cleared
+            // (e.g. before a background task_notification) stays folded.
+            if (tail.finalReply && !text.finalReply) break;
             answer = i;
           } else if (items[i] is! ThinkingItem) {
             break;
@@ -200,6 +237,8 @@ class StepFolds {
       items,
       thoughtRuns,
       thoughtOf,
+      supersededTodos,
+      liveTodo,
     );
   }
 
@@ -212,6 +251,20 @@ class StepFolds {
 
   /// For each thought shown in an earlier one's row, where that run starts.
   final List<int?> _thoughtOf;
+
+  /// Indices of earlier todo-list calls superseded by a newer one in the same
+  /// turn: hidden from the chat stream so repeated TodoWrite calls do not stack.
+  final Set<int> _supersededTodos;
+
+  /// Index of the latest todo-list call of the live turn, if any.
+  final int? _liveTodo;
+
+  /// Whether row [index] is an earlier todo-list call superseded by a newer one
+  /// in the same turn.
+  bool isSupersededTodo(int index) => _supersededTodos.contains(index);
+
+  /// Whether row [index] is the active todo-list call of a live turn.
+  bool isLiveTodo(int index) => _liveTodo == index;
 
   /// The runs of thoughts as one, as asked for.
   final Map<int, ThinkingItem> _merged = {};
@@ -277,15 +330,37 @@ class StepFolds {
   }
 }
 
+/// Whether [item] is a non-failed todo call that carries a full todo list
+/// (`TodoWrite` or `TaskList` with parsed items).
+bool hasTodoList(ChatItem item) {
+  if (item is! ToolCallItem ||
+      item.kind != ToolKind.todo ||
+      item.status == ToolStatus.failed) {
+    return false;
+  }
+  return switch (item.tool) {
+    'TodoWrite' => switch (item.input['todos']) {
+      final List todos => todos.any((e) => e is Map),
+      _ => false,
+    },
+    'TaskList' => _taskLinePattern.hasMatch(item.output ?? ''),
+    _ => false,
+  };
+}
+
+final _taskLinePattern = RegExp(r'^#\S+ \[\w+\] .+', multiLine: true);
+
 /// Whether [item] is a quick step, folded with others like it: a thought,
 /// or a tool call that only looks around or runs something. Not an edit
 /// (shown on its own), a subagent, a message to another agent, a question
 /// to the user (with what they answered), a goal proposed, pictures made,
-/// a refused call, nor a command left running in the background.
+/// a todo list snapshot (shown as a card or milestone), a refused call, nor
+/// a command left running in the background.
 bool isQuickStep(ChatItem item) => switch (item) {
   ThinkingItem() => true,
   ToolCallItem(:final kind, :final status) =>
     status != ToolStatus.denied &&
+        !hasTodoList(item) &&
         switch (kind) {
           ToolKind.edit ||
           ToolKind.agent ||
@@ -316,7 +391,7 @@ int? _firstFinalReplyEnd(List<ChatItem> items, int prompt, int last) {
   if (first == null) return null;
   var end = first;
   for (var i = first + 1; i <= last; i++) {
-    if (items[i] is AssistantTextItem) {
+    if (items[i] case AssistantTextItem(worked: null)) {
       end = i;
     } else if (items[i] is! ThinkingItem) {
       break;

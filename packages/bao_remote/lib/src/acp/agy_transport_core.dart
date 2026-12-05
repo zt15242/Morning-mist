@@ -605,6 +605,9 @@ class AgyTransportCore {
       for (final entry in _store.chain)
         if (entry['agyLocalOnly'] != true) entry,
     ];
+    if (!isBarePlan) {
+      await _syncCredentials(hasHistory: before.isNotEmpty);
+    }
     _takeUp(uuid, content, localOnly: isBarePlan);
     if (enteredPlanBySlash || isBarePlan) {
       _emit({'type': 'system', 'subtype': 'status', 'permissionMode': 'plan'});
@@ -704,7 +707,9 @@ class AgyTransportCore {
           : failure.closed && turn.cancelled
           ? null
           : _said(failure.message, failure.data);
-      if (failure.closed) _dropConnection();
+      if (failure.closed || (error != null && isAgySignInRequired(error))) {
+        _dropConnection();
+      }
     } finally {
       watchdog.cancel();
       if (isCompact) {
@@ -1324,7 +1329,7 @@ class AgyTransportCore {
 
   static String? _decodeFileUri(String rawUri) {
     try {
-      return Uri.parse(rawUri).toFilePath();
+      return normalizeAcpPath(Uri.parse(rawUri).toFilePath());
     } on Object {
       return null;
     }
@@ -2078,6 +2083,45 @@ class AgyTransportCore {
 
   final List<McpEndpoint> _endpoints = [];
 
+  /// Syncs external file-based credentials before a turn starts. When the
+  /// active account switches mid-conversation, drops the live ACP connection,
+  /// clears the previous account's session state so the next turn hands off
+  /// cleanly via `session/new`, and records a masked `account_switch` divider
+  /// before the new prompt.
+  Future<void> _syncCredentials({required bool hasHistory}) async {
+    if (_runtime case final AgyCredentialSync sync) {
+      final AgyCredentialSyncResult result;
+      try {
+        result = await sync.syncCredentials();
+      } on Object {
+        return;
+      }
+      if (!result.changed) return;
+      if (_hasActiveConnection) _dropConnection();
+      if (!result.switched) return;
+      _agySession = null;
+      _synced = null;
+      if (!hasHistory) return;
+      final account = result.account?.trim();
+      final masked = (account == null || account.isEmpty)
+          ? null
+          : maskAgyAccount(account);
+      final entry = _store.append({
+        'type': 'system',
+        'subtype': 'account_switch',
+        'kernel': 'antigravity-acp',
+        'account': ?masked,
+      });
+      _emit({
+        'type': 'system',
+        'subtype': 'account_switch',
+        'kernel': 'antigravity-acp',
+        'account': ?masked,
+        'uuid': entry['uuid'] as String? ?? newUuid(),
+      });
+    }
+  }
+
   /// agy's session, on an agy started (or resumed) for it.
   Future<String> _session() {
     if (_open && _connection?.done == false && _agySession != null) {
@@ -2162,7 +2206,10 @@ class AgyTransportCore {
         _updateCommands(resumedInfo);
         resumed = true;
       } on AcpError catch (error) {
-        if (error.closed) rethrow;
+        if (error.closed ||
+            isAgySignInRequired(_said(error.message, error.data))) {
+          rethrow;
+        }
         // Gone (deleted, another account's): a new one, told all of it.
       }
     }
@@ -2807,7 +2854,10 @@ class AgyTransportCore {
         call.acp.diff?.path ??
         call.acp.path;
     if (raw == null || raw.isEmpty) return null;
-    return p.normalize(p.isAbsolute(raw) ? raw : p.join(options.cwd, raw));
+    final cleaned = normalizeAcpPath(raw);
+    return p.normalize(
+      p.isAbsolute(cleaned) ? cleaned : p.join(options.cwd, cleaned),
+    );
   }
 
   /// Relative path of [normalizedPath] inside the active session's brain
@@ -3095,6 +3145,7 @@ class AgyTransportCore {
               'type': 'system',
               'subtype': 'session_title_changed',
               'title': title,
+              'automatic': true,
             });
           }
         }

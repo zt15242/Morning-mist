@@ -2519,6 +2519,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get todoAllDone => 'All done';
 
   @override
+  String get todoBoardExpand => 'Show the plan';
+
+  @override
+  String get todoBoardCollapse => 'Hide the plan';
+
+  @override
   String get todoNone => 'List empty';
 
   @override
@@ -3040,8 +3046,18 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String noticeKernelSwitch(String target) {
-    return 'Context seamlessly handed off to $target';
+  String noticeKernelSwitch(String from, String to) {
+    return 'Context moved losslessly from $from to $to';
+  }
+
+  @override
+  String noticeAccountSwitch(String target, String account) {
+    return '$target account switched to $account';
+  }
+
+  @override
+  String noticeAccountSwitchUnknown(String target) {
+    return '$target account switched';
   }
 
   @override
@@ -3223,6 +3239,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get stripKeepAll => 'Keep all';
+
+  @override
+  String get stripAlwaysAccept => 'Always accept';
 
   @override
   String get stripKeep => 'Keep';
@@ -7418,6 +7437,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get agySigningIn => 'Waiting for the browser…';
 
   @override
+  String get agyCheckingAccount => 'Checking account…';
+
+  @override
   String agySignedIn(int count) {
     return 'Signed in: $count models';
   }
@@ -7429,6 +7451,23 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get agyNotSignedIn => 'Not signed in';
+
+  @override
+  String get agyQuotaTitle => 'Plan usage';
+
+  @override
+  String get agyQuotaHowWeCheck => 'How do we check usage?';
+
+  @override
+  String get agyQuotaHowWeCheckDetail =>
+      'BaoCode runs the official unmodified Antigravity CLI command to fetch your quota. It executes the CLI\'s built-in local /usage command with zero model calls or token cost, never reads your keychain or extracts OAuth tokens, and never calls undocumented internal APIs. Results are cached locally and refreshed only on demand when you click Refresh or open the context panel—no background polling.';
+
+  @override
+  String get agyQuotaNotChecked =>
+      'Quota has not been checked yet. Click Refresh to fetch.';
+
+  @override
+  String get agyQuotaChecking => 'Checking quota…';
 
   @override
   String agyRemoteInstallTitle(String host) {
@@ -10114,6 +10153,22 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get generalSettingsComposerSendShortcut => 'Send message';
+
+  @override
+  String get generalSettingsComposerSendShortcutDescription =>
+      'Choose which key sends a message in the chat input.';
+
+  @override
+  String get generalSettingsComposerSendEnter => 'Enter';
+
+  @override
+  String get generalSettingsComposerSendCtrlEnter => 'Ctrl+Enter';
+
+  @override
+  String get generalSettingsComposerSendCmdEnter => '⌘Enter';
+
+  @override
   String get generalSettingsComposerPolish => 'Enhance Prompt button';
 
   @override
@@ -11328,7 +11383,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sshSettingsConfigHostsDescription =>
-      'Changed in that file; their core is Automatic.';
+      'Changed in that file; pick the core each runs here.';
 
   @override
   String get sshSettingsOpenConfig => 'Open File';
@@ -13404,43 +13459,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get gitCloneCommand => 'Clone Repository…';
 
   @override
-  String get gitReviewWithAi => 'Review Changes with AI';
-
-  @override
-  String get gitReviewStop => 'Stop the Review';
-
-  @override
-  String get gitReviewBeforeCommit => 'Review with AI Before Committing';
-
-  @override
-  String get gitReviewRunning => 'Reviewing the changes…';
-
-  @override
-  String get gitReviewClean => 'No problems found';
-
-  @override
-  String gitReviewFound(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count problems found',
-      one: '1 problem found',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String get gitReviewCommitAnyway => 'Commit Anyway';
-
-  @override
-  String get gitReviewCommitAndPushAnyway => 'Commit and Push Anyway';
-
-  @override
-  String gitReviewFailed(String error) {
-    return 'Could not review the changes: $error';
-  }
-
-  @override
   String get gitAskAiCommit => 'Ask AI About This Commit';
 
   @override
@@ -14812,6 +14830,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get generalSettingsRewindKeep => 'Keep the Changes';
+
+  @override
+  String get generalSettingsAutoKeepChanges => 'Always Accept File Changes';
+
+  @override
+  String get generalSettingsAutoKeepChangesDescription =>
+      'Accept the agent\'s file changes automatically without showing the pending changes bar or review actions. Editing an earlier message can still undo files.';
 
   @override
   String get settingsTransferTitle => 'Move to Another Computer';
@@ -16647,4 +16672,69 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get termCopyOnSelection => 'Copy on Selection';
+
+  @override
+  String get wbSelectEncoding => 'Select Encoding';
+
+  @override
+  String get cmdChangeEncoding => 'Change File Encoding';
+
+  @override
+  String get encodingSelectAction => 'Select Action';
+
+  @override
+  String get encodingReopenWith => 'Reopen with Encoding';
+
+  @override
+  String get encodingReopenWithDescription =>
+      'Reopen active file with a specific encoding';
+
+  @override
+  String get encodingSaveWith => 'Save with Encoding';
+
+  @override
+  String get encodingSaveWithDescription =>
+      'Save active file with a specific encoding';
+
+  @override
+  String get encodingSelectToReopen =>
+      'Select file encoding to reopen the file';
+
+  @override
+  String get encodingSelectToSave => 'Select file encoding to save the file';
+
+  @override
+  String get encodingAutoDetect => 'Auto Detect';
+
+  @override
+  String get encodingGuessed => 'Guessed from content';
+
+  @override
+  String get encodingDirtyReopenTitle => 'Reopen with Encoding';
+
+  @override
+  String get encodingDirtyReopenMessage =>
+      'This file has unsaved changes. Reopening with a different encoding will discard those changes.';
+
+  @override
+  String get encodingDiscardAndReopen => 'Discard & Reopen';
+
+  @override
+  String get generalSettingsFileEncoding => 'Default File Encoding';
+
+  @override
+  String get generalSettingsFileEncodingDescription =>
+      'Default character set encoding used when reading and writing files (files.encoding).';
+
+  @override
+  String generalSettingsFileEncodingLabel(String encoding) {
+    return 'Default File Encoding: $encoding';
+  }
+
+  @override
+  String get generalSettingsAutoGuessEncoding => 'Auto Guess Encoding';
+
+  @override
+  String get generalSettingsAutoGuessEncodingDescription =>
+      'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).';
 }

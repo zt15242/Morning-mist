@@ -45,6 +45,7 @@ import 'extensions/workbench/window_file_pickers.dart';
 import 'ide/editor_minimap_setting.dart';
 import 'ide/editor_word_wrap.dart';
 import 'ide/explorer_compact_folders.dart';
+import 'ide/file_encoding.dart';
 import 'ide/git/commit_message.dart' show CommitMessagePromptSetting;
 import 'ide/git/git_repository.dart';
 import 'ide/git/repository_scan.dart';
@@ -73,6 +74,7 @@ import 'kernel/commit_attribution.dart';
 import 'kernel/extension_switches.dart';
 import 'kernel/prompt_suggestions.dart';
 import 'workspace/session_tools.dart';
+import 'chat/auto_keep_changes_setting.dart';
 import 'chat/composer/composer_polish.dart' show ComposerPolishSetting;
 import 'kernel/queued_messages.dart';
 import 'keybindings/key_chord.dart';
@@ -104,6 +106,7 @@ import 'platform/open_requests.dart';
 import 'platform/shell_command.dart';
 import 'remote/project_host.dart';
 import 'remote/remote_claude.dart';
+import 'remote/remote_location.dart';
 import 'remote/remote_skills.dart';
 import 'remote/ssh_host.dart';
 import 'search/claude_conversation_search.dart';
@@ -220,7 +223,10 @@ Future<void> main(List<String> arguments) async {
   final files = kIsWeb ? null : SettingsFiles.instance;
   await files?.load();
   ChatSession.crmBindingStorage = files?.storage;
-  if (files != null) keepLanguageModes(files.storage);
+  if (files != null) {
+    keepLanguageModes(files.storage);
+    keepFileEncodings(files.storage);
+  }
   files?.watch();
   if (files != null) {
     // Settings → Network: the proxy every request and Claude Code go
@@ -269,6 +275,16 @@ Future<void> main(List<String> arguments) async {
     // A new user: ~/BaoCode, and the demo conversation there.
     welcome: kIsWeb ? null : Welcome.io(),
   )..load();
+  // Wire saved SSH servers and the active remote host before any background
+  // remote session listing starts during `workspace.load()`, so startup
+  // restores never race `WorkbenchState.initState()` and pop 2FA dialogs for
+  // background hosts.
+  SshHosts.instance.savedServers = () => workspace.sshServers;
+  SshHosts.instance.activeHost = () {
+    final location = workspace.current?.project.path;
+    return (location == null ? null : RemoteLocation.hostOf(location)) ??
+        workspace.sidebarHost;
+  };
   // The conversations' titles and projects, kept with their calls.
   UsageLedger.titleOf = (session) => switch (workspace.threads
       .where((thread) => thread.id == session)
@@ -639,6 +655,22 @@ void followSettingsFiles(SettingsFiles files) {
           debugPrint('${RewindFilesSetting.settingKey} not kept: $error');
         }),
   );
+  // Agent file changes: kept automatically when on, skipping pending review UI
+  // while still keeping per-turn rewind snapshots.
+  AutoKeepChangesSetting.current = () => AutoKeepChangesSetting.enabled(
+    files.settings[AutoKeepChangesSetting.settingKey],
+  );
+  AutoKeepChangesSetting.changes = files.settings;
+  AutoKeepChangesSetting.write = (on) => unawaited(
+    files.settings
+        .update(
+          AutoKeepChangesSetting.settingKey,
+          on ? AutoKeepChangesSetting.on : null,
+        )
+        .catchError((Object error) {
+          debugPrint('${AutoKeepChangesSetting.settingKey} not kept: $error');
+        }),
+  );
   // Settings → Customize's switches: the skills, MCP servers and tools
   // turned off, given each agent at start and as they change.
   ExtensionSwitches.current = () =>
@@ -790,10 +822,12 @@ void followSettingsFiles(SettingsFiles files) {
   EditorMinimap.follow(files.settings);
   // Whether the explorer compresses single-child folders into one row.
   ExplorerCompactFolders.follow(files.settings);
+  // Default file character encoding (`files.encoding`) and auto-guessing.
+  FileEncodingSettings.follow(files.settings);
   // Whether selecting text in a terminal copies it to the clipboard.
   TerminalCopyOnSelection.follow(files.settings);
   // settings.json's git.autofetchInterval: seconds between background
-  // fetches of the current branch's remote (180 s by default, 0 for off).
+  // fetches of the current branch's remote (off by default).
   GitAutoFetchSetting.follow(files.settings);
   // settings.json's git.commitMessagePrompt: custom rules for Generate Commit
   // Message, read each time a commit message is generated.

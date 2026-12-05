@@ -334,6 +334,8 @@ void main() {
             'steps': [
               {'status': 'done', 'title': 'Read'},
               {'status': 'in_progress', 'title': 'Run'},
+              {'status': 'skipped', 'title': 'Bench'},
+              {'status': 'failed', 'title': 'Lint'},
               {'status': 'pending', 'title': 'Report'},
             ],
           },
@@ -343,6 +345,8 @@ void main() {
       expect(use.input['todos'], [
         {'content': 'Read', 'status': 'completed', 'activeForm': 'Read'},
         {'content': 'Run', 'status': 'in_progress', 'activeForm': 'Run'},
+        {'content': 'Bench', 'status': 'skipped', 'activeForm': 'Bench'},
+        {'content': 'Lint', 'status': 'failed', 'activeForm': 'Lint'},
         {'content': 'Report', 'status': 'pending', 'activeForm': 'Report'},
       ]);
       final result = claudeToolResult(call, 'TodoWrite');
@@ -813,6 +817,46 @@ Note: Source URLs are HTTP redirects; check where they resolve if you need the d
         'augmentcode.com',
         'reddit.com',
       ]);
+    });
+    test('normalizes Windows slashed-drive paths from ACP tool calls', () {
+      const slashed =
+          '/E:/Data/BaoCode/antigravity/home/antigravity-cli/brain/s1/implementation_plan.md';
+      const cleaned =
+          'E:/Data/BaoCode/antigravity/home/antigravity-cli/brain/s1/implementation_plan.md';
+
+      expect(normalizeAcpPath(slashed), cleaned);
+      expect(normalizeAcpPath(r'/c:\proj\a.dart'), r'c:\proj\a.dart');
+      expect(normalizeAcpPath('/Users/me/a.md'), '/Users/me/a.md');
+      expect(normalizeAcpPath(cleaned), cleaned);
+
+      final writeDiff = call({
+        'kind': 'edit',
+        'status': 'completed',
+        'locations': [
+          {'path': slashed},
+        ],
+        'content': [
+          {'type': 'diff', 'path': slashed, 'newText': '# Plan\n'},
+        ],
+      });
+      expect(writeDiff.location, cleaned);
+      expect(writeDiff.diff?.path, cleaned);
+      expect(claudeToolUse(writeDiff).input['file_path'], cleaned);
+      final res = claudeToolResult(writeDiff, 'Write');
+      expect(res.structured!['filePath'], cleaned);
+      expect(res.content, 'File created successfully at: $cleaned');
+
+      final readCall = call({
+        'kind': 'read',
+        'rawInput': {'Path': slashed},
+      });
+      expect(claudeToolUse(readCall).input['file_path'], cleaned);
+
+      final grepCall = call({
+        'kind': 'search',
+        'rawInput': {'Query': 'foo', 'SearchPath': '/E:/Data/BaoCode'},
+      });
+      expect(claudeToolUse(grepCall).input['path'], 'E:/Data/BaoCode');
     });
   });
 

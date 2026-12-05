@@ -30,6 +30,51 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.0.13">
+    <h2 class="plain"><a href="#v2.0.13">2.0.13</a></h2>
+    <p>This release introduces a docked live plan bar above the composer, unified dock panel geometry with per-conversation fold memory, always-accept file changes, SSH CLI project reopening, and a round of Windows, editor, Git, and chat reliability fixes.</p>
+    <p>New</p>
+    <ul>
+    <li>Live plan &amp; todo cards: docks the agent's live plan over the composer as a compact progress bar with a spinning ring, step completion animations, and distinct skipped/failed states; renders the latest todo in the chat stream as an expanded card and earlier ones as compact milestones.</li>
+    <li>Composer dock &amp; session memory: unifies status bars (32px capsules) and interactive panels (44px rounded cards) above the composer, and preserves each conversation's panel expand/collapse state and interaction drafts in memory when switching chats.</li>
+    <li>File changes &amp; CLI: adds a right-click menu and an always-accept setting for file changes, and supports reopening saved SSH projects from the CLI.</li>
+    <li>Antigravity SSH: shows a masked account-switch divider with logo on SSH account switches and syncs ~/.gemini OAuth file tokens for SSH sessions.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Chat &amp; Upstreams: restyles the kernel switch notice as a compact monochrome inline pill, folds background task continuation turns into a single reply, and lists SubAPIs among featured upstreams.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Windows &amp; Editor: clears stale Win32 modifier state and IME composing glitches, snaps editor and chat line heights and scroll offsets to device pixels, preserves explicit line-ending changes when saving files, and normalizes line endings in LSP text edits.</li>
+    <li>Chat, Sidebar &amp; Stability: fixes duplicate usage row keys that could grey out the window on theme switch, keeps projects in the sidebar after deleting their last conversation, copies raw inner markdown from quote blocks, allows inline markdown images from OS temp directories, preserves [1m] Claude Code models and context, and prevents a spin loop when loading earlier BaoLink messages.</li>
+    <li>Git &amp; Remote SSH: disables Git auto-fetch by default to avoid unexpected auth prompts, skips non-repository workspace folders when picking a Git repo, and scopes Claude SSH login hints while triggering remote Antigravity sign-in appropriately.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.12">
+    <h2 class="plain"><a href="#v2.0.12">2.0.12</a></h2>
+    <p>This release adds VS Code-compatible multi-encoding file support, local file drop tabs in SSH windows, per-host core selection for <code>~/.ssh/config</code> hosts, Antigravity <code>/usage</code> model quota display, configurable chat send shortcuts, and a suite of SSH, Antigravity, Windows, and proxy reliability fixes.</p>
+    <p>New</p>
+    <ul>
+    <li>IDE &amp; Files: adds VS Code-compatible multi-encoding file support (detect, reopen, and save with different encodings), and opens dropped local files as local tabs inside SSH windows.</li>
+    <li>Remote SSH: lets you pick the Claude core (Automatic, Built-in, or Claude Code CLI) per host for entries from <code>~/.ssh/config</code> in Settings -&gt; SSH Servers.</li>
+    <li>Antigravity ACP: displays <code>/usage</code> model quota in the context panel and settings, persists the account/model cache across restarts, and adds manual refresh.</li>
+    <li>Chat &amp; Sidebar: adds a send shortcut setting (supporting Cmd+Enter on macOS) and ranks the sidebar attention popover across running, pinned, and recent chats.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Prompt enhancement: keeps enhanced prompts concise, removes length rejections, and clarifies message language handling.</li>
+    <li>Antigravity &amp; Upstreams: prefers auxiliary model titles over Antigravity automatic titles, and lists NovAPI among featured upstreams.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Remote SSH: defers connecting unselected SSH hosts at startup, fixes auth ordering, startup 2FA races, redial password caching, doomed OTP redials, and SOCKS5 socket errors, isolates SSH Claude Code model selection and CLI discovery, and restores the Windows SSH PowerShell probe.</li>
+    <li>Antigravity &amp; Windows: stops Windows console flashes by disabling <code>agy</code> auto-update checks, strips leading slashes from Windows drive paths in ACP and plan opens, resolves isolated <code>gemini-dir</code> tokens for models and <code>/usage</code> on headless Linux, and locates the Windows browser bridge port file via <code>LocalAppData</code> instead of <code>TEMP</code>.</li>
+    <li>Chat &amp; Proxy: isolates streamed block IDs and assigns unique reply IDs when upstreams repeat message IDs, and restores copy/fork buttons and turn stats on unprompted follow-up replies.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.0.11">
     <h2 class="plain"><a href="#v2.0.11">2.0.11</a></h2>
     <p>This release adds remote screen resolution switching and Windows headless virtual display support, message timestamps and date dividers, compact Explorer folders, tree-view search results, multi-branch Git filtering, signed-in Google account display for Antigravity ACP, and key Windows and SSH stability fixes.</p>
@@ -387,6 +432,17 @@
     <li>The sidebar no longer lists every bot's folder for a moment at start.</li>
     <li>Clearing a bot's chat or memory really makes it forget.</li>
     <li>Skills installed through a link (a Windows junction or symlink) load again, and a broken link says why.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v1.19.0">
+    <h2 class="plain"><a href="#v1.19.0">1.19.0</a></h2>
+    <ul>
+    <li>Follow the agent's live plan above the composer. Each conversation remembers its panel expansion and interaction drafts when you switch chats.</li>
+    <li>Choose a chat send shortcut, including Command+Enter on macOS, and choose whether to keep file changes automatically.</li>
+    <li>Detect, reopen, and save files in different encodings. Drag a local file into an SSH window to open it in a local tab.</li>
+    <li>Set the Claude core per SSH host, reopen saved SSH projects from the CLI, and view Antigravity model quotas.</li>
+    <li>Fix Windows modifier and input method handling, preserve file line endings, and fix BaoLink getting stuck while loading earlier messages.</li>
     </ul>
   </section>
 

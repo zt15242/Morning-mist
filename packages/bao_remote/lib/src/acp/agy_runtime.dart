@@ -1,4 +1,5 @@
 import 'acp_connection.dart';
+import 'agy_quota.dart';
 
 /// Google's Antigravity CLI (`agy`) as BaoCode runs it: installed from
 /// Google's own release feed, its conversations kept in a folder of
@@ -28,13 +29,28 @@ abstract interface class AgyRuntime {
   /// sending a message would otherwise wait out.
   void warm();
 
-  /// The models the account has, as `agy models` lists them. Throws
+  /// The models the account has, as `agy models` lists them. Returns cached
+  /// models when available unless [refresh] is `true`. Throws
   /// [AgyUnavailable] (with [AgyUnavailable.signIn] when not signed in).
-  Future<List<AgyModel>> models();
+  Future<List<AgyModel>> models({bool refresh = false});
+
+  /// The last successfully listed models cached in memory or on disk, or
+  /// `null` when none have been cached (or after sign-out).
+  List<AgyModel>? get cachedModels;
 
   /// The signed-in account identifier (email) as last observed by [models],
   /// or `null` when unknown or signed out.
   String? get signedInAccount;
+
+  /// The last successfully fetched model quota snapshot cached in memory or on
+  /// disk, or `null` when none has been fetched (or after sign-out).
+  AgyQuota? get cachedQuota;
+
+  /// Fetches model quotas via `agy --print /usage --output-format json`.
+  /// Returns the cached snapshot when fresh unless [refresh] is `true`.
+  /// Throws [AgyUnavailable] on failure (with [AgyUnavailable.signIn] when not
+  /// signed in).
+  Future<AgyQuota> quota({bool refresh = false});
 
   /// Signs in with a Google account in the browser (ACP `authenticate`);
   /// completes once signed in. Given up once [cancel] completes.
@@ -49,6 +65,52 @@ abstract interface class AgyRuntime {
 
   /// Ends every agy started (as the process quits).
   Future<void> stopAll();
+}
+
+/// Outcome of [AgyCredentialSync.syncCredentials].
+class AgyCredentialSyncResult {
+  const AgyCredentialSyncResult({
+    required this.changed,
+    this.switched = false,
+    this.account,
+  });
+
+  static const unchanged = AgyCredentialSyncResult(changed: false);
+
+  /// Whether the isolated `--gemini-dir` credentials were newly seeded or
+  /// changed relative to the running process (so any live `agy acp` process
+  /// should be restarted).
+  final bool changed;
+
+  /// Whether this represents an account switch from a previously synced/active
+  /// account (rather than seeding an empty `--gemini-dir` for the first time).
+  final bool switched;
+
+  /// The active account's email (`id_token_email`), if available in the token.
+  final String? account;
+}
+
+/// Masks an email address for UI notices (e.g. `alice.smith@gmail.com` ->
+/// `al***th@gmail.com`, `bob@gmail.com` -> `b***@gmail.com`).
+String maskAgyAccount(String account) {
+  final trimmed = account.trim();
+  final at = trimmed.indexOf('@');
+  if (at <= 0 || at >= trimmed.length - 1) return trimmed;
+  final local = trimmed.substring(0, at);
+  final domain = trimmed.substring(at);
+  final masked = switch (local.length) {
+    <= 3 => '${local[0]}***',
+    4 => '${local[0]}***${local[3]}',
+    _ => '${local.substring(0, 2)}***${local.substring(local.length - 2)}',
+  };
+  return '$masked$domain';
+}
+
+/// Optional capability on an [AgyRuntime] to synchronize external file-based
+/// OAuth credentials (e.g. `~/.gemini/antigravity-cli/antigravity-oauth-token`
+/// on SSH hosts) into BaoCode's isolated `--gemini-dir`.
+abstract interface class AgyCredentialSync {
+  Future<AgyCredentialSyncResult> syncCredentials();
 }
 
 /// A model of the account's, as the picker offers it: thinking levels
@@ -87,6 +149,32 @@ class AgyModel {
 
   @override
   String toString() => 'AgyModel($id, $label, $efforts)';
+}
+
+/// Cached result of a successful `agy models` lookup: the listed [models] and
+/// the signed-in [account] email (if observed in the CLI's log).
+class AgyModelsCache {
+  const AgyModelsCache({required this.models, this.account});
+
+  factory AgyModelsCache.fromJson(Map<String, Object?> json) => AgyModelsCache(
+    models: [
+      for (final item in json['models'] as List? ?? const [])
+        if (item is Map) AgyModel.fromJson(item.cast<String, Object?>()),
+    ],
+    account: switch (json['account']) {
+      final String s when s.trim().isNotEmpty => s.trim(),
+      _ => null,
+    },
+  );
+
+  final List<AgyModel> models;
+  final String? account;
+
+  Map<String, Object?> toJson() => {
+    'version': 1,
+    'models': [for (final model in models) model.toJson()],
+    if (account != null && account!.isNotEmpty) 'account': account,
+  };
 }
 
 bool _listEquals<T>(List<T> a, List<T> b) {
@@ -186,6 +274,17 @@ String? parseAgyAccountFromLog(String log) {
   }
   return null;
 }
+
+/// Matches CLI / ACP error text saying Antigravity is not signed in or needs
+/// re-authentication.
+final agySignInHintPattern = RegExp(
+  r'auth(?:entication)?\s+required|log ?in|sign ?in|logged\s+(?:in|out)|not\s+authenticated',
+  caseSensitive: false,
+);
+
+/// Whether [text] says Antigravity is not signed in or requires
+/// authentication.
+bool isAgySignInRequired(String text) => agySignInHintPattern.hasMatch(text);
 
 /// agy could not be run: not installed, not signed in, or failing.
 class AgyUnavailable implements Exception {

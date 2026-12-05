@@ -1438,6 +1438,8 @@
     }
   },
   "todoAllDone": "All done",
+  "todoBoardExpand": "Show the plan",
+  "todoBoardCollapse": "Hide the plan",
   "todoNone": "List empty",
   "todoAdded": "Added todo",
   "todoStarted": "Started todo",
@@ -1817,9 +1819,33 @@
   "@noticeCompactedTokens": {"placeholders": {"tokens": {"type": "String"}}},
   "noticeCompactedFromTo": "{before} → {after} tokens",
   "@noticeCompactedFromTo": {"placeholders": {"before": {"type": "String"}, "after": {"type": "String"}}},
-  "noticeKernelSwitch": "Context seamlessly handed off to {target}",
+  "noticeKernelSwitch": "Context moved losslessly from {from} to {to}",
   "@noticeKernelSwitch": {
-    "description": "Shown on the inline divider when a conversation switches between kernels (e.g. Claude Code to Antigravity ACP or back).",
+    "description": "Shown on the inline pill when a conversation switches between kernels (e.g. Claude Code to Antigravity ACP or back).",
+    "placeholders": {
+      "from": {
+        "type": "String"
+      },
+      "to": {
+        "type": "String"
+      }
+    }
+  },
+  "noticeAccountSwitch": "{target} account switched to {account}",
+  "@noticeAccountSwitch": {
+    "description": "Shown on the inline divider when a runtime switches accounts mid-conversation (e.g. remote SSH Antigravity account switch), with a masked email.",
+    "placeholders": {
+      "target": {
+        "type": "String"
+      },
+      "account": {
+        "type": "String"
+      }
+    }
+  },
+  "noticeAccountSwitchUnknown": "{target} account switched",
+  "@noticeAccountSwitchUnknown": {
+    "description": "Shown on the inline divider when a runtime switches accounts mid-conversation without a known email.",
     "placeholders": {
       "target": {
         "type": "String"
@@ -2005,6 +2031,10 @@
   },
   "stripUndoAll": "Undo all",
   "stripKeepAll": "Keep all",
+  "stripAlwaysAccept": "Always accept",
+  "@stripAlwaysAccept": {
+    "description": "Context menu item on the changed files header and the IDE agent edits menu: keeps all current changes and enables automatic acceptance for future agent edits."
+  },
   "stripKeep": "Keep",
   "stripUndo": "Undo",
   "agentKeepFile": "Keep file",
@@ -5247,6 +5277,7 @@
   "agySignIn": "Sign In",
   "agySignOut": "Sign Out",
   "agySigningIn": "Waiting for the browser…",
+  "agyCheckingAccount": "Checking account…",
   "agySignedIn": "Signed in: {count} models",
   "@agySignedIn": {"placeholders": {"count": {"type": "int"}}},
   "agySignedInAs": "Signed in as {account} · {count} models",
@@ -5257,6 +5288,11 @@
     }
   },
   "agyNotSignedIn": "Not signed in",
+  "agyQuotaTitle": "Plan usage",
+  "agyQuotaHowWeCheck": "How do we check usage?",
+  "agyQuotaHowWeCheckDetail": "BaoCode runs the official unmodified Antigravity CLI command to fetch your quota. It executes the CLI's built-in local /usage command with zero model calls or token cost, never reads your keychain or extracts OAuth tokens, and never calls undocumented internal APIs. Results are cached locally and refreshed only on demand when you click Refresh or open the context panel—no background polling.",
+  "agyQuotaNotChecked": "Quota has not been checked yet. Click Refresh to fetch.",
+  "agyQuotaChecking": "Checking quota…",
   "agyRemoteInstallTitle": "Install Antigravity CLI on {host}",
   "@agyRemoteInstallTitle": {"placeholders": {"host": {"type": "String"}}},
   "agyRemoteInstallHint": "Antigravity CLI was not found on {host} (~103 MB). It tries a direct download on the host first, and falls back to downloading here (cached per platform) and uploading if unreachable.",
@@ -7182,6 +7218,11 @@
       }
     }
   },
+  "generalSettingsComposerSendShortcut": "Send message",
+  "generalSettingsComposerSendShortcutDescription": "Choose which key sends a message in the chat input.",
+  "generalSettingsComposerSendEnter": "Enter",
+  "generalSettingsComposerSendCtrlEnter": "Ctrl+Enter",
+  "generalSettingsComposerSendCmdEnter": "⌘Enter",
   "generalSettingsComposerPolish": "Enhance Prompt button",
   "generalSettingsComposerPolishDescription": "A button in the message box that has the auxiliary model make what you wrote a clearer, more specific prompt before you send it",
   "generalSettingsLiveTurnStats": "Live Speed and Time",
@@ -7922,7 +7963,7 @@
   "@sshSettingsVia": {"placeholders": {"host": {"type": "String"}}},
   "sshSettingsTyped": "As typed",
   "sshSettingsConfigHosts": "Hosts of ~/.ssh/config",
-  "sshSettingsConfigHostsDescription": "Changed in that file; their core is Automatic.",
+  "sshSettingsConfigHostsDescription": "Changed in that file; pick the core each runs here.",
   "sshSettingsOpenConfig": "Open File",
   "sshServerAddTitle": "Add SSH Server",
   "sshServerAddSubtitle": "Saved to the remote list: connect to it in one click.",
@@ -8837,17 +8878,6 @@
   "gitCloneButton": "Clone",
   "gitCloning": "Cloning…",
   "gitCloneCommand": "Clone Repository…",
-  "gitReviewWithAi": "Review Changes with AI",
-  "gitReviewStop": "Stop the Review",
-  "gitReviewBeforeCommit": "Review with AI Before Committing",
-  "gitReviewRunning": "Reviewing the changes…",
-  "gitReviewClean": "No problems found",
-  "gitReviewFound": "{count, plural, =1{1 problem found} other{{count} problems found}}",
-  "@gitReviewFound": {"placeholders": {"count": {"type": "int"}}},
-  "gitReviewCommitAnyway": "Commit Anyway",
-  "gitReviewCommitAndPushAnyway": "Commit and Push Anyway",
-  "gitReviewFailed": "Could not review the changes: {error}",
-  "@gitReviewFailed": {"placeholders": {"error": {"type": "String"}}},
   "gitAskAiCommit": "Ask AI About This Commit",
   "gitAskAiCommitPrompt": "Explain commit {id} (\u201c{subject}\u201d): what it changes and why, and anything in it that looks risky. Read it with `git show {id}`.",
   "@gitAskAiCommitPrompt": {"placeholders": {"id": {"type": "String"}, "subject": {"type": "String"}}},
@@ -9339,6 +9369,8 @@
   "generalSettingsRewindAsk": "Ask Each Time",
   "generalSettingsRewindRevert": "Undo the Changes",
   "generalSettingsRewindKeep": "Keep the Changes",
+  "generalSettingsAutoKeepChanges": "Always Accept File Changes",
+  "generalSettingsAutoKeepChangesDescription": "Accept the agent's file changes automatically without showing the pending changes bar or review actions. Editing an earlier message can still undo files.",
   "settingsTransferTitle": "Move to Another Computer",
   "settingsTransferDescription": "Your settings, keybindings and upstreams with their models, in one file to import on the other computer.",
   "settingsTransferLabel": "Settings file",
@@ -10921,5 +10953,31 @@
   "termCopyOnSelection": "Copy on Selection",
   "@termCopyOnSelection": {
     "description": "Terminal context menu toggle for copying selected text automatically."
-  }
+  },
+  "wbSelectEncoding": "Select Encoding",
+  "cmdChangeEncoding": "Change File Encoding",
+  "encodingSelectAction": "Select Action",
+  "encodingReopenWith": "Reopen with Encoding",
+  "encodingReopenWithDescription": "Reopen active file with a specific encoding",
+  "encodingSaveWith": "Save with Encoding",
+  "encodingSaveWithDescription": "Save active file with a specific encoding",
+  "encodingSelectToReopen": "Select file encoding to reopen the file",
+  "encodingSelectToSave": "Select file encoding to save the file",
+  "encodingAutoDetect": "Auto Detect",
+  "encodingGuessed": "Guessed from content",
+  "encodingDirtyReopenTitle": "Reopen with Encoding",
+  "encodingDirtyReopenMessage": "This file has unsaved changes. Reopening with a different encoding will discard those changes.",
+  "encodingDiscardAndReopen": "Discard & Reopen",
+  "generalSettingsFileEncoding": "Default File Encoding",
+  "generalSettingsFileEncodingDescription": "Default character set encoding used when reading and writing files (files.encoding).",
+  "generalSettingsFileEncodingLabel": "Default File Encoding: {encoding}",
+  "@generalSettingsFileEncodingLabel": {
+    "placeholders": {
+      "encoding": {
+        "type": "String"
+      }
+    }
+  },
+  "generalSettingsAutoGuessEncoding": "Auto Guess Encoding",
+  "generalSettingsAutoGuessEncodingDescription": "Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.)."
 }

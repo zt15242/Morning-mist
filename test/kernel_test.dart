@@ -1834,8 +1834,8 @@ void main() {
       expect(teamSummary.text, 'Initial summary.');
       expect(teamSummary.finalReply, isTrue);
 
-      // 3. Replayed <task-notification> (no UserMessageItem emitted) also
-      // preserves the earlier summary from being folded into turn work.
+      // 3. Replayed hidden <teammate-message> (no UserMessageItem emitted)
+      // also preserves the earlier summary from being folded into turn work.
       final replay = Transcript();
       var replaySeq = 0;
       final replayTx = ClaudeTranslator(
@@ -1889,14 +1889,15 @@ void main() {
         })
         ..translate({
           'type': 'user',
-          'uuid': 'tn1',
+          'uuid': 'tm-idle-replay',
           'timestamp': '2026-11-29T10:00:12Z',
           'parent_tool_use_id': null,
           'message': {
             'role': 'user',
             'content':
-                '<task-notification>\n<task-id>a1</task-id>\n'
-                '<status>completed</status>\n</task-notification>',
+                '<teammate-message teammate_id="researcher" color="blue">\n'
+                '{"type":"idle_notification","from":"researcher"}\n'
+                '</teammate-message>',
           },
         })
         ..translate({
@@ -2566,6 +2567,116 @@ void main() {
         event({'type': 'message_stop'});
         expect(transcript.length, 1);
         expect((transcript.itemAt(0) as AssistantTextItem).text, '\nHi there');
+      });
+
+      test('repeated message ids across replies do not overwrite earlier '
+          'items', () {
+        event({
+          'type': 'message_start',
+          'message': {'id': 'resp_0'},
+        });
+        streamText('resp_0', 0, 'Checking file');
+        event({
+          'type': 'content_block_start',
+          'index': 1,
+          'content_block': {'type': 'tool_use', 'id': 'call-1', 'name': 'Read'},
+        });
+        event({'type': 'content_block_stop', 'index': 1});
+        translator.translate(
+          whole('u-1', 'resp_0', [
+            {'type': 'text', 'text': 'Checking file'},
+            {
+              'type': 'tool_use',
+              'id': 'call-1',
+              'name': 'Read',
+              'input': {'file_path': 'a.dart'},
+            },
+          ]),
+        );
+        event({'type': 'message_stop'});
+        translator.translate({
+          'type': 'user',
+          'uuid': 'u-r1',
+          'parent_tool_use_id': null,
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'tool_result', 'tool_use_id': 'call-1', 'content': 'ok'},
+            ],
+          },
+        });
+        // Second reply reuses the same upstream id `resp_0`.
+        event({
+          'type': 'message_start',
+          'message': {'id': 'resp_0'},
+        });
+        streamText('resp_0', 0, 'Done.');
+        expect(shown(transcript), [
+          'text: Checking file',
+          'tool: read a.dart',
+          'text: Done.',
+        ]);
+        translator.translate(
+          whole('u-2', 'resp_0', [
+            {'type': 'text', 'text': 'Done.'},
+          ]),
+        );
+        event({'type': 'message_stop'});
+        expect(shown(transcript), [
+          'text: Checking file',
+          'tool: read a.dart',
+          'text: Done.',
+        ]);
+      });
+
+      test('stale unclaimed blocks from an earlier reply with the same id '
+          'are not claimed by the next reply', () {
+        event({
+          'type': 'message_start',
+          'message': {'id': 'resp_0'},
+        });
+        streamText('resp_0', 0, 'First');
+        event({'type': 'message_stop'});
+        // No whole `assistant` event arrived for the first reply.
+        event({
+          'type': 'message_start',
+          'message': {'id': 'resp_0'},
+        });
+        streamText('resp_0', 0, 'Second');
+        translator.translate(
+          whole('u-2', 'resp_0', [
+            {'type': 'text', 'text': 'Second'},
+          ]),
+        );
+        event({'type': 'message_stop'});
+        expect(shown(transcript), ['text: First', 'text: Second']);
+      });
+
+      test('empty message ids across replies do not overwrite each other', () {
+        event({
+          'type': 'message_start',
+          'message': {'id': ''},
+        });
+        streamText('', 0, 'First');
+        translator.translate(
+          whole('u-1', '', [
+            {'type': 'text', 'text': 'First'},
+          ]),
+        );
+        event({'type': 'message_stop'});
+
+        event({
+          'type': 'message_start',
+          'message': {'id': ''},
+        });
+        streamText('', 0, 'Second');
+        translator.translate(
+          whole('u-2', '', [
+            {'type': 'text', 'text': 'Second'},
+          ]),
+        );
+        event({'type': 'message_stop'});
+        expect(shown(transcript), ['text: First', 'text: Second']);
       });
     });
   });
@@ -4487,12 +4598,19 @@ void main() {
         await titled('First');
         await titled('Second');
         await titled(' Mine ');
+        cli.push({
+          'type': 'system',
+          'subtype': 'session_title_changed',
+          'title': 'Auto title',
+          'automatic': true,
+        });
+        await pumpEventQueue();
         expect(
           [
             for (final event in events)
-              if (event is SessionRenamed) event.title,
+              if (event is SessionRenamed) (event.title, event.automatic),
           ],
-          ['Mine'],
+          [('Mine', false), ('Auto title', true)],
         );
         kernel.dispose();
       },
@@ -4583,6 +4701,125 @@ void main() {
         ..prepare();
       await push(state('idle'));
       expect(cli.closed, isFalse);
+      kernel.dispose();
+    });
+
+    test('in-turn task_notification does not leak onto later unprompted turns '
+        'and interrupted continuations preserve combined TurnStats', () async {
+      final kept = _KeptTurns();
+      ClaudeCodeKernel.turnStats = kept;
+      addTearDown(() => ClaudeCodeKernel.turnStats = null);
+
+      final cli = FakeCli();
+      final (:kernel, transcript: _, :events) = claude(cli);
+      Future<void> push(Map<String, Object?> message) async {
+        cli.push(message);
+        await pumpEventQueue();
+      }
+
+      // 1. A task_notification consumed inside an active turn must not cause a
+      // later unrelated unprompted wake-up (e.g. a scheduled job) to continue
+      // the finished prompt.
+      kernel.send(const KernelTurn(id: 'u1', text: 'first'));
+      await pumpEventQueue();
+      await push({
+        'type': 'system',
+        'subtype': 'init',
+        'session_id': 'sess-cont-edge',
+      });
+      await push({
+        'type': 'system',
+        'subtype': 'task_notification',
+        'task_id': 'in-turn',
+        'status': 'completed',
+      });
+      await push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'duration_ms': 3000,
+        'usage': {'input_tokens': 1000, 'output_tokens': 50},
+      });
+
+      // Subagent-scoped <task-notification> while idle must also be ignored.
+      await push({
+        'type': 'user',
+        'parent_tool_use_id': 'sub-1',
+        'origin': {'kind': 'task-notification'},
+        'message': {
+          'role': 'user',
+          'content': '<task-notification><status>completed</status></task-notification>',
+        },
+      });
+      await push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 'sched-1',
+      });
+      final schedTurn = events.whereType<TurnStarted>().last;
+      expect(schedTurn.turnId, 'sched-1');
+      expect(schedTurn.continuesTurnId, isNull);
+      await push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'duration_ms': 1000,
+      });
+
+      // 2. An idle task_notification continues u1, and if that continuation is
+      // interrupted, TurnStats still persists the combined duration & usage
+      // rather than wiping u1's first segment.
+      await push({
+        'type': 'system',
+        'subtype': 'task_notification',
+        'task_id': 'bg-2',
+        'status': 'completed',
+      });
+      await push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 'cont-1',
+      });
+      final contTurn = events.whereType<TurnStarted>().last;
+      expect(contTurn.turnId, 'cont-1');
+      expect(contTurn.continuesTurnId, 'u1');
+      await push({
+        'type': 'result',
+        'subtype': 'error_during_execution',
+        'is_error': false,
+        'duration_ms': 2000,
+        'usage': {'input_tokens': 500, 'output_tokens': 25},
+      });
+
+      final persisted = kept.sessions['sess-cont-edge']?['u1'];
+      expect(persisted?.worked, const Duration(seconds: 5));
+      expect(persisted?.usage?.inputTokens, 1500);
+      expect(persisted?.usage?.outputTokens, 75);
+
+      // After interruption, _lastPromptTurnId is cleared so another idle
+      // task_notification does not attach back to u1.
+      await push({
+        'type': 'system',
+        'subtype': 'task_notification',
+        'task_id': 'bg-3',
+        'status': 'completed',
+      });
+      await push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 'after-interrupt',
+      });
+      expect(events.whereType<TurnStarted>().last.continuesTurnId, isNull);
+      await push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'duration_ms': 500,
+      });
+
       kernel.dispose();
     });
 

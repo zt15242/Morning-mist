@@ -633,10 +633,20 @@ class _FakeAgyRuntime implements AgyRuntime {
   Future<void> install({void Function(double progress)? onProgress}) async {}
 
   @override
-  Future<List<AgyModel>> models() async => const [];
+  Future<List<AgyModel>> models({bool refresh = false}) async => const [];
+
+  @override
+  List<AgyModel>? get cachedModels => null;
 
   @override
   String? get signedInAccount => null;
+
+  @override
+  AgyQuota? get cachedQuota => null;
+
+  @override
+  Future<AgyQuota> quota({bool refresh = false}) async =>
+      AgyQuota(groups: const [], fetchedAt: DateTime.now());
 
   @override
   Future<void> signIn({Future<void>? cancel}) async {}

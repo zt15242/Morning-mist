@@ -111,10 +111,20 @@ class FakeRuntime implements AgyRuntime {
   Future<void> install({void Function(double progress)? onProgress}) async {}
 
   @override
-  Future<List<AgyModel>> models() async => const [];
+  Future<List<AgyModel>> models({bool refresh = false}) async => const [];
+
+  @override
+  List<AgyModel>? get cachedModels => null;
 
   @override
   String? get signedInAccount => null;
+
+  @override
+  AgyQuota? get cachedQuota => null;
+
+  @override
+  Future<AgyQuota> quota({bool refresh = false}) async =>
+      AgyQuota(groups: const [], fetchedAt: DateTime.now());
 
   @override
   Future<void> signIn({Future<void>? cancel}) async {}
@@ -922,14 +932,15 @@ void main() {
       await kernel.send('remove mcp');
       final id = kernel.seen.first['session_id']! as String;
 
-      // Untitled session takes agy's generated title once.
+      // Untitled session takes agy's generated title once, marked automatic so
+      // the auxiliary titler can still take precedence.
       final initialTitleEvents = [
         for (final message in kernel.seen)
           if (message['type'] == 'system' &&
               message['subtype'] == 'session_title_changed')
-            message['title'],
+            (message['title'], message['automatic']),
       ];
-      expect(initialTitleEvents, ['Uninstall MCP Servers']);
+      expect(initialTitleEvents, [('Uninstall MCP Servers', true)]);
       expect(
         lines(id)
             .where((l) => l['type'] == 'ai-title')
@@ -3874,5 +3885,198 @@ void main() {
       expect(alphaContent, contains('"title":"github.com"'));
       expect(alphaContent, contains('"title":"augmentcode.com"'));
     });
+
+    test('drops ACP connection on Authentication required so the next turn reconnects cleanly', () async {
+      var starts = 0;
+      final runtime = FakeRuntime(() {
+        final attempt = ++starts;
+        return FakeAgent((agent, method, params) async {
+          switch (method) {
+            case 'initialize':
+              return {'protocolVersion': 1};
+            case 'session/new':
+              return {'sessionId': 'agy-auth-$attempt'};
+            case 'session/set_config_option':
+            case 'session/set_mode':
+              return {};
+            case 'session/prompt':
+              if (attempt == 1) {
+                throw 'Authentication required';
+              }
+              agent.say('agy-auth-$attempt', {
+                'sessionUpdate': 'agent_message_chunk',
+                'content': {'type': 'text', 'text': 'Signed in now.'},
+              });
+              return {'stopReason': 'end_turn'};
+            default:
+              return {};
+          }
+        });
+      });
+
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, agy: true),
+        runtime: runtime,
+      );
+      addTearDown(transport.close);
+      final kernel = Kernel(transport);
+
+      await kernel.send('hi', uuid: 'u-auth-1');
+      expect(kernel.results.last['is_error'], isTrue);
+      expect(kernel.results.last['result'], 'Authentication required');
+      expect(starts, 1);
+
+      await kernel.send('hi again', uuid: 'u-auth-2');
+      expect(kernel.results.last['is_error'], isFalse);
+      expect(starts, 2);
+    });
+
+    test('restarts ACP process and emits masked account_switch when synced credentials switch', () async {
+      var starts = 0;
+      var resumes = 0;
+      var syncResult = AgyCredentialSyncResult.unchanged;
+      final runtime = _SyncingFakeRuntime(
+        () {
+          final attempt = ++starts;
+          return FakeAgent((agent, method, params) async {
+            switch (method) {
+              case 'initialize':
+                return {'protocolVersion': 1};
+              case 'session/resume':
+                resumes++;
+                throw const AcpError(-32000, 'Authentication required');
+              case 'session/new':
+                return {'sessionId': 'agy-sync-$attempt'};
+              case 'session/set_config_option':
+              case 'session/set_mode':
+                return {};
+              case 'session/prompt':
+                agent.say('agy-sync-$attempt', {
+                  'sessionUpdate': 'agent_message_chunk',
+                  'content': {'type': 'text', 'text': 'turn-$attempt'},
+                });
+                return {'stopReason': 'end_turn'};
+              default:
+                return {};
+            }
+          });
+        },
+        onSync: () {
+          final result = syncResult;
+          syncResult = AgyCredentialSyncResult.unchanged;
+          return result;
+        },
+      );
+
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, agy: true),
+        runtime: runtime,
+      );
+      addTearDown(transport.close);
+      final kernel = Kernel(transport);
+
+      await kernel.send('first', uuid: 'u-sync-1');
+      expect(starts, 1);
+
+      // Same credentials: existing ACP process is reused and no notice emitted.
+      await kernel.send('second', uuid: 'u-sync-2');
+      expect(starts, 1);
+      expect(
+        kernel.seen.where((m) => m['subtype'] == 'account_switch'),
+        isEmpty,
+      );
+
+      // Remote account switch: drops old connection, skips session/resume on
+      // the old account's session, starts fresh ACP process, and records a
+      // masked account_switch system event before the switching prompt.
+      syncResult = const AgyCredentialSyncResult(
+        changed: true,
+        switched: true,
+        account: 'alice.smith@gmail.com',
+      );
+      await kernel.send('third', uuid: 'u-sync-3');
+      expect(starts, 2);
+      expect(resumes, 0);
+      expect(kernel.results.last['is_error'], isFalse);
+      final switchEvents = kernel.seen
+          .where(
+            (m) => m['type'] == 'system' && m['subtype'] == 'account_switch',
+          )
+          .toList();
+      expect(switchEvents, hasLength(1));
+      expect(switchEvents.single['kernel'], 'antigravity-acp');
+      expect(switchEvents.single['account'], 'al***th@gmail.com');
+
+      final sessionId = kernel.seen.first['session_id']! as String;
+      final stored = lines(sessionId);
+      final switchIndex = stored.indexWhere(
+        (e) => e['type'] == 'system' && e['subtype'] == 'account_switch',
+      );
+      final promptIndex = stored.indexWhere((e) => e['uuid'] == 'u-sync-3');
+      expect(switchIndex, greaterThanOrEqualTo(0));
+      expect(promptIndex, greaterThan(switchIndex));
+    });
+
+    test('does not emit account_switch on the first turn of a brand-new conversation', () async {
+      var starts = 0;
+      var syncResult = const AgyCredentialSyncResult(
+        changed: true,
+        switched: true,
+        account: 'alice.smith@gmail.com',
+      );
+      final runtime = _SyncingFakeRuntime(
+        () {
+          final attempt = ++starts;
+          return FakeAgent((agent, method, params) async {
+            switch (method) {
+              case 'initialize':
+                return {'protocolVersion': 1};
+              case 'session/new':
+                return {'sessionId': 'agy-fresh-$attempt'};
+              case 'session/set_config_option':
+              case 'session/set_mode':
+                return {};
+              case 'session/prompt':
+                agent.say('agy-fresh-$attempt', {
+                  'sessionUpdate': 'agent_message_chunk',
+                  'content': {'type': 'text', 'text': 'hello'},
+                });
+                return {'stopReason': 'end_turn'};
+              default:
+                return {};
+            }
+          });
+        },
+        onSync: () {
+          final result = syncResult;
+          syncResult = AgyCredentialSyncResult.unchanged;
+          return result;
+        },
+      );
+
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, agy: true),
+        runtime: runtime,
+      );
+      addTearDown(transport.close);
+      final kernel = Kernel(transport);
+
+      await kernel.send('first in new chat', uuid: 'u-fresh-1');
+      expect(starts, 1);
+      expect(kernel.results.last['is_error'], isFalse);
+      expect(
+        kernel.seen.where((m) => m['subtype'] == 'account_switch'),
+        isEmpty,
+      );
+    });
   });
+}
+
+class _SyncingFakeRuntime extends FakeRuntime implements AgyCredentialSync {
+  _SyncingFakeRuntime(super.agent, {required this.onSync});
+
+  final AgyCredentialSyncResult Function() onSync;
+
+  @override
+  Future<AgyCredentialSyncResult> syncCredentials() async => onSync();
 }
