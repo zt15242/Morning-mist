@@ -140,8 +140,8 @@ dart run tool/build_macos.dart --remote-release              # macOS 同理
 
 | Job | 机器 | 做什么 |
 | --- | --- | --- |
-| `remote` | macOS 15 | 构建应用内置的远程内核，并上传给 macOS/Windows 构建任务使用 |
-| `macos` | macOS 15 | 构建 Apple silicon 与 Intel 应用，生成 DMG 和用于自动更新的 ZIP |
+| `remote` | macOS 26 | 构建应用内置的远程内核，并上传给 macOS/Windows 构建任务使用 |
+| `macos` | macOS 26 | 构建 Apple silicon 与 Intel 应用，生成 DMG 和用于自动更新的 ZIP |
 | `windows` | Windows | 构建并生成 Inno Setup 安装程序 |
 | `release` | Ubuntu | 汇总安装包；使用 `release` 环境的 `UPDATE_SIGNING_KEY` 签出 `latest.json`；创建 GitHub Release 并上传安装包，最后上传更新清单 |
 
