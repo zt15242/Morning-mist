@@ -84,7 +84,11 @@ class DartCoreTransport implements ClaudeCodeTransport {
       autocompact: launch.autocompact,
       persist: launch.persist,
       directories: launch.directories,
-      flagSettings: launch.settings,
+      flagSettings: {
+        ...launch.settings,
+        if (launch.stdioMcpServers.isNotEmpty)
+          'mcpServers': launch.stdioMcpServers,
+      },
       sdkServers: launch.sdkServers,
       // The app's servers' tools offered as well.
       tools: switch (launch.tools) {

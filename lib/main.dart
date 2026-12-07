@@ -30,6 +30,7 @@ import 'chat/widgets/pixel_loader.dart';
 import 'chat/resume_after_reset.dart';
 import 'chat/rewind_files_setting.dart';
 import 'chat/widgets/turn_footer.dart' show LiveTurnStatsSetting;
+import 'cua/cua_driver.dart';
 import 'customize/customization_store.dart';
 import 'diagnostics/app_event_watch.dart';
 import 'diagnostics/crash_reports.dart';
@@ -671,6 +672,7 @@ void followSettingsFiles(SettingsFiles files) {
           debugPrint('${AutoKeepChangesSetting.settingKey} not kept: $error');
         }),
   );
+  CuaDriver.enabled = () => files.settings[CuaDriver.settingKey] == true;
   // Settings → Customize's switches: the skills, MCP servers and tools
   // turned off, given each agent at start and as they change.
   ExtensionSwitches.current = () =>

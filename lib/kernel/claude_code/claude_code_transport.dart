@@ -72,6 +72,7 @@ class ClaudeLaunch {
     this.models = const [],
     this.additionalModels = const [],
     this.sdkServers = const [],
+    this.stdioMcpServers = const {},
     this.tools,
     this.userServers = false,
     this.allowed = const [],
@@ -91,6 +92,9 @@ class ClaudeLaunch {
   /// The app's own MCP servers (see claude_sdk_tools.dart), their tools
   /// allowed without asking: they only do what the app does.
   final List<String> sdkServers;
+
+  /// App-bundled MCP servers that use normal tool approvals.
+  final Map<String, Object?> stdioMcpServers;
 
   /// The only built-in tools it has (`--tools`; none for an empty list),
   /// [sdkServers]' tools aside; all when null. Set, [sdkServers] are its
@@ -258,6 +262,7 @@ class ClaudeLaunch {
     models: models,
     additionalModels: additionalModels,
     sdkServers: sdkServers,
+    stdioMcpServers: stdioMcpServers,
     tools: tools,
     userServers: userServers,
     allowed: allowed,
@@ -396,13 +401,16 @@ class ClaudeLaunch {
       tools.join(','),
       if (!userServers) '--strict-mcp-config',
     ],
-    if (sdkServers.isNotEmpty) ...[
+    if (sdkServers.isNotEmpty || stdioMcpServers.isNotEmpty) ...[
       '--mcp-config',
       jsonEncode({
         'mcpServers': {
+          ...stdioMcpServers,
           for (final name in sdkServers) name: {'type': 'sdk', 'name': name},
         },
       }),
+    ],
+    if (sdkServers.isNotEmpty) ...[
       '--allowedTools',
       sdkServers.map((name) => 'mcp__$name').join(','),
     ],

@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../crm/crm_cli_routing.dart';
+import '../../cua/cua_driver.dart';
 import '../../channel/channel_setup.dart';
 import '../../chat/chat_models.dart';
 import '../../chat/composer/paste_store.dart';
@@ -797,6 +798,7 @@ class ClaudeCodeKernel
         _launched = ClaudeLaunch(
           cwd: _cwd,
           sdkServers: sdkServers,
+          stdioMcpServers: _computerUseServers,
           resume: _sessionId,
           model: model,
           // Plan is entered once started.
@@ -1084,7 +1086,7 @@ class ClaudeCodeKernel
     _setHealth(KernelHealth.idle);
   }
 
-  /// Stops the process if another [_window], provider, or setup was picked
+  /// Stops the process if another [_window], provider, or tool setup was picked
   /// since it started, for the next message to start it again on the same
   /// session: the CLI compacts where it was told at start, whatever it is
   /// told after. Done only as a message is sent while idle, so a pick leaves
@@ -1098,7 +1100,11 @@ class ClaudeCodeKernel
   void _applyWindow() {
     if (!_running) return;
     final otherModel = _providerKey != _launchedProvider || _modelRefused;
-    if (!otherModel && _autocompact == _launchedWindow) return;
+    final computerUseChanged =
+        _launched?.stdioMcpServers.isNotEmpty != _computerUseServers.isNotEmpty;
+    if (!otherModel && !computerUseChanged && _autocompact == _launchedWindow) {
+      return;
+    }
     _teardown();
     _translator.endTasks();
     _setHealth(KernelHealth.idle);
@@ -3511,6 +3517,17 @@ class ClaudeCodeKernel
 
   /// The SSH host the agent runs on; null for this machine.
   String? get _remoteHost => RemoteLocation.hostOf(_cwd);
+
+  Map<String, Object?> get _computerUseServers {
+    final workspace = _workspace;
+    if (RemoteLocation.isRemote(_cwd) ||
+        workspace?.approvesAll == true ||
+        workspace?.ownPrompt == true ||
+        workspace?.tools != null) {
+      return const {};
+    }
+    return CuaDriver.servers;
+  }
 
   /// What the agent's commands on an SSH host print: a server's address
   /// forwarded here as it says it (see PortForwards.notice).

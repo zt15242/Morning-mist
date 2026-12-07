@@ -14023,6 +14023,17 @@ class AppLocalizationsZh extends AppLocalizations {
   String get generalSettingsRewindKeep => '保留改动';
 
   @override
+  String get generalSettingsComputerUse => '电脑操作（CUA）';
+
+  @override
+  String get generalSettingsComputerUseDescription =>
+      '允许智能体在本地对话中截屏并操作键鼠。智能体空闲时发送下一条消息即可生效。';
+
+  @override
+  String get generalSettingsComputerUseMacDescription =>
+      '允许智能体在本地对话中截屏并操作键鼠。智能体空闲时发送下一条消息即可生效。请在 macOS 系统设置中为 Morning Mist 开启辅助功能和屏幕录制权限。';
+
+  @override
   String get generalSettingsAutoKeepChanges => '永久接受文件更改';
 
   @override

@@ -14838,6 +14838,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get generalSettingsRewindKeep => 'Keep the Changes';
 
   @override
+  String get generalSettingsComputerUse => 'Computer Use (CUA)';
+
+  @override
+  String get generalSettingsComputerUseDescription =>
+      'Let the agent use screenshots, mouse, and keyboard in local chats. Changes apply when you send a message while the agent is idle.';
+
+  @override
+  String get generalSettingsComputerUseMacDescription =>
+      'Let the agent use screenshots, mouse, and keyboard in local chats. Changes apply when you send a message while the agent is idle. Allow Morning Mist in macOS Accessibility and Screen Recording to use these actions.';
+
+  @override
   String get generalSettingsAutoKeepChanges => 'Always Accept File Changes';
 
   @override

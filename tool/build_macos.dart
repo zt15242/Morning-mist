@@ -58,6 +58,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'bundle_cua_driver.dart';
+
 /// Where the .app flutter leaves behind goes, and where the disk image is
 /// written. Under build/, which the repository already ignores and flutter
 /// clean already removes.
@@ -244,6 +246,8 @@ Future<void> main(List<String> arguments) async {
     app.parent.createSync(recursive: true);
     await _run('ditto', ['--arch', lipoArch, bundle.path, app.path], root.path);
     await _checkArchitecture(app, lipoArch);
+    _step('Putting in Cua Driver ($arch)');
+    await bundleCuaDriver(root, app, 'darwin-$lipoArch');
     _step(
       'Signing the $arch app${signing.adHoc ? '' : ' as ${signing.identity}'}',
     );

@@ -24031,6 +24031,24 @@ abstract class AppLocalizations {
   /// **'Keep the Changes'**
   String get generalSettingsRewindKeep;
 
+  /// No description provided for @generalSettingsComputerUse.
+  ///
+  /// In en, this message translates to:
+  /// **'Computer Use (CUA)'**
+  String get generalSettingsComputerUse;
+
+  /// No description provided for @generalSettingsComputerUseDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Let the agent use screenshots, mouse, and keyboard in local chats. Changes apply when you send a message while the agent is idle.'**
+  String get generalSettingsComputerUseDescription;
+
+  /// No description provided for @generalSettingsComputerUseMacDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Let the agent use screenshots, mouse, and keyboard in local chats. Changes apply when you send a message while the agent is idle. Allow Morning Mist in macOS Accessibility and Screen Recording to use these actions.'**
+  String get generalSettingsComputerUseMacDescription;
+
   /// No description provided for @generalSettingsAutoKeepChanges.
   ///
   /// In en, this message translates to:

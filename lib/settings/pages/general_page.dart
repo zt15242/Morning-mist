@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../bash_exe/bao_bash.dart';
 import '../../bash_exe/bao_bash_view.dart';
+import '../../cua/cua_driver.dart';
 import '../../ide/explorer_compact_folders.dart';
 import '../../ide/explorer_excludes.dart';
 import '../../ide/file_encoding.dart';
@@ -447,6 +448,16 @@ class GeneralSettingsPage extends StatelessWidget {
                     on ? AutoKeepChangesSetting.on : null,
                   ),
                 ),
+                if (CuaDriver.available)
+                  SettingsSwitchRow(
+                    label: l10n.generalSettingsComputerUse,
+                    description: AppPlatform.isMacOS
+                        ? l10n.generalSettingsComputerUseMacDescription
+                        : l10n.generalSettingsComputerUseDescription,
+                    value: settings?[CuaDriver.settingKey] == true,
+                    onChanged: (on) =>
+                        _write(CuaDriver.settingKey, on ? true : null),
+                  ),
                 SettingsRow(
                   label: l10n.generalSettingsComposerSendShortcut,
                   description:
