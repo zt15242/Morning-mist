@@ -111,8 +111,8 @@ class ChannelGate extends ChangeNotifier {
       'name': {'zh': 'Morning Mist', 'en': 'Morning Mist'},
       'account': {
         'type': 'sub2api',
-        'url': 'https://ai.aijws.top',
-        'apiUrl': 'https://ai.aijws.top',
+        'url': ChannelEndpoint.primary.baseUrl,
+        'apiUrl': ChannelEndpoint.primary.baseUrl,
       },
       'welcome': {
         'title': {'zh': 'Morning Mist', 'en': 'Morning Mist'},
@@ -188,6 +188,9 @@ class ChannelGate extends ChangeNotifier {
     notifyListeners();
     await account.load();
     if (account.needsProviderSync) await account.settle();
+    if (account.signedIn && account.supportsEndpoints) {
+      unawaited(account.refreshEndpoints());
+    }
   }
 
   void _drop() {

@@ -10,6 +10,42 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get documentPreviewContent => '内容预览';
+
+  @override
+  String get documentPreviewQuickLook => '系统预览';
+
+  @override
+  String get documentPreviewFailed => '无法预览。请确认文件可访问、未损坏且未加密。';
+
+  @override
+  String get documentPreviewTooLarge => '文档大小或内容量超过预览上限。';
+
+  @override
+  String get documentPreviewEmpty => '没有可显示的内容';
+
+  @override
+  String get documentPreviewNoMatches => '没有匹配的内容';
+
+  @override
+  String get documentPreviewFilter => '筛选当前内容';
+
+  @override
+  String get documentPreviewPrevious => '上一页';
+
+  @override
+  String get documentPreviewNext => '下一页';
+
+  @override
+  String get documentPreviewLegacy => '请使用 macOS 系统预览，或另存为新版 Office 格式后预览。';
+
+  @override
+  String get documentPreviewSheets => '选择工作表';
+
+  @override
+  String get documentPreviewCopy => '复制当前内容';
+
+  @override
   String get commonCancel => '取消';
 
   @override
@@ -11064,6 +11100,31 @@ class AppLocalizationsZh extends AppLocalizations {
   String channelWelcomeFailed(String error) {
     return '没能完成登录：$error';
   }
+
+  @override
+  String get channelEndpointTitle => '请求节点';
+
+  @override
+  String get channelEndpointPrimary => 'API 端点（默认）';
+
+  @override
+  String get channelEndpointDirect => '非橙云';
+
+  @override
+  String get channelEndpointDescription =>
+      '聊天、生图和模型列表使用所选节点。每 30 秒同步节点并测量 HTTPS 建连耗时，显示 3 次测量的中位数。';
+
+  @override
+  String get channelEndpointRefresh => '刷新节点并测速';
+
+  @override
+  String get channelEndpointSyncFailed => '节点列表同步失败，暂时显示上次可用的节点。30 秒后自动重试。';
+
+  @override
+  String get channelEndpointChecking => '检测中…';
+
+  @override
+  String get channelEndpointUnreachable => '无法连接';
 
   @override
   String get channelAccountTitle => '账号管理';

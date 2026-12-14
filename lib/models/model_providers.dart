@@ -266,13 +266,18 @@ class ModelProviders extends ChangeNotifier {
   }
 
   /// Adds [provider], or replaces the one of its id.
-  Future<void> save(ModelProvider provider) async {
+  Future<void> save(ModelProvider provider) => saveAll([provider]);
+
+  /// Keep related providers in sync with one settings write.
+  Future<void> saveAll(Iterable<ModelProvider> updates) async {
     final list = [...providers];
-    final index = list.indexWhere((p) => p.id == provider.id);
-    if (index < 0) {
-      list.add(provider);
-    } else {
-      list[index] = provider;
+    for (final provider in updates) {
+      final index = list.indexWhere((p) => p.id == provider.id);
+      if (index < 0) {
+        list.add(provider);
+      } else {
+        list[index] = provider;
+      }
     }
     await _writeProviders(list);
   }
@@ -381,9 +386,14 @@ class ModelProviders extends ChangeNotifier {
   Future<void> _writeProviders(List<ModelProvider> list) async {
     _cache = list;
     notifyListeners();
-    await _write(providersKey, [
-      for (final provider in list) provider.toJson(),
-    ]);
+    try {
+      await _write(providersKey, [
+        for (final provider in list) provider.toJson(),
+      ]);
+    } catch (_) {
+      if (identical(_cache, list)) _changed();
+      rethrow;
+    }
   }
 
   Future<void> setBuiltinHidden(bool hidden) =>

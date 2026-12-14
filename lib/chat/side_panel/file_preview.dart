@@ -20,6 +20,7 @@ import '../../ide/file_service.dart';
 import '../../ide/ide_agent_edits.dart';
 import '../../ide/ide_code_diff.dart';
 import '../../ide/ide_code_editor.dart';
+import '../../ide/ide_document_preview.dart';
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_image_preview.dart';
 import '../../ide/ide_menu.dart';
@@ -130,7 +131,7 @@ class FilePreview extends StatefulWidget {
   /// Where the agent works: the bar names the file from there.
   final String? root;
 
-  /// Reads an image's bytes; this machine's [readFileBytes] when null.
+  /// Reads an image or document as bytes; this machine's [readFileBytes] when null.
   final Future<Uint8List> Function(String path)? readBytes;
 
   /// How the host spells paths; this machine's when null.
@@ -248,6 +249,14 @@ class _FilePreviewState extends State<FilePreview> {
   /// An image shows as it is, its changes too: there is no text to compare.
   bool get _image => ideIsImagePath(_request.path);
 
+  // A revision supplied as text must never silently show the working copy.
+  bool get _document =>
+      _request.modified == null &&
+      !_request.diff &&
+      ideIsDocumentPath(_request.path);
+
+  bool get _media => _image || _document;
+
   /// A markdown file rendered: its changes too, as the file is after them
   /// (its changes a click away), unless it was deleted.
   bool get _isMarkdown =>
@@ -267,7 +276,7 @@ class _FilePreviewState extends State<FilePreview> {
   bool get _canTail =>
       _editable &&
       _loaded is _Text &&
-      !_image &&
+      !_media &&
       (_markdown == null || _source);
 
   @override
@@ -287,7 +296,7 @@ class _FilePreviewState extends State<FilePreview> {
   void _languageModesChanged() {
     if (!mounted) return;
     setState(() {});
-    if (_edit == null && !_image) unawaited(_read(++_load));
+    if (_edit == null && !_media) unawaited(_read(++_load));
   }
 
   void _attach(SidePanelFileEdit edit) {
@@ -321,7 +330,7 @@ class _FilePreviewState extends State<FilePreview> {
       _detach();
       if (widget.edit case final edit? when _editable) _attach(edit);
       _start();
-    } else if (oldWidget.reveal != widget.reveal && !_image) {
+    } else if (oldWidget.reveal != widget.reveal && !_media) {
       // Asked for again (the agent wrote it again, say): read anew, what
       // shows kept until then.
       unawaited(_read(++_load));
@@ -405,7 +414,10 @@ class _FilePreviewState extends State<FilePreview> {
     // The agent's change shows in the text.
     if (_request.agentChange && isMarkdownPath(_request.path)) _source = true;
     _dropMarkdown();
-    if (_image) return;
+    if (_media) {
+      _ready();
+      return;
+    }
     // Its tab's edit shows as it is while the file is read anew.
     if (_edit case final edit?) {
       _loaded = const _Text([]);
@@ -810,7 +822,7 @@ class _FilePreviewState extends State<FilePreview> {
               ),
             ),
           ),
-          if (!_image &&
+          if (!_media &&
               widget.language &&
               _loaded != null &&
               _loaded is! _Failed)
@@ -819,7 +831,7 @@ class _FilePreviewState extends State<FilePreview> {
               tooltip: l10n.wbSelectEncoding,
               onPressed: () => _openEncodingPicker(context),
             ),
-          if (!_image && widget.language)
+          if (!_media && widget.language)
             _TextButton(
               label: IdeLanguageNames.forPath(path),
               tooltip: l10n.languageModeChange,
@@ -853,7 +865,7 @@ class _FilePreviewState extends State<FilePreview> {
             ),
           // Its lines, the editor's or only shown, wrapped or not: the
           // editors' one setting.
-          if (_loaded is _Text && !_image && (_markdown == null || _source))
+          if (_loaded is _Text && !_media && (_markdown == null || _source))
             IdeActionButton(
               icon: Codicons.wordWrap,
               tooltip: l10n.menuWordWrap,
@@ -888,6 +900,18 @@ class _FilePreviewState extends State<FilePreview> {
   }
 
   Widget _body(BuildContext context) {
+    if (_document) {
+      return IdeDocumentPreview(
+        key: ValueKey((_request.path, widget.reveal, widget.files)),
+        path: _request.path,
+        files: widget.files,
+        read: widget.readBytes,
+        onOpenInDefaultApp:
+            widget.files is! IdeHostFiles && WindowControls.canOpenInDefaultApp
+            ? () => unawaited(openExternal(_request.path))
+            : null,
+      );
+    }
     if (_image) {
       return IdeImagePreview(path: _request.path, read: widget.readBytes);
     }

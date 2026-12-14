@@ -98,6 +98,78 @@ abstract class AppLocalizations {
     Locale('zh'),
   ];
 
+  /// No description provided for @documentPreviewContent.
+  ///
+  /// In en, this message translates to:
+  /// **'Content preview'**
+  String get documentPreviewContent;
+
+  /// No description provided for @documentPreviewQuickLook.
+  ///
+  /// In en, this message translates to:
+  /// **'Quick Look'**
+  String get documentPreviewQuickLook;
+
+  /// No description provided for @documentPreviewFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview unavailable. Check that the file is accessible, undamaged and not password protected.'**
+  String get documentPreviewFailed;
+
+  /// No description provided for @documentPreviewTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'This document exceeds the preview size or content limit.'**
+  String get documentPreviewTooLarge;
+
+  /// No description provided for @documentPreviewEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No content to display'**
+  String get documentPreviewEmpty;
+
+  /// No description provided for @documentPreviewNoMatches.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching content'**
+  String get documentPreviewNoMatches;
+
+  /// No description provided for @documentPreviewFilter.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter current section'**
+  String get documentPreviewFilter;
+
+  /// No description provided for @documentPreviewPrevious.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous page'**
+  String get documentPreviewPrevious;
+
+  /// No description provided for @documentPreviewNext.
+  ///
+  /// In en, this message translates to:
+  /// **'Next page'**
+  String get documentPreviewNext;
+
+  /// No description provided for @documentPreviewLegacy.
+  ///
+  /// In en, this message translates to:
+  /// **'Use Quick Look on macOS or save a copy in the newer Office format to preview this file.'**
+  String get documentPreviewLegacy;
+
+  /// No description provided for @documentPreviewSheets.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose sheet'**
+  String get documentPreviewSheets;
+
+  /// No description provided for @documentPreviewCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy visible text'**
+  String get documentPreviewCopy;
+
   /// No description provided for @commonCancel.
   ///
   /// In en, this message translates to:
@@ -19032,6 +19104,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Couldn\'t finish signing in: {error}'**
   String channelWelcomeFailed(String error);
+
+  /// No description provided for @channelEndpointTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Request endpoint'**
+  String get channelEndpointTitle;
+
+  /// No description provided for @channelEndpointPrimary.
+  ///
+  /// In en, this message translates to:
+  /// **'API endpoint (default)'**
+  String get channelEndpointPrimary;
+
+  /// No description provided for @channelEndpointDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct'**
+  String get channelEndpointDirect;
+
+  /// No description provided for @channelEndpointDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat, image generation and model listings use the selected endpoint. Every 30 seconds, refresh the list and show the median of 3 HTTPS connection times.'**
+  String get channelEndpointDescription;
+
+  /// No description provided for @channelEndpointRefresh.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh and test'**
+  String get channelEndpointRefresh;
+
+  /// No description provided for @channelEndpointSyncFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not sync endpoints. Showing the last available list. Retrying in 30 seconds.'**
+  String get channelEndpointSyncFailed;
+
+  /// No description provided for @channelEndpointChecking.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking…'**
+  String get channelEndpointChecking;
+
+  /// No description provided for @channelEndpointUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Unreachable'**
+  String get channelEndpointUnreachable;
 
   /// No description provided for @channelAccountTitle.
   ///

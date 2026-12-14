@@ -16,6 +16,7 @@ import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../link/qr_view.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
+import 'channel_endpoint_settings.dart';
 import 'model_dialogs.dart' show ModelDialogFrame;
 import 'settings_dropdown.dart';
 import 'settings_widgets.dart';
@@ -79,6 +80,18 @@ class _AccountView extends StatelessWidget {
   final ChannelAccount account;
   final String channel;
 
+  String _displayError(AppLocalizations l10n, String message) {
+    if (!account.supportsEndpoints) return message;
+    for (final node in account.endpoints) {
+      final host = RegExp.escape(Uri.parse(node.baseUrl).host);
+      message = message.replaceAll(
+        RegExp('(?:https?://)?$host', caseSensitive: false),
+        node.label(l10n),
+      );
+    }
+    return message;
+  }
+
   Future<void> _signOut(BuildContext context) async {
     final l10n = context.l10n;
     final answer = await showIdeDialog(
@@ -114,7 +127,7 @@ class _AccountView extends StatelessWidget {
       if (context.mounted) {
         await showIdeDialog(
           context,
-          message: l10n.channelAccountFailed('$error'),
+          message: l10n.channelAccountFailed(_displayError(l10n, '$error')),
           buttons: [l10n.commonOk],
           cancel: null,
           type: IdeDialogType.error,
@@ -147,7 +160,10 @@ class _AccountView extends StatelessWidget {
       await showIdeDialog(
         context,
         message: l10n.channelAccountFailed(
-          '${account.error ?? l10n.channelAccountRechargeFailed}',
+          _displayError(
+            l10n,
+            '${account.error ?? l10n.channelAccountRechargeFailed}',
+          ),
         ),
         buttons: [l10n.commonOk],
         cancel: null,
@@ -206,7 +222,10 @@ class _AccountView extends StatelessWidget {
                   _ProfileRow(
                     profile: profile,
                     busy: account.busy,
-                    onRefresh: () => unawaited(account.refresh()),
+                    onRefresh: () {
+                      unawaited(account.refresh());
+                      unawaited(account.refreshEndpoints());
+                    },
                     onSignOut: () => unawaited(_signOut(context)),
                     canRecharge: account.supportsRecharge,
                     onRecharge: () => unawaited(_recharge(context)),
@@ -217,13 +236,27 @@ class _AccountView extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
                 child: Text(
-                  error is AccountBlocked
-                      ? l10n.channelAccountBlocked(error.host, error.request)
-                      : l10n.channelAccountFailed('$error'),
+                  _displayError(
+                    l10n,
+                    error is AccountBlocked
+                        ? l10n.channelAccountBlocked(error.host, error.request)
+                        : l10n.channelAccountFailed('$error'),
+                  ),
                   style: TextStyle(color: AppColors.caution, fontSize: 12),
                 ),
               ),
             if (account.signedIn) ...[
+              if (account.supportsEndpoints)
+                ListenableBuilder(
+                  listenable: account.providers,
+                  builder: (context, _) => ChannelEndpointSettings(
+                    endpoints: account.endpoints,
+                    refreshEndpoints: account.refreshEndpoints,
+                    syncFailed: account.endpointSyncFailed,
+                    selected: account.endpoint,
+                    onSelected: account.busy ? null : account.selectEndpoint,
+                  ),
+                ),
               SettingsGroup(
                 title: l10n.settingsSectionModels,
                 children: [

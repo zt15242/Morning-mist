@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'account_api.dart';
+import 'channel_endpoint.dart';
 import 'login_window.dart';
 
 /// sub2api (github.com/Wei-Shaw/sub2api): its pages keep the session in
@@ -29,6 +30,19 @@ class Sub2ApiAdapter extends AccountAdapter {
 
   Uri _url(String path, [Map<String, String>? query]) =>
       site.url.replace(path: '/api/v1$path', queryParameters: query);
+
+  /// Public configuration is read directly from the account site without
+  /// a bearer token, even if a different model endpoint is in use.
+  Future<List<ChannelEndpoint>> endpoints() async {
+    final data = _data(
+      await send(
+        'GET',
+        _url('/settings/public'),
+        headers: const {'Cache-Control': 'no-cache'},
+      ),
+    );
+    return ChannelEndpoint.parse(data is Map ? data['custom_endpoints'] : null);
+  }
 
   /// Signs in with the site's API. Returns a temporary token when a second
   /// factor is required; otherwise keeps the refresh credential.

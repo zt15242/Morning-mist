@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
+import '../../office.dart';
 import '../permissions/decision.dart';
 import '../util/json.dart';
 import 'file_state.dart';
@@ -64,6 +66,7 @@ class ReadTool extends Tool {
 - Every line comes back after its number and a tab, the first line 1. A line longer than $maxLineLength characters is cut short.
 - An image (PNG, JPG, GIF, WebP) comes back as the picture itself, made smaller when it is large.
 - A PDF of up to $pdfPagesWhole pages comes back as the document. For a larger one you MUST give the pages parameter (pages: "1-5"): reading it without will fail. At most $pdfPagesAtOnce pages a request; they come back as pictures of the pages.
+- Office Open XML files (xlsx, docx, pptx) return numbered text with visible sheet names and cell references, paragraphs or slide numbers. Use offset and limit to continue. This is a content preview, not a full rendering of charts or pictures.
 - A notebook comes back cell by cell, each with what it printed.
 - A folder cannot be read: list it with `ls` through Bash.
 - Several files that may matter can be read at once, in calls side by side in one reply.
@@ -159,6 +162,9 @@ class ReadTool extends Tool {
     if (extension == '.pdf') return _pdf(file, asString(input['pages']));
     final offset = asInt(input['offset']);
     final limit = asInt(input['limit']);
+    if (officeKind(path) case final kind?) {
+      return _office(file, kind, offset, limit);
+    }
     // Read just as before, and not changed since: the model has it.
     if (context.run.readFiles[path] case final previous?
         when previous.shownBy != null &&
@@ -271,6 +277,63 @@ class ReadTool extends Tool {
         total,
       ),
     );
+  }
+
+  // Never put an extracted document in readFiles: the editor must not
+  // mistake its text for an editable baseline of the binary file.
+  static Future<ToolOutput> _office(
+    File file,
+    OfficeKind kind,
+    int? offset,
+    int? limit,
+  ) async {
+    try {
+      if (await file.length() > OfficeContent.maxBytes) {
+        throw const OfficeTooLarge();
+      }
+      final bytes = await file.readAsBytes();
+      final lines = await Isolate.run(
+        () => OfficeContent.parse(kind, bytes).lines.toList(),
+      );
+      final first = (offset ?? 1).clamp(1, lines.length + 1);
+      final shown = <String>[];
+      var remaining = maxTokens * 4 - 512;
+      for (final line
+          in lines
+              .skip(first - 1)
+              .take((limit ?? maxLines).clamp(1, maxLines))) {
+        final value = line.length > maxLineLength
+            ? '${line.substring(0, maxLineLength)}… [line truncated]'
+            : line;
+        remaining -= value.length + 16;
+        if (remaining < 0) break;
+        shown.add(value);
+      }
+      final next = first + shown.length;
+      return ToolOutput(
+        [
+          if (shown.isEmpty) 'No more readable Office text at this offset.',
+          if (shown.isNotEmpty) numberLines(shown, first),
+          if (next <= lines.length)
+            'More content available. Continue with offset $next (${lines.length} lines total).',
+        ].join('\n'),
+        result: _textResult(
+          file.path,
+          shown.join('\n'),
+          shown.length,
+          first,
+          lines.length,
+        ),
+      );
+    } on OfficeTooLarge {
+      return ToolOutput.error(
+        'Office file exceeds the preview size or content limit. Split it into smaller files.',
+      );
+    } catch (_) {
+      return ToolOutput.error(
+        'Cannot extract Office content. Check whether the file is encrypted, damaged or unavailable.',
+      );
+    }
   }
 
   static Map<String, Object?> _textResult(

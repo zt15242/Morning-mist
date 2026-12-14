@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../../office.dart';
 import '../api/anthropic_client.dart';
 import '../api/model_client.dart';
 import '../config/extensions.dart';
@@ -1138,6 +1139,9 @@ class AgentEngine {
   String? _fileMention(String path, int? from, int? to) {
     try {
       final file = File(path);
+      if (officeKind(path) != null) {
+        return 'The user mentioned the Office file $path. Use Read to extract its content, with offset and limit as needed.';
+      }
       if (p.extension(path).toLowerCase() == '.pdf') return _pdfMention(file);
       if (file.lengthSync() > 256 * 1024) {
         return 'The user mentioned $path. It is too large to include: read it '

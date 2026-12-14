@@ -87,9 +87,8 @@ class IdeDocument {
       forced = false,
       isLocal = false;
 
-  /// An image, shown in VS Code's image preview rather than the text
-  /// editor, or a file of a [FileView] ([view], its id), shown as that:
-  /// it has no text.
+  /// A preview of an image, an Office document, a PDF or a [FileView]
+  /// ([view], its id). It has no editable text.
   IdeDocument.media(this.path, {this.view, this.isLocal = false})
     : model = EditorDocumentModel(''),
       encoding = TextEncodings.utf8Id,
@@ -266,7 +265,8 @@ class IdeDocument {
   /// Whether this document can be tailed (a real text file tab, not a diff
   /// or revision).
   bool get canTail => isFile && diff == null;
-  bool get readOnly => readRevision != null || tailing;
+  bool get readOnly =>
+      readRevision != null || tailing || (isMedia && ideIsDocumentPath(path));
 
   String get text => model.text;
   set text(String value) => model.replaceText(value);
@@ -995,7 +995,7 @@ class IdeWorkspace extends ChangeNotifier
       doc = IdeDocument._shared(path, existing);
     } else if (FileViews.of(path) case final view?) {
       doc = IdeDocument.media(path, view: view.id, isLocal: isLocal);
-    } else if (ideIsImagePath(path)) {
+    } else if (ideIsImagePath(path) || ideIsDocumentPath(path)) {
       doc = IdeDocument.media(path, isLocal: isLocal);
     } else {
       final read = _reads.putIfAbsent(
@@ -1070,7 +1070,7 @@ class IdeWorkspace extends ChangeNotifier
       final IdeDocument doc;
       if (FileViews.of(normal) case final view?) {
         doc = IdeDocument.media(normal, view: view.id, isLocal: isLocal);
-      } else if (ideIsImagePath(normal)) {
+      } else if (ideIsImagePath(normal) || ideIsDocumentPath(normal)) {
         doc = IdeDocument.media(normal, isLocal: isLocal);
       } else if (_existingFileDocument(normal, local: isLocal)
           case final existing?) {

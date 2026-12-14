@@ -1,6 +1,7 @@
 import Cocoa
 import FlutterMacOS
 import ImageIO
+import Quartz
 import UniformTypeIdentifiers
 
 /// What each of the app's windows is: the main one (the chat's, from
@@ -808,6 +809,8 @@ class MainFlutterWindow: BaoWindow {
     setFrameAutosaveName(Self.frameName)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    flutterViewController.registrar(forPlugin: "OfficeQuickLook")
+      .register(OfficeQuickLookFactory(), withId: "baocode/office-quick-look")
 
     let messenger = flutterViewController.engine.binaryMessenger
 
@@ -1460,5 +1463,20 @@ final class ContextMenu: NSMenu {
     answer?(id)
     answer = nil
     keepAlive = nil
+  }
+}
+
+/// System layout preview for local Office files, including pre-OOXML formats.
+private final class OfficeQuickLookFactory: NSObject, FlutterPlatformViewFactory {
+  func createArgsCodec() -> (FlutterMessageCodec & NSObjectProtocol)? {
+    FlutterStandardMessageCodec.sharedInstance()
+  }
+
+  func create(withViewIdentifier viewId: Int64, arguments args: Any?) -> NSView {
+    guard let path = args as? String, path.hasPrefix("/"),
+          let preview = QLPreviewView(frame: .zero, style: .normal) else { return NSView() }
+    preview.autostarts = false
+    preview.previewItem = URL(fileURLWithPath: path) as NSURL
+    return preview
   }
 }

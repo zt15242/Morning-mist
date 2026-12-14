@@ -10,9 +10,12 @@ import '../../models/upstream.dart';
 import '../../settings/user_settings.dart';
 import '../channel_setup.dart';
 import 'account_api.dart';
+import 'channel_endpoint.dart';
 import 'login_window.dart';
 import 'newapi_adapter.dart';
 import 'sub2api_adapter.dart';
+
+export 'channel_endpoint.dart';
 
 /// Lists the models a key reaches, as Settings → Models does.
 typedef AccountModelLister = Future<List<RemoteModel>> Function(
@@ -232,6 +235,82 @@ class ChannelAccount extends ChangeNotifier {
   ModelProvider? get provider => providers.provider(providerId);
   ModelProvider? get imageProvider => providers.provider(imageProviderId);
 
+  bool get supportsEndpoints =>
+      site.type == ChannelAccountType.sub2api &&
+      site.url.origin == ChannelEndpoint.primary.baseUrl &&
+      UpstreamUrls.parse(site.apiUrl.toString())?.toString() ==
+          ChannelEndpoint.primary.baseUrl;
+
+  List<ChannelEndpoint> _endpoints = ChannelEndpoint.fallback;
+  List<ChannelEndpoint> get endpoints => _endpoints;
+  String _preferredUrl = ChannelEndpoint.primary.baseUrl;
+  bool _endpointSyncFailed = false;
+  bool get endpointSyncFailed => _endpointSyncFailed;
+  Future<List<ChannelEndpoint>>? _syncingEndpoints;
+
+  // Keep the route stable across renames and reordering, including changes
+  // from another window. Before the first key, use the account preference.
+  ChannelEndpoint get endpoint {
+    final url = (provider ?? imageProvider)?.baseUrl ?? _preferredUrl;
+    final base = UpstreamUrls.parse(url)?.toString();
+    return _endpoints.where((node) => node.baseUrl == base).firstOrNull ??
+        ChannelEndpoint.primary;
+  }
+
+  Future<List<ChannelEndpoint>> refreshEndpoints() {
+    if (!supportsEndpoints || !signedIn) return Future.value(_endpoints);
+    return _syncingEndpoints ??= _fetchEndpoints().whenComplete(
+      () => _syncingEndpoints = null,
+    );
+  }
+
+  Future<List<ChannelEndpoint>> _fetchEndpoints() async {
+    try {
+      final adapter = _adapter as Sub2ApiAdapter;
+      final next = await adapter.endpoints().timeout(
+        const Duration(seconds: 8),
+      );
+      if (!signedIn) return _endpoints;
+      if (listEquals(next, _endpoints) && !_endpointSyncFailed) {
+        return _endpoints;
+      }
+      // Only an authoritative removal can move a user back to the built-in
+      // origin. Never redirect a key just because a name is reused.
+      if (!next.any((node) => node.baseUrl == endpoint.baseUrl)) {
+        if (busy) return _endpoints;
+        await selectEndpoint(ChannelEndpoint.primary);
+        if (!signedIn || endpoint != ChannelEndpoint.primary) return _endpoints;
+      }
+      _endpoints = next;
+      _endpointSyncFailed = false;
+      _save();
+    } on Exception {
+      // A failed public lookup must not affect account auth or model keys.
+      if (!signedIn || _endpointSyncFailed) return _endpoints;
+      _endpointSyncFailed = true;
+    }
+    notifyListeners();
+    return _endpoints;
+  }
+
+  Future<void> selectEndpoint(ChannelEndpoint value) async {
+    if (!supportsEndpoints ||
+        !signedIn ||
+        busy ||
+        !_endpoints.contains(value)) {
+      return;
+    }
+    await _run(() async {
+      final updates = [
+        if (provider case final chat?) value.route(chat),
+        if (imageProvider case final image?) value.route(image),
+      ];
+      if (updates.isNotEmpty) await providers.saveAll(updates);
+      _preferredUrl = value.baseUrl;
+      _save();
+    });
+  }
+
   /// Whether the saved key and upstream disagree about the API protocol.
   bool get needsProviderSync {
     final key = _inUse;
@@ -258,6 +337,20 @@ class ChannelAccount extends ChangeNotifier {
       _profile = AccountProfile.fromJson(state['profile']);
       _inUse = _keyFromJson(state['key']);
       _imageInUse = _keyFromJson(state['imageKey']);
+      if (supportsEndpoints) {
+        if (state['endpoints'] case final List cached) {
+          try {
+            _endpoints = ChannelEndpoint.parse(cached);
+          } on FormatException {
+            _endpoints = ChannelEndpoint.fallback;
+          }
+        }
+        _preferredUrl = switch (state['endpoint']) {
+          'direct' => ChannelEndpoint.direct.baseUrl,
+          final String url => url,
+          _ => ChannelEndpoint.primary.baseUrl,
+        };
+      }
     }
     if (signedIn && _inUse != null && !needsProviderSync) {
       final upstream = provider!;
@@ -278,6 +371,9 @@ class ChannelAccount extends ChangeNotifier {
     _keys = null;
     _inUse = null;
     _imageInUse = null;
+    _preferredUrl = ChannelEndpoint.primary.baseUrl;
+    _endpoints = ChannelEndpoint.fallback;
+    _endpointSyncFailed = false;
     store.state = null;
     notifyListeners();
   }
@@ -288,6 +384,10 @@ class ChannelAccount extends ChangeNotifier {
       'profile': ?_profile?.toJson(),
       'key': ?_keyToJson(_inUse),
       'imageKey': ?_keyToJson(_imageInUse),
+      if (supportsEndpoints) ...{
+        'endpoint': endpoint.baseUrl,
+        'endpoints': [for (final node in _endpoints.skip(1)) node.toJson()],
+      },
     };
   }
 
@@ -538,7 +638,8 @@ class ChannelAccount extends ChangeNotifier {
     final providers = this.providers;
     final whole = await _adapter.reveal(key);
     final protocol = _adapter.protocolFor(key);
-    final baseUrl = '${site.apiUrl}';
+    final node = supportsEndpoints ? endpoint : null;
+    final baseUrl = node?.baseUrl ?? site.apiUrl.toString();
     final listed = await listModels(
       ModelProvider(
         id: providerId,
@@ -574,6 +675,7 @@ class ChannelAccount extends ChangeNotifier {
           if (model.missing) model.copyWith(enabled: false) else model,
       ],
     );
+    if (node != null) upstream = node.route(upstream);
     if (imageOnly) {
       await _saveImageKey(key, whole, upstream);
       _save();

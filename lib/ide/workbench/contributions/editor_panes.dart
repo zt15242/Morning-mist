@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../../workspace/window_controls.dart';
 import '../../file_service.dart';
+import '../../ide_document_preview.dart';
 import '../../ide_editor_placeholder.dart';
 import '../../ide_image_preview.dart';
 import '../../ide_workspace.dart';
@@ -25,6 +26,24 @@ class EditorPanesContribution extends WorkbenchRegistrations {
     /// can it be opened in other apps or read directly from local disk.
     bool localDoc(IdeDocument doc) => workspace().isLocalDocument(doc);
     add(panes.register(fileViewPane(), priority: EditorPanePriority.fileView));
+    add(
+      panes.register(
+        EditorPane(
+          id: 'workbench.editor.document',
+          accepts: (doc) => doc.isMedia && ideIsDocumentPath(doc.path),
+          build: (context, doc) => IdeDocumentPreview(
+            key: ValueKey(doc),
+            path: doc.path,
+            files: workspace().filesFor(doc),
+            onOpenInDefaultApp:
+                localDoc(doc) && WindowControls.canOpenInDefaultApp
+                ? () => unawaited(host.openInDefaultApp(doc.path))
+                : null,
+          ),
+        ),
+        priority: EditorPanePriority.media,
+      ),
+    );
     add(
       panes.register(
         EditorPane(

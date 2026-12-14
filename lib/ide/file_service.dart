@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:bao_agent/office.dart';
 import 'package:bao_remote/files.dart';
 import 'package:bao_remote/search.dart';
 import 'package:path/path.dart' as p;
@@ -304,6 +305,16 @@ const ideImageExtensions = <String>{
   '.ico',
   '.svg',
 };
+
+bool ideIsDocumentPath(String path) =>
+    officeKind(path) != null ||
+    const {
+      '.pdf',
+      '.doc',
+      '.xls',
+      '.ppt',
+      '.pps',
+    }.contains(p.extension(path).toLowerCase());
 
 /// Whether [path] opens in the image preview.
 bool ideIsImagePath(String path) =>

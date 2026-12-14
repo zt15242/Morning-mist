@@ -10,6 +10,45 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get documentPreviewContent => 'Content preview';
+
+  @override
+  String get documentPreviewQuickLook => 'Quick Look';
+
+  @override
+  String get documentPreviewFailed =>
+      'Preview unavailable. Check that the file is accessible, undamaged and not password protected.';
+
+  @override
+  String get documentPreviewTooLarge =>
+      'This document exceeds the preview size or content limit.';
+
+  @override
+  String get documentPreviewEmpty => 'No content to display';
+
+  @override
+  String get documentPreviewNoMatches => 'No matching content';
+
+  @override
+  String get documentPreviewFilter => 'Filter current section';
+
+  @override
+  String get documentPreviewPrevious => 'Previous page';
+
+  @override
+  String get documentPreviewNext => 'Next page';
+
+  @override
+  String get documentPreviewLegacy =>
+      'Use Quick Look on macOS or save a copy in the newer Office format to preview this file.';
+
+  @override
+  String get documentPreviewSheets => 'Choose sheet';
+
+  @override
+  String get documentPreviewCopy => 'Copy visible text';
+
+  @override
   String get commonCancel => 'Cancel';
 
   @override
@@ -11675,6 +11714,32 @@ class AppLocalizationsEn extends AppLocalizations {
   String channelWelcomeFailed(String error) {
     return 'Couldn\'t finish signing in: $error';
   }
+
+  @override
+  String get channelEndpointTitle => 'Request endpoint';
+
+  @override
+  String get channelEndpointPrimary => 'API endpoint (default)';
+
+  @override
+  String get channelEndpointDirect => 'Direct';
+
+  @override
+  String get channelEndpointDescription =>
+      'Chat, image generation and model listings use the selected endpoint. Every 30 seconds, refresh the list and show the median of 3 HTTPS connection times.';
+
+  @override
+  String get channelEndpointRefresh => 'Refresh and test';
+
+  @override
+  String get channelEndpointSyncFailed =>
+      'Could not sync endpoints. Showing the last available list. Retrying in 30 seconds.';
+
+  @override
+  String get channelEndpointChecking => 'Checking…';
+
+  @override
+  String get channelEndpointUnreachable => 'Unreachable';
 
   @override
   String get channelAccountTitle => 'Account';
