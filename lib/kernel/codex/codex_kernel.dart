@@ -24,7 +24,11 @@ class CodexKernel
         RewindsConversation,
         AcceptsImages {
   CodexKernel(this.descriptor, this._transport) {
-    _subscription = _transport.messages.listen(_receive);
+    _subscription = _transport.messages.listen(
+      _receive,
+      onError: (Object error) => _disconnect(error),
+      onDone: () => _disconnect(StateError('Codex stopped unexpectedly')),
+    );
   }
 
   @override
@@ -115,6 +119,12 @@ class CodexKernel
 
   int _requests = 0;
   final Map<Object, Completer<Map<String, Object?>>> _responses = {};
+  final Map<Object, String> _starts = {};
+  Future<void>? _connecting;
+  Object? _disconnected;
+  Object? _turnError;
+  bool _teamOnly = false;
+  bool _commentaryOnly = false;
   bool _initialized = false;
   String? _threadId;
 
@@ -144,19 +154,52 @@ class CodexKernel
 
   Future<Map<String, Object?>> _request(
     String method,
-    Map<String, Object?> params,
-  ) {
+    Map<String, Object?> params, {
+    String? startFor,
+  }) async {
+    if (_disconnected case final error?) throw error;
     final id = ++_requests;
     final response = Completer<Map<String, Object?>>();
     _responses[id] = response;
-    _transport.write({'id': id, 'method': method, 'params': params});
-    return response.future;
+    if (startFor != null) _starts[id] = startFor;
+    try {
+      _transport.write({'id': id, 'method': method, 'params': params});
+      return await response.future;
+    } finally {
+      _starts.remove(id);
+      _responses.remove(id);
+    }
+  }
+
+  void _disconnect(Object error) {
+    _disconnected = error;
+    for (final response in _responses.values) {
+      if (!response.isCompleted) response.completeError(error);
+    }
+    if (_turn case final turn?) _fail(turn, error);
+  }
+
+  void _fail(String turn, Object error) {
+    if (_turn != turn) return;
+    final reason = error is Map ? error['message'] ?? 'Codex failed' : error;
+    emit(
+      ItemUpserted(
+        nextSeq,
+        'error:$turn',
+        NoticeItem(NoticeKind.error, '$reason'),
+      ),
+    );
+    _endTurn(turn, failed: true);
   }
 
   @override
   void send(KernelTurn turn) {
     if (!_sentTurns.add(turn.id)) return;
     _turn = turn.id;
+    _serverTurn = null;
+    _turnError = null;
+    _teamOnly = turn.teamOnly;
+    _commentaryOnly = false;
     _turnStarted = DateTime.now();
     emit(TurnStarted(nextSeq, turn.id));
     emit(
@@ -170,22 +213,29 @@ class CodexKernel
         ),
       ),
     );
-    unawaited(_start(turn));
+    unawaited(_start(turn).catchError((Object error) => _fail(turn.id, error)));
+  }
+
+  Future<void> _connect() async {
+    try {
+      if (!_initialized) {
+        await _request('initialize', {
+          'clientInfo': {'name': 'baocode', 'version': '1.0.0'},
+        });
+        _initialized = true;
+      }
+      final started = await _request('thread/start', {'model': model.selected});
+      _threadId = (started['thread'] as Map)['id'] as String;
+    } finally {
+      _connecting = null;
+    }
   }
 
   Future<void> _start(KernelTurn turn) async {
-    if (!_initialized) {
-      _initialized = true;
-      await _request('initialize', {
-        'clientInfo': {'name': 'baocode', 'version': '1.0.0'},
-      });
-    }
-    if (_threadId == null) {
-      final started = await _request('thread/start', {'model': model.selected});
-      _threadId = (started['thread'] as Map)['id'] as String;
-    }
-    final readOnly = mode.selected == 'ask';
-    final started = await _request('turn/start', {
+    if (_threadId == null) await (_connecting ??= _connect());
+    if (_turn != turn.id) return;
+    final readOnly = turn.teamOnly || mode.selected == 'ask';
+    await _request('turn/start', {
       'threadId': _threadId,
       'input': [
         {'type': 'text', 'text': turn.text},
@@ -194,17 +244,16 @@ class CodexKernel
       'model': model.selected,
       'approvalPolicy': readOnly ? 'never' : 'on-request',
       'sandboxPolicy': {'type': readOnly ? 'readOnly' : 'workspaceWrite'},
-    });
-    _serverTurn ??= (started['turn'] as Map)['id'] as String;
-    // Stopped before the server knew the turn: stop it there too.
-    if (_turn != turn.id) _interrupt();
+    }, startFor: turn.id);
   }
 
-  void _interrupt() {
-    final serverTurn = _serverTurn;
+  void _interrupt(String? serverTurn) {
     if (serverTurn == null || _threadId == null) return;
     unawaited(
-      _request('turn/interrupt', {'threadId': _threadId, 'turnId': serverTurn}),
+      _request('turn/interrupt', {
+        'threadId': _threadId,
+        'turnId': serverTurn,
+      }).catchError((_) => const <String, Object?>{}),
     );
   }
 
@@ -229,8 +278,9 @@ class CodexKernel
   void cancel() {
     final turn = _turn;
     if (turn == null) return;
-    _interrupt();
+    final serverTurn = _serverTurn;
     _endTurn(turn, interrupted: true);
+    _interrupt(serverTurn);
   }
 
   @override
@@ -242,7 +292,10 @@ class CodexKernel
   }) async {
     if (_threadId case final threadId? when turns > 0) {
       unawaited(
-        _request('thread/rollback', {'threadId': threadId, 'numTurns': turns}),
+        _request('thread/rollback', {
+          'threadId': threadId,
+          'numTurns': turns,
+        }).catchError((_) => const <String, Object?>{}),
       );
     }
     emit(Rewound(nextSeq, itemId: itemId, index: index));
@@ -252,6 +305,8 @@ class CodexKernel
   @override
   void dispose() {
     unawaited(_subscription.cancel());
+    _turn = null;
+    _disconnect(StateError('Codex disposed'));
     _transport.close();
     closeEvents();
   }
@@ -262,23 +317,71 @@ class CodexKernel
     final method = message['method'] as String?;
     final params = (message['params'] as Map?)?.cast<String, Object?>();
     if (method == null) {
-      final result = (message['result'] as Map?)?.cast<String, Object?>();
-      _responses.remove(message['id'])?.complete(result ?? const {});
+      final id = message['id'];
+      final response = _responses.remove(id);
+      if (response == null) return;
+      if (message['error'] case final error?) {
+        response.completeError(error);
+        return;
+      }
+      final result = message['result'];
+      // Bind using the response to *our* start, not an unsolicited
+      // turn/started, which can belong to a previously cancelled turn.
+      if (_starts.remove(id) case final local?) {
+        if (result case {'turn': {'id': final String server}}) {
+          if (_turn == local) {
+            _serverTurn = server;
+          } else {
+            scheduleMicrotask(() => _interrupt(server));
+          }
+        } else {
+          response.completeError(StateError('Codex did not start the turn'));
+          return;
+        }
+      }
+      response.complete(
+        result is Map ? result.cast<String, Object?>() : const {},
+      );
       return;
+    }
+    if (params?['threadId'] != null && params!['threadId'] != _threadId) return;
+    if (method.startsWith('item/') ||
+        method == 'error' ||
+        method == 'turn/completed') {
+      if (_turn == null ||
+          _serverTurn == null ||
+          params?['turnId'] != null && params!['turnId'] != _serverTurn) {
+        return;
+      }
     }
     if (message.containsKey('id')) {
       _serverRequest(message['id'], method, params ?? const {});
       return;
     }
     switch (method) {
-      case 'turn/started':
-        _serverTurn = (params!['turn'] as Map)['id'] as String;
+      case 'error':
+        if (params?['willRetry'] != true) {
+          _turnError = params?['error'] ?? 'Codex failed';
+        }
       case 'turn/completed':
-        final turn = params!['turn'] as Map;
-        if (turn['id'] != _serverTurn) return;
-        _serverTurn = null;
-        if (_turn case final ours?) {
-          _endTurn(ours, interrupted: turn['status'] == 'interrupted');
+        final turn = params?['turn'];
+        if (turn is! Map || turn['id'] != _serverTurn) return;
+        final ours = _turn!;
+        final status = turn['status'];
+        final error = turn['error'] ?? _turnError;
+        if (status == 'interrupted' ||
+            status == 'cancelled' ||
+            status == 'canceled') {
+          _endTurn(ours, interrupted: true);
+        } else if (status != 'completed' ||
+            error != null ||
+            _teamOnly &&
+                (_approvals.isNotEmpty ||
+                    _textLength.isNotEmpty ||
+                    _commentaryOnly)) {
+          _fail(ours, error ?? 'Codex did not complete the turn');
+        } else {
+          _endTurn(ours);
         }
       case 'item/started':
         _itemStarted((params!['item'] as Map).cast<String, Object?>());
@@ -409,11 +512,22 @@ class CodexKernel
         );
       case 'agentMessage':
         _textLength.remove(id);
+        final phase = item['phase'];
+        _commentaryOnly = phase == 'commentary';
+        if (_teamOnly &&
+            item['status'] != null &&
+            item['status'] != 'completed') {
+          _turnError = 'Codex did not finish the message';
+        }
         emit(
           ItemCompleted(
             nextSeq,
             id,
-            item: AssistantTextItem(item['text'] as String, at: DateTime.now()),
+            item: AssistantTextItem(
+              item['text'] as String? ?? '',
+              at: DateTime.now(),
+              finalReply: phase == 'final_answer',
+            ),
           ),
         );
       case 'commandExecution':
@@ -529,8 +643,9 @@ class CodexKernel
     );
   }
 
-  void _endTurn(String turn, {required bool interrupted}) {
+  void _endTurn(String turn, {bool interrupted = false, bool failed = false}) {
     _turn = null;
+    _serverTurn = null;
     for (final id in [..._reasoning.keys]) {
       _itemCompleted({'type': 'reasoning', 'id': id});
     }
@@ -551,6 +666,7 @@ class CodexKernel
         nextSeq,
         turn,
         interrupted: interrupted,
+        failed: failed,
         worked: switch (_turnStarted) {
           final started? => DateTime.now().difference(started),
           null => null,

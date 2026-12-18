@@ -1,8 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
+import 'package:baocode/kernel/codex/codex_kernel.dart';
+import 'package:baocode/kernel/codex/codex_transport.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/kernel/transcript.dart';
+
+import 'kernel_test.dart' show FakeCli;
 
 /// A turn as a kernel reports it: a thought and a reply streamed in parts,
 /// a question asked and answered, a file changed.
@@ -57,7 +67,280 @@ String describe(Transcript transcript) => [
   'ended:${transcript.lastTurnEndSeq}',
 ].join('\n');
 
+class _Server implements CodexTransport {
+  final stream = StreamController<Map<String, Object?>>.broadcast(sync: true);
+  final starts = <Map>[];
+  bool reject = false;
+
+  @override
+  Stream<Map<String, Object?>> get messages => stream.stream;
+
+  @override
+  void close() => stream.close();
+
+  @override
+  void write(Map<String, Object?> message) {
+    final start = message['method'] == 'turn/start';
+    if (start) starts.add(message['params'] as Map);
+    stream.add({
+      'id': message['id'],
+      if (start && reject)
+        'error': {'message': 'context window exceeded'}
+      else
+        'result': {
+          if (message['method'] == 'thread/start') 'thread': {'id': 'thread'},
+          if (start) 'turn': {'id': 'server-${starts.length}'},
+        },
+    });
+  }
+
+  void reply(String id, String text, {int? turn, String? phase}) => stream.add({
+    'method': 'item/completed',
+    'params': {
+      'turnId': 'server-${turn ?? starts.length}',
+      'item': {'type': 'agentMessage', 'id': id, 'text': text, 'phase': phase},
+    },
+  });
+
+  void finish(String status, {int? turn}) => stream.add({
+    'method': 'turn/completed',
+    'params': {
+      'turn': {'id': 'server-${turn ?? starts.length}', 'status': status},
+    },
+  });
+}
+
+ChatSession _chat(AgentKernel kernel) {
+  final descriptor = KernelDescriptor(
+    id: kernel.descriptor.id,
+    label: 'Test',
+    icon: kernel.descriptor.icon,
+    description: '',
+    create: (_) => kernel,
+  );
+  final chat = ChatSession(
+    kernel: descriptor,
+    kernels: [descriptor],
+    historyCount: 0,
+  );
+  addTearDown(chat.dispose);
+  return chat;
+}
+
 void main() {
+  test('only the matching live team end can present; history and raw '
+      'outcome survive a local answer', () {
+    final t = Transcript()
+      ..apply(const ItemUpserted(1, 'old', AssistantTextItem('earlier')))
+      ..apply(const TurnStarted(2, 'plan'), teamOnly: true)
+      ..apply(const ItemUpserted(3, 'plan', UserMessageItem(text: 'task')))
+      ..apply(const ItemUpserted(4, 'answer', AssistantTextItem('raw plan')));
+    expect(t.apply(const TurnEnded(5, 'not-plan')), isFalse);
+    expect(t.activeTurn, 'plan');
+    expect(t.presentTeamReply('plan', 'early'), isFalse);
+    t.apply(const TurnEnded(6, 'plan'));
+    expect(t.presentTeamReply('not-plan', 'wrong'), isFalse);
+    expect(t.presentTeamReply('plan', '  '), isFalse);
+    expect(t.presentTeamReply('plan', 'unreviewed'), isTrue);
+    expect(t.presentTeamReply('plan', 'again'), isFalse);
+    expect(t.lastSeq, 6);
+    expect(t.lastOutcome, (id: 'plan', text: 'raw plan'));
+    expect((t.liveItems.last.$2 as AssistantTextItem).raw, 'raw plan');
+    expect(
+      describe(t),
+      startsWith('text:earlier\nuser:task\ntext:unreviewed\n'),
+    );
+    expect(t.idAt(2), isNull);
+    expect(t.indexOf('answer'), isNull);
+    t
+      ..apply(
+        const HistoryPrepended(7, [('first', UserMessageItem(text: 'first'))]),
+      )
+      ..apply(const TurnStarted(8, 'ordinary'))
+      ..apply(const ItemUpserted(9, 'ordinary', UserMessageItem(text: 'hello')))
+      ..apply(const TurnEnded(10, 'ordinary'));
+    expect(t.indexOf('ordinary'), 4);
+    expect(t.presentTeamReply('ordinary', 'not a team turn'), isFalse);
+    t.apply(const Rewound(11, index: 4));
+    expect(t.length, 4);
+    expect((t.itemAt(3) as AssistantTextItem).text, 'unreviewed');
+    t.apply(const Rewound(12, itemId: 'plan'));
+    expect(t.length, 2);
+    expect(t.lastOutcome, isNull);
+    expect(t.presentTeamReply('plan', 'late'), isFalse);
+  });
+
+  test('a stop beats a late success and a replay cannot grant a reply', () {
+    final t = Transcript()
+      ..apply(const TurnStarted(1, 'u'), teamOnly: true, teamReview: true)
+      ..apply(const ItemUpserted(2, 'u', UserMessageItem(text: 'packet')))
+      ..apply(
+        const ItemUpserted(3, 'a', AssistantTextItem(''), streaming: true),
+      )
+      ..apply(const TextDelta(4, 'a', 0, 'partial'))
+      ..cancelTeamTurn()
+      ..apply(const TurnEnded(5, 'u'));
+    expect(t.lastTeamTurnCancelled, isTrue);
+    expect(t.lastOutcome, (id: 'u', text: null));
+    expect(t.presentTeamReply('u', 'cancelled'), isFalse);
+    expect(describe(t), isNot(contains('partial')));
+    final replay = Transcript()
+      ..apply(const ItemUpserted(1, 'u', UserMessageItem(text: 'packet')))
+      ..apply(const TurnEnded(2, 'u'));
+    expect(replay.lastOutcome, isNull);
+    expect(replay.presentTeamReply('u', 'replayed'), isFalse);
+  });
+
+  test('Codex review keeps the packet on the wire, presents a single final '
+      'answer and keeps the kernel result distinct', () async {
+    final server = _Server();
+    final chat = _chat(CodexKernel(MockKernels.codex, server));
+    final packet = 'private packet ' * 4000;
+    final id = chat.send(
+      ComposerMessage(text: packet),
+      teamOnly: true,
+      teamReview: true,
+    )!;
+    await pumpEventQueue();
+    final request = server.starts.single;
+    expect((request['input'] as List).first['text'], packet.trim());
+    expect(request['sandboxPolicy'], {'type': 'readOnly'});
+    expect(
+      (chat.itemAt(0) as UserMessageItem).text,
+      isNot(contains('private packet')),
+    );
+    server
+      ..reply('a', 'draft')
+      ..reply('b', '{"status":"raw"}');
+    expect(chat.lastReply, isNull);
+    expect(chat.presentTeamReply(id, 'too soon'), isFalse);
+    server.finish('completed');
+    final outcome = chat.lastOutcome;
+    expect(outcome, (id: id, text: 'draft\n\n{"status":"raw"}'));
+    expect(chat.lastReply, isNull);
+    var notifications = 0;
+    chat.addListener(() => notifications++);
+    expect(chat.presentTeamReply(id, 'reviewed'), isTrue);
+    expect(chat.presentTeamReply(id, 'duplicate'), isFalse);
+    expect(notifications, 1);
+    expect(chat.lastOutcome, outcome);
+    expect(chat.lastReply, 'reviewed');
+    expect(chat.lastTurnReply, 'reviewed');
+    expect(chat.itemCount, 2);
+    expect((chat.itemAt(1) as AssistantTextItem).finalReply, isTrue);
+  });
+
+  test('Codex rejects stale results, failed turns, startup errors and '
+      'unknown terminal statuses without mistaking them for stops', () async {
+    final server = _Server();
+    final chat = _chat(CodexKernel(MockKernels.codex, server));
+    Future<String> send() async {
+      final id = chat.send(
+        const ComposerMessage(text: 'packet'),
+        teamReview: true,
+      )!;
+      await pumpEventQueue();
+      return id;
+    }
+
+    final stopped = await send();
+    chat.stop();
+    expect(chat.lastTeamTurnCancelled, isTrue);
+    expect(chat.presentTeamReply(stopped, 'no'), isFalse);
+    for (final status in ['failed', 'other', 'rejected']) {
+      server.reject = status == 'rejected';
+      final id = await send();
+      if (!server.reject) {
+        server
+          ..reply('late', 'old reply', turn: 1)
+          ..finish('completed', turn: 1);
+        expect(chat.activeTurnId, id);
+        server
+          ..reply('draft-$id', 'partial')
+          ..finish(status);
+      }
+      expect(chat.lastOutcome, (id: id, text: null));
+      expect(chat.lastTeamTurnCancelled, isFalse);
+      expect(chat.presentTeamReply(id, 'unreviewed'), isTrue);
+      expect(chat.lastReply, 'unreviewed');
+      expect(chat.lastOutcome, (id: id, text: null));
+    }
+  });
+
+  test('Codex credits the final answer only and fails on disconnect', () async {
+    final server = _Server();
+    final chat = _chat(CodexKernel(MockKernels.codex, server));
+    const message = ComposerMessage(text: 'request');
+    final id = chat.send(message, teamOnly: true)!;
+    await pumpEventQueue();
+    server
+      ..reply('a', 'progress', phase: 'commentary')
+      ..reply('b', 'answer', phase: 'final_answer')
+      ..finish('completed');
+    expect(chat.lastOutcome, (id: id, text: 'answer'));
+    final next = chat.send(message, teamOnly: true)!;
+    await pumpEventQueue();
+    server
+      ..reply('c', 'progress', phase: 'commentary')
+      ..finish('completed');
+    expect(chat.lastOutcome, (id: next, text: null));
+    final review = chat.send(message, teamReview: true)!;
+    await pumpEventQueue();
+    server.reply('d', 'partial');
+    await server.stream.close();
+    expect(chat.lastOutcome, (id: review, text: null));
+    expect(chat.lastTeamTurnCancelled, isFalse);
+    expect(chat.presentTeamReply(id, 'wrong turn'), isFalse);
+    expect(chat.presentTeamReply(review, 'unreviewed'), isTrue);
+    expect(chat.lastReply, 'unreviewed');
+  });
+
+  test('Claude truncation and API errors invalidate even a successful '
+      'result; they permit the local summary', () async {
+    final cli = FakeCli();
+    final chat = _chat(
+      ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: '/p'),
+        start: (_) async => cli,
+        providerEnvironment: (_, _) async => const {},
+      ),
+    );
+    for (final (reason, error, valid) in [
+      ('max_tokens', false, false),
+      ('model_context_window_exceeded', false, false),
+      ('end_turn', true, false),
+      ('end_turn', false, true),
+    ]) {
+      final id = chat.send(
+        const ComposerMessage(text: 'packet'),
+        teamReview: true,
+      )!;
+      await pumpEventQueue();
+      cli
+        ..push({
+          'type': 'assistant',
+          'uuid': 'answer-$id',
+          'message': {
+            'role': 'assistant',
+            'id': id,
+            'stop_reason': reason,
+            'content': [
+              {'type': 'text', 'text': valid ? 'verified' : 'partial'},
+            ],
+          },
+        })
+        ..push({'type': 'result', 'subtype': 'success', 'is_error': error});
+      await pumpEventQueue();
+      expect(chat.lastOutcome, (id: id, text: valid ? 'verified' : null));
+      expect(chat.lastTeamTurnCancelled, isFalse);
+      expect(chat.lastReply, isNull);
+      final summary = valid ? 'accepted' : 'unreviewed';
+      expect(chat.presentTeamReply(id, summary), isTrue);
+      expect(chat.lastReply, summary);
+    }
+  });
+
   test('applies a turn', () {
     final transcript = Transcript();
     for (final event in turn()) {
@@ -291,7 +574,7 @@ void main() {
     expect(transcript.length, 4);
   });
 
-  test('a turn done is timed on its message; a stopped one is not', () {
+  test('a stopped turn keeps elapsed time but has no usable reply', () {
     const worked = Duration(minutes: 4, seconds: 32);
     Duration? workedOn(Transcript transcript) =>
         (transcript.itemAt(0) as UserMessageItem).worked;
@@ -305,8 +588,11 @@ void main() {
     final stopped = Transcript()
       ..apply(const TurnStarted(1, 'u'))
       ..apply(const ItemUpserted(2, 'u', UserMessageItem(text: 'hi')))
-      ..apply(const TurnEnded(3, 'u', interrupted: true, worked: worked));
-    expect(workedOn(stopped), isNull);
+      ..apply(const ItemUpserted(3, 'partial', AssistantTextItem('unfinished')))
+      ..apply(const TurnEnded(4, 'u', interrupted: true, worked: worked));
+    expect(workedOn(stopped), worked);
+    expect((stopped.itemAt(0) as UserMessageItem).stopped, isTrue);
+    expect(stopped.lastOutcome, (id: 'u', text: null));
   });
 
   test('a turn finished normally marks its trailing answer as finalReply; '

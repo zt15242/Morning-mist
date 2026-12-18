@@ -76,6 +76,7 @@ enum SidePanelSection {
   changes,
   terminal,
   usage,
+  team,
   plan,
 
   /// An SSH project's ports forwarded (see PortsView).
@@ -161,6 +162,7 @@ class SidePanelTabs {
     SidePanelSection.changes => activeDiff,
     SidePanelSection.terminal ||
     SidePanelSection.usage ||
+    SidePanelSection.team ||
     SidePanelSection.ports => null,
     SidePanelSection.plan => plan,
   };
@@ -883,6 +885,7 @@ class AgentSidePanel extends ChangeNotifier {
       // Its tabs are the terminals themselves, killed by their own Close.
       case SidePanelSection.terminal ||
           SidePanelSection.usage ||
+          SidePanelSection.team ||
           SidePanelSection.ports:
         break;
     }

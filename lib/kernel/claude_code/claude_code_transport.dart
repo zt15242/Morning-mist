@@ -58,6 +58,7 @@ class ClaudeLaunch {
     this.attribution = CommitAttribution.agent,
     this.persist = true,
     this.env,
+    this.teamOnly = false,
     this.builtinCore = false,
     this.agy = false,
     this.settingsPath,
@@ -180,6 +181,7 @@ class ClaudeLaunch {
   /// [launchEnvironment]), as the flag settings' `env`, over the user's
   /// own; null for Claude Code as the user set it up.
   final Map<String, String>? env;
+  final bool teamOnly;
 
   /// Whether it runs on BaoCode's own core whatever the setting says: an
   /// upstream only it speaks to as it should (Antigravity's, whose prompt
@@ -248,6 +250,7 @@ class ClaudeLaunch {
     attribution: attribution,
     persist: persist,
     env: env ?? this.env,
+    teamOnly: teamOnly,
     builtinCore: builtinCore,
     agy: agy,
     settingsPath: settingsPath ?? this.settingsPath,
@@ -295,6 +298,7 @@ class ClaudeLaunch {
     'env': {
       ...unsetEnvironment,
       ...?env,
+      if (teamOnly) 'CLAUDE_CODE_MAX_RETRIES': '0',
       if (directories.isNotEmpty && folderInstructions)
         ...additionalDirectoriesEnvironment,
     },

@@ -104,6 +104,24 @@ class ApiConfig {
   }
 }
 
+final class _FrozenOnce extends ModelRequest {
+  _FrozenOnce(this._client, ModelRequest request, this._bytes)
+    : super(
+        Map.unmodifiable(request.body),
+        betas: List.unmodifiable(request.betas),
+        headers: Map.unmodifiable(request.headers),
+      );
+
+  final AnthropicClient _client;
+  final List<int> _bytes;
+  List<int> bytesFor(AnthropicClient client) {
+    if (!identical(client, _client)) {
+      throw StateError('Foreign Messages encoding');
+    }
+    return _bytes;
+  }
+}
+
 /// The Messages API over HTTPS: streamed answers, retried as the API asks
 /// (rate limits, overload, a dropped connection).
 class AnthropicClient implements ModelClient {
@@ -207,10 +225,49 @@ class AnthropicClient implements ModelClient {
     return Duration(milliseconds: capped + jitter);
   }
 
+  Uri get messagesUri {
+    final endpoint = config.endpoint('/v1/messages');
+    return config.firstParty
+        ? endpoint.replace(queryParameters: {'beta': 'true'})
+        : endpoint;
+  }
+
+  /// Freeze the final Messages encoding for an independently approved one-shot
+  /// request. Only this client's own encoding can be used for its submission.
+  ({ModelRequest request, List<int> bytes}) freezeOnce(ModelRequest request) {
+    final bytes = List<int>.unmodifiable(
+      utf8.encode(jsonEncode(_body(request.body))),
+    );
+    return (request: _FrozenOnce(this, request, bytes), bytes: bytes);
+  }
+
+  /// One attempt, without redirects or retries. [commit] must call its
+  /// argument synchronously, at most once. Declining ends the stream without
+  /// sending even the request headers. No response is awaited inside the gate.
+  /// [ready] runs after connect and before commit. An opt-in [readResponse]
+  /// owns the entire response including non-200s, before any lenient decoding.
+  Stream<Map<String, Object?>> streamOnce(
+    ModelRequest request, {
+    required CancelToken cancel,
+    required void Function(void Function() send) commit,
+    Future<void> Function()? ready,
+    Future<void> Function(HttpClientResponse response)? readResponse,
+  }) => _once(
+    request,
+    cancel,
+    commit: commit,
+    ready: ready,
+    readResponse: readResponse,
+  );
+
   Stream<Map<String, Object?>> _once(
     ModelRequest request,
-    CancelToken cancel,
-  ) async* {
+    CancelToken cancel, {
+    void Function(void Function() send)? commit,
+    Future<void> Function()? ready,
+    Future<void> Function(HttpClientResponse response)? readResponse,
+  }) async* {
+    cancel.check();
     final client = _client();
     HttpClientRequest? http;
     final aborted = cancel.whenCancelled.then((_) {
@@ -220,18 +277,45 @@ class AnthropicClient implements ModelClient {
     try {
       final HttpClientResponse response;
       try {
-        final endpoint = config.endpoint('/v1/messages');
-        http = await client.postUrl(
-          config.firstParty
-              ? endpoint.replace(queryParameters: {'beta': 'true'})
-              : endpoint,
-        );
+        final bytes = commit != null && request is _FrozenOnce
+            ? request.bytesFor(this)
+            : utf8.encode(jsonEncode(_body(request.body)));
+        final post = http = await client.postUrl(messagesUri);
+        // An aborted, unsubmitted request can also complete done with an error.
+        post.done.ignore();
+        cancel.check();
         _headers(
           betas: request.betas,
           extra: request.headers,
-        ).forEach(http.headers.set);
-        http.add(utf8.encode(jsonEncode(_body(request.body))));
-        response = await http.close();
+        ).forEach(post.headers.set);
+        if (commit == null) {
+          post.add(bytes);
+          response = await post.close();
+        } else {
+          post.followRedirects = false;
+          Future<HttpClientResponse>? pending;
+          var open = true;
+          try {
+            if (ready != null) {
+              await cancel.guard(ready());
+              cancel.check();
+            }
+            commit(() {
+              if (!open) throw StateError('Expired HTTP submission');
+              open = false;
+              cancel.check();
+              post.add(bytes);
+              pending = post.close();
+              // The commit may still fail after handing the request to IO.
+              pending!.ignore();
+            });
+          } finally {
+            open = false;
+            if (pending == null) post.abort();
+          }
+          if (pending == null) return;
+          response = await pending!;
+        }
       } on Cancelled {
         rethrow;
       } on Object catch (error) {
@@ -240,6 +324,10 @@ class AnthropicClient implements ModelClient {
           'Could not reach ${config.endpoint('/v1/messages').host}: $error',
           retryable: true,
         );
+      }
+      if (readResponse != null) {
+        await readResponse(response);
+        return;
       }
       final requestId = response.headers.value('request-id');
       if (response.statusCode != 200) {

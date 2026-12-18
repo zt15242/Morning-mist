@@ -519,6 +519,7 @@ class _AgentSidePanelAreaState extends State<AgentSidePanelArea> {
 class AgentSidePanelView extends StatelessWidget {
   const AgentSidePanelView({
     super.key,
+    this.team,
     required this.panel,
     required this.session,
     required this.files,
@@ -549,6 +550,9 @@ class AgentSidePanelView extends StatelessWidget {
 
   final AgentSidePanel panel;
   final ChatSession session;
+
+  /// The project office, offered by the main desktop workbench only.
+  final Widget? team;
 
   /// Room kept at the left of its tabs: for the traffic lights, where it
   /// is at the window's top left.
@@ -692,6 +696,7 @@ class AgentSidePanelView extends StatelessWidget {
         // The Git log its own cards.
         card: tabs.shown != SidePanelSection.changes || _git == null,
         tabs: _SectionBar(
+          hasTeam: team != null,
           panel: panel,
           session: session,
           tabs: tabs,
@@ -708,6 +713,7 @@ class AgentSidePanelView extends StatelessWidget {
             key: ValueKey(('page', SidePanelSection.usage, session)),
             session: session,
           ),
+          SidePanelSection.team => team!,
           SidePanelSection.plan => _planPage(context, tabs.plan!),
           SidePanelSection.ports => switch (_portsHost(session)) {
             final host? => PortsView(
@@ -1485,6 +1491,7 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.changes => Codicons.sourceControl,
     SidePanelSection.terminal => Codicons.terminal,
     SidePanelSection.usage => SvgIcons.usage,
+    SidePanelSection.team => Codicons.organization,
     SidePanelSection.plan => Codicons.checklist,
     SidePanelSection.ports => Codicons.plug,
   };
@@ -1495,7 +1502,9 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.changes => ChatCommandIds.sidePanelChanges,
     SidePanelSection.terminal => ChatCommandIds.sidePanelTerminal,
     SidePanelSection.usage => ChatCommandIds.sidePanelUsage,
-    SidePanelSection.plan || SidePanelSection.ports => null,
+    SidePanelSection.team ||
+    SidePanelSection.plan ||
+    SidePanelSection.ports => null,
   };
 
   String label(BuildContext context) => switch (this) {
@@ -1503,6 +1512,7 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.changes => context.l10n.sidePanelChanges,
     SidePanelSection.terminal => context.l10n.sidePanelTerminal,
     SidePanelSection.usage => context.l10n.sidePanelUsage,
+    SidePanelSection.team => context.l10n.aiTeam,
     SidePanelSection.plan => context.l10n.sidePanelPlan,
     SidePanelSection.ports => context.l10n.sidePanelPorts,
   };
@@ -1558,6 +1568,7 @@ class SidePanelRail extends StatelessWidget {
           0,
     SidePanelSection.files ||
     SidePanelSection.usage ||
+    SidePanelSection.team ||
     SidePanelSection.plan ||
     SidePanelSection.ports => 0,
   };
@@ -1628,6 +1639,7 @@ class SidePanelRail extends StatelessWidget {
 /// is in it; then showing the lists and hiding the panel.
 class _SectionBar extends StatelessWidget {
   const _SectionBar({
+    required this.hasTeam,
     required this.panel,
     required this.session,
     required this.tabs,
@@ -1639,6 +1651,7 @@ class _SectionBar extends StatelessWidget {
   final AgentSidePanel panel;
   final ChatSession session;
   final SidePanelTabs tabs;
+  final bool hasTeam;
 
   /// See [AgentSidePanelView.windowTitleBar].
   final bool windowTitleBar;
@@ -1666,6 +1679,7 @@ class _SectionBar extends StatelessWidget {
       if (section != SidePanelSection.usage ||
           _usageOffered(session, picked: tabs.section))
         section,
+    if (hasTeam) SidePanelSection.team,
     if (tabs.plan != null) SidePanelSection.plan,
     if (_portsHost(session) != null) SidePanelSection.ports,
   ];
@@ -1673,7 +1687,7 @@ class _SectionBar extends StatelessWidget {
   /// What the tabs of [sections] take with their names (see
   /// [_SectionTab]), with [counts] by page: more than that, they show only
   /// their icons.
-  static double _fullWidth(
+  double _fullWidth(
     BuildContext context,
     List<SidePanelSection> sections,
     Map<SidePanelSection, int> counts,
@@ -1750,30 +1764,44 @@ class _SectionBar extends StatelessWidget {
               // Flush with the card's edge, unless something is before.
               if (inset > 0 || leading != null)
                 const SizedBox(width: IslandTab.lead),
-              for (final (i, section) in sections.indexed) ...[
-                if (i > 0)
-                  IslandTabSeparator(
-                    shown: shown != section && shown != sections[i - 1],
-                    width: _SectionTab.spacing,
+              Expanded(
+                // Leave blank title-bar space outside the scroll hit area so
+                // a drag there still moves the native window.
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final (i, section) in sections.indexed) ...[
+                          if (i > 0)
+                            IslandTabSeparator(
+                              shown:
+                                  shown != section && shown != sections[i - 1],
+                              width: _SectionTab.spacing,
+                            ),
+                          _SectionTab(
+                            section: section,
+                            atStart: i == 0 && inset == 0 && leading == null,
+                            selected: shown == section,
+                            compact: compact,
+                            count: switch (section) {
+                              SidePanelSection.changes => changes,
+                              SidePanelSection.terminal => running,
+                              _ => 0,
+                            },
+                            onTap: () => panel.showSection(session, section),
+                          ),
+                        ],
+                        const SizedBox(width: _SectionTab.spacing),
+                      ],
+                    ),
                   ),
-                _SectionTab(
-                  section: section,
-                  atStart: i == 0 && inset == 0 && leading == null,
-                  selected: shown == section,
-                  compact: compact,
-                  count: switch (section) {
-                    SidePanelSection.files ||
-                    SidePanelSection.usage ||
-                    SidePanelSection.plan ||
-                    SidePanelSection.ports => 0,
-                    SidePanelSection.changes => changes,
-                    SidePanelSection.terminal => running,
-                  },
-                  onTap: () => panel.showSection(session, section),
                 ),
-              ],
-              const SizedBox(width: _SectionTab.spacing),
-              const Spacer(),
+              ),
+              const SizedBox(width: 4),
               // Where it, the sidebar and the conversations are.
               Center(
                 child: Builder(

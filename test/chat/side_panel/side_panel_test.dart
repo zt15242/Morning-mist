@@ -3096,6 +3096,61 @@ void main() {
     expect(edit!.controller.document.text, text);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
+  testWidgets(
+    'team selects a separate page after Usage, even in a compact panel',
+    (tester) async {
+      _bigWindow(tester);
+      final session = ChatSession(historyCount: 0);
+      addTearDown(session.dispose);
+      final panel = AgentSidePanel();
+      addTearDown(panel.dispose);
+      panel.showSection(session, SidePanelSection.usage);
+      await tester.pumpWidget(
+        _app(
+          AgentSidePanelView(
+            notifications: IdeNotifications(),
+            panel: panel,
+            session: session,
+            files: _Files({}),
+            team: const Text('Office content'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final team = find.byKey(const ValueKey(SidePanelSection.team));
+      final usage = find.byKey(const ValueKey(SidePanelSection.usage));
+      expect(
+        tester.getCenter(team).dx,
+        greaterThan(tester.getCenter(usage).dx),
+      );
+      expect(tester.getCenter(team).dy, closeTo(tester.getCenter(usage).dy, 3));
+      expect(find.text('Office content'), findsNothing);
+      await tester.tap(team);
+      await tester.pumpAndSettle();
+      expect(panel.tabsOf(session).shown, SidePanelSection.team);
+      expect(tester.widget<IslandTab>(team).active, isTrue);
+      expect(find.text('Office content'), findsOneWidget);
+      tester.view.physicalSize = const Size(280, 750);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.descendant(of: team, matching: find.byType(Text)),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const ValueKey(SidePanelSection.changes)));
+      await tester.pumpAndSettle();
+      expect(find.text('Office content'), findsNothing);
+      await tester.tap(team);
+      await tester.pumpAndSettle();
+      expect(find.text('Office content'), findsOneWidget);
+      panel.closeCurrent(session);
+      expect(panel.shown, isFalse);
+      panel.show();
+      expect(panel.tabsOf(session).shown, SidePanelSection.team);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
   testWidgets('the pages\' bar is the window\'s title bar on macOS: its '
       'empty part drags the window, its tabs do not', (tester) async {
     _bigWindow(tester);

@@ -20,6 +20,9 @@ import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../models/model_providers.dart';
+import '../team_runtime/project_dispatch.dart';
+import '../team_runtime/team_handbook.dart';
+import '../team_runtime/team_role.dart';
 import '../theme/workbench_theme.dart' show ColorThemeStorage;
 import '../remote/remote_location.dart';
 import '../remote/ssh_host.dart' show SshHostState, SshHosts;
@@ -169,6 +172,12 @@ class AgentThread {
   /// Its session's id: none for a new agent until its first message.
   String? get id => (isOpen ? session.sessionId : null) ?? record?.id;
   String? get _id => id;
+
+  // Before the backend supplies an id, the role belongs to this exact
+  // thread, not every untitled chat in its project.
+  TeamRole? _draftTeamRole;
+  String? _specialist;
+  bool _teamCreated = false;
 
   /// A new agent of this run that nothing was sent to, nor named.
   bool get untouched =>
@@ -2739,6 +2748,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       }
     }
 
+    if (_teamRoles.remove(from) case final roles?) {
+      final target = _teamRoles[to] ??= {};
+      roles.forEach((id, role) => target.putIfAbsent(id, () => role));
+    }
+    move(_teamModes);
+    move(_specialists);
     move(_projectNames);
     move(_projectIcons);
     move(_addedFolders);
@@ -2935,6 +2950,93 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
   }
 
+  ProjectDispatch? _dispatch;
+  ProjectDispatch get teamDispatch => _dispatch ??= ProjectDispatch(this);
+
+  bool dispatchOwns(AgentThread thread) => _dispatch?.owns(thread) ?? false;
+
+  // Unlike startAgent/create, never reuse another chat or claim a restored
+  // project draft. Use the normal kernel, model and permission selection.
+  AgentThread newTeamAgent(
+    Project project,
+    TeamRole role, {
+    String? permission,
+    String? specialist,
+    String? objective,
+  }) {
+    final thread = _newThread(project, team: true, permission: permission);
+    if (specialist != null) {
+      thread._specialist = specialist;
+      final job = TeamHandbook.current!.jobs[specialist.substring(0, 3)]!;
+      final work = objective?.replaceAll(RegExp(r'\s+'), ' ').trim();
+      rename(
+        thread,
+        '$specialist ${job.title}${work == null ? '' : ' · $work'}',
+      );
+    }
+    assignTeamRole(thread, role);
+    return thread;
+  }
+
+  // Roles are local display metadata. Reading or assigning one must never
+  // instantiate a saved conversation's kernel.
+  final _teamRoles = <String, Map<String, TeamRole>>{};
+  final _teamModes = <String, Object>{};
+  final _specialists = <String, Map<String, String>>{};
+  String? specialist(AgentThread t) =>
+      t._specialist ?? _specialists[t.project.path]?[t.id];
+  // A catalog hint can only *restrict* delegation. It must never enter
+  // teamRole()/specialist(), which are also read by live dispatch.
+  bool isSpecialist(AgentThread t) =>
+      specialist(t) != null ||
+      t.record?.teamParent != null ||
+      (_dispatch?.history.isWorker(t) ?? false);
+  // Only a new, explicit consent removes the old per-round ceiling. Never
+  // upgrade saved booleans or implicitly configured legacy teams on read.
+  static const _onDemand = 'on-demand';
+  int? teamLimit(Project project) => switch (_teamModes[project.path]) {
+    _onDemand => null,
+    'expanded-10' => 10,
+    _ => 5,
+  };
+
+  bool? teamMode(Project project) => switch (_teamModes[project.path]) {
+    _onDemand || 'expanded-10' => true,
+    final bool enabled => enabled,
+    _ => null,
+  };
+
+  void setTeamMode(Project project, bool enabled) {
+    _teamModes[project.path] = enabled ? _onDemand : false;
+    _save();
+    notifyListeners();
+  }
+
+  TeamRole? teamRole(AgentThread thread) =>
+      thread._draftTeamRole ?? _teamRoles[thread.project.path]?[thread.id];
+
+  void assignTeamRole(AgentThread thread, TeamRole? role) {
+    if (!_threads.contains(thread) || teamRole(thread) == role) return;
+    if (thread.id case final id?) {
+      _setTeamRole(thread.project.path, id, role);
+      _save();
+    } else {
+      thread._draftTeamRole = role;
+      if (thread.isOpen && thread.session.draft.saved) _draftChanged(thread);
+    }
+    notifyListeners();
+  }
+
+  void _setTeamRole(String path, String id, TeamRole? role) {
+    if (role != null) {
+      (_teamRoles[path] ??= {})[id] = role;
+    } else {
+      _specialists[path]?.remove(id);
+      _teamRoles[path]?.remove(id);
+      if (_teamRoles[path]?.isEmpty ?? false) _teamRoles.remove(path);
+    }
+  }
+
   // --- Drafts ---------------------------------------------------------------
 
   /// What is typed and not sent in each agent's composer, kept between
@@ -2969,13 +3071,22 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final draft = thread.session.draft;
     final id = thread.id;
     final key = id ?? '$_newDraft${thread.project.path}';
-    if (id != null || _newDrafts.remove(thread.project.path)) {
-      if (_drafts[key] case final kept?) _decodeDraft(kept, draft);
+    if (!thread._teamCreated &&
+        (id != null || _newDrafts.remove(thread.project.path))) {
+      if (_drafts[key] case final kept?) {
+        _decodeDraft(kept, draft);
+        if (kept['teamRole'] case final String name
+            when id == null && draft.saved) {
+          _draftKeys[thread] = key;
+          thread._draftTeamRole = TeamRole.values.asNameMap()[name];
+        }
+      }
     }
     draft.onSaved = () => _draftChanged(thread);
   }
 
   void _draftChanged(AgentThread thread) {
+    if (thread._teamCreated && thread.id == null) return;
     final draft = thread.session.draft;
     final key = thread.id ?? '$_newDraft${thread.project.path}';
     if (_draftKeys[thread] case final was? when was != key) {
@@ -2988,6 +3099,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       if (_drafts.remove(key) == null) return;
     } else {
       _drafts[key] = _encodeDraft(draft);
+      if (thread._draftTeamRole case final role? when thread.id == null) {
+        _drafts[key]!['teamRole'] = role.name;
+      }
     }
     _saveDrafts();
   }
@@ -3258,6 +3372,34 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _pinned.addAll(list('pinned'));
       _archived.addAll(list('archived'));
       _names.addAll(strings(sidebar['names']));
+      if (sidebar['teamModes'] case final Map<Object?, Object?> modes) {
+        for (final MapEntry(:key, :value) in modes.entries) {
+          if (key is String &&
+              (value is bool || value == 'expanded-10' || value == _onDemand)) {
+            _teamModes[key] = value!;
+          }
+        }
+      }
+      if (sidebar['teamSpecialists']
+          case final Map<Object?, Object?> projects) {
+        for (final MapEntry(key: path, value: seats) in projects.entries) {
+          if (path is! String || seats is! Map) continue;
+          for (final MapEntry(key: id, value: seat) in seats.entries) {
+            if (id is String && seat is String && TeamPlan.isSeat(seat)) {
+              (_specialists[path] ??= {})[id] = seat;
+            }
+          }
+        }
+      }
+      if (sidebar['teamRoles'] case final Map<Object?, Object?> projects) {
+        final roles = TeamRole.values.asNameMap();
+        for (final MapEntry(:key, :value) in projects.entries) {
+          if (key is! String) continue;
+          strings(value).forEach((id, name) {
+            if (roles[name] case final role?) _setTeamRole(key, id, role);
+          });
+        }
+      }
       _folders.addAll(list('folders'));
       _expandedGroups.addAll(list('expanded'));
       _projectOrder.addAll(list('projectOrder'));
@@ -3418,6 +3560,16 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         'pinned': [..._pinned],
         'archived': [..._archived],
         'names': {..._names},
+        if (_teamModes.isNotEmpty) 'teamModes': {..._teamModes},
+        if (_specialists.isNotEmpty)
+          'teamSpecialists': {
+            for (final e in _specialists.entries) e.key: {...e.value},
+          },
+        if (_teamRoles.isNotEmpty)
+          'teamRoles': {
+            for (final entry in _teamRoles.entries)
+              entry.key: entry.value.map((id, role) => MapEntry(id, role.name)),
+          },
         'folders': [..._folders],
         'expanded': [..._expandedGroups],
         'projectOrder': [..._projectOrder],
@@ -3559,6 +3711,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     // Named while closed: its CLI keeps the name once running.
     if (_names[thread.record?.id] case final name?) thread.session.rename(name);
     _followDraft(thread);
+    thread.session.desktopTeamKickoff = (text, plain) =>
+        teamDispatch.kickoff.request(thread, text, plain);
+    thread.session.desktopTeamStatus = (text) =>
+        teamDispatch.history.status(thread, text);
+    thread.session.desktopTaskNote = (text) =>
+        teamDispatch.taskNote(thread, text);
+    thread.session.desktopDispatchBlock = (text, direct) =>
+        teamDispatch.blockedRequest(thread, text, direct);
+    thread.session.onDesktopTurn = (id) => teamDispatch.desktopTurn(thread, id);
     thread._quietSince = DateTime.now();
     void listener() => _sync(thread);
     _listeners[thread] = listener;
@@ -3598,6 +3759,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
           thread._title = text.trim().split('\n').first;
         }
       }
+      if (session.lastTeamTurn) thread._wantsTitle = false;
       if (thread._wantsTitle) _askTitle(thread);
     }
     // Sent something: its folder is a project now, if it was not.
@@ -3627,6 +3789,19 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       thread._runningSince ??= DateTime.now();
     } else {
       thread._runningSince = null;
+    }
+    // The id can arrive without any other change in the sidebar snapshot.
+    if (thread._draftTeamRole case final role? when thread.id != null) {
+      thread._draftTeamRole = null;
+      _setTeamRole(thread.project.path, thread.id!, role);
+      if (thread._specialist case final seat?) {
+        (_specialists[thread.project.path] ??= {})[thread.id!] = seat;
+        // The seat is named before the first transport supplies a session id.
+        if (thread._named) _names[thread.id!] = thread.title;
+        thread._specialist = null;
+      }
+      if (session.draft.saved) _draftChanged(thread);
+      _save();
     }
     // Pinned or archived before its first message gave it an id.
     if (thread.pinned || thread.archived) _keepMarks(thread);
@@ -4084,7 +4259,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   }
 
   /// A new, empty agent in [project], listed here but not shown.
-  AgentThread _newThread(Project project) {
+  AgentThread _newThread(
+    Project project, {
+    bool team = false,
+    String? permission,
+  }) {
     final kernel =
         switch (agentSetup?.call(project.path)?.kernel) {
           final id? => kernels.where((k) => k.id == id).firstOrNull,
@@ -4093,6 +4272,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         _preferredKernel;
     final settings = _setUp(project.path, {
       ..._preferredSettingsFor(project.path),
+      KernelChoiceKind.permission.name: ?permission,
       // Settings → Models' pick, if any, over the last one.
       KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
     });
@@ -4112,6 +4292,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         historyCount: 0,
       ),
     );
+    thread._teamCreated = team;
     _add(thread);
     _listen(thread); // Opens it.
     return thread;
@@ -4497,6 +4678,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
     final ran = _turnsRun.remove(thread);
     if (session.usageLimitResetsAt case final at?) {
+      if (thread.session.lastTeamTurn) {
+        resumes.remove(id);
+        return;
+      }
       resumes.hit(sessionId: id, resetsAt: at);
     } else if (ran) {
       resumes.remove(id);
@@ -4783,7 +4968,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       resumes.remove(id);
       final kept = [_pinned.remove(id), _archived.remove(id)];
       final named = _names.remove(id) != null;
-      if (save && (named || kept.contains(true))) _save();
+      final assigned =
+          _teamRoles[thread.project.path]?.containsKey(id) ?? false;
+      if (assigned) _setTeamRole(thread.project.path, id, null);
+      if (save && (named || assigned || kept.contains(true))) _save();
     }
     // The demo's file is the app's, not one the kernel keeps.
     final catalog = id == WelcomeDemo.sessionId ? null : thread.kernel.catalog;
@@ -4905,6 +5093,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   @override
   void dispose() {
     _disposed = true;
+    _dispatch?.dispose();
     // Not done, then: nothing of them changed (see [_later]).
     for (final timer in _waiting) {
       timer.cancel();

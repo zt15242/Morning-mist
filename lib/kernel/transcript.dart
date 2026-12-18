@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import '../chat/chat_models.dart';
+import '../chat/team_chat_turn.dart';
 import '../swarm/swarm_model.dart';
 import 'kernel_event.dart';
 import 'kernel_types.dart';
@@ -10,8 +11,8 @@ import 'kernel_types.dart';
 /// replaced by id and deltas land at their offset, so replaying events
 /// leaves it as it was.
 ///
-/// It holds what was reported, nothing derived: statuses, tasks and pending
-/// changes are projections of it (see `ChatSession`).
+/// [liveItems] holds what was reported. [itemAt] applies the team chat
+/// presentation; that never changes an event or an outcome.
 class Transcript {
   Transcript({
     int historyCount = 0,
@@ -66,6 +67,111 @@ class Transcript {
   TurnOutput? output;
   final Set<String> _endedTurns = {};
 
+  /// The last live turn's own final prose, captured before a queued or
+  /// background turn can append to the transcript. Null text is not success.
+  ({String id, String? text})? lastOutcome;
+
+  // Granted only by the sender on a matching live start, never on replay.
+  String? _teamTurn;
+  bool lastTeamTurnCancelled = false;
+
+  /// A stop can race a successful response from the provider.
+  void cancelTeamTurn() {
+    if (_teamTurn != null && activeTurn == _teamTurn) {
+      lastTeamTurnCancelled = true;
+    }
+  }
+
+  // Only chats with a projection need a separate display order. A local answer
+  // is anchored to its prompt (so it rewinds with it), not a kernel item.
+  List<(String, ChatItem?)>? _view;
+  final _reviewPrompts = <String>{};
+  final _teamText = <String, String?>{};
+  TeamChatTurn? _employee;
+  String? get employeeStatus => _employee?.working;
+
+  bool _hidden(String id) => _teamText.containsKey(id) && _teamText[id] == null;
+
+  void _restoreView(ChatItem item) {
+    if (item case UserMessageItem(recordedTeam: final view?)) {
+      _displayOrder();
+      for (final entry in view.entries) {
+        if (!_indexOf.containsKey(entry.key)) {
+          _teamText[entry.key] = entry.value;
+        }
+      }
+    }
+  }
+
+  List<(String, ChatItem?)> _displayOrder() =>
+      _view ??= [for (final id in _ids) (id, null)];
+
+  // View-only: the question and answer rewind with the last real item,
+  // without creating a send, changing a turn outcome or exposing a prompt
+  // that can grant authority, be forked, or serve as a later requirement.
+  void showLocalStatus(String question, String reply) {
+    if (_ids.isEmpty) return;
+    final anchor = _ids.last;
+    _displayOrder()
+      ..add((anchor, UserMessageItem(text: question, sentAt: DateTime.now())))
+      ..add((anchor, AssistantTextItem(reply, finalReply: true)));
+    version++;
+  }
+
+  /// Remove the host-consumed plan from the live view without consuming the
+  /// right to show a local failure summary if no review can start.
+  bool hideTeamDrafts(String turnId) {
+    final prompt = _indexOf[turnId];
+    if (_teamTurn != turnId ||
+        lastOutcome?.id != turnId ||
+        lastTeamTurnCancelled ||
+        activeTurn != null ||
+        hasStreamingItem ||
+        _pending.isNotEmpty ||
+        _queued.isNotEmpty ||
+        prompt == null ||
+        turnMessage(turnId)?.queued != false) {
+      return false;
+    }
+    for (var i = prompt + 1; i < _items.length; i++) {
+      if (_items[i] is UserMessageItem) return false;
+    }
+    final view = _displayOrder();
+    // The planning turn may be the only turn available for a local summary.
+    view.removeWhere((row) {
+      final i = _indexOf[row.$1]!;
+      return row.$2 == null && i > prompt && _items[i] is AssistantTextItem;
+    });
+    version++;
+    return true;
+  }
+
+  /// Replace this turn's drafts in the view, or supply an answer even if
+  /// the model returned none. No sequence, usage or completion is invented.
+  bool presentTeamReply(String turnId, String text) {
+    if (text.trim().isEmpty || !hideTeamDrafts(turnId)) return false;
+    _displayOrder().add((turnId, AssistantTextItem(text, finalReply: true)));
+    _teamTurn = null;
+    return true;
+  }
+
+  String? _finalText(int start) {
+    final texts = <String>[];
+    for (var i = start; i < _items.length; i++) {
+      switch (_items[i]) {
+        case UserMessageItem() when _teamTurn != null && _ids[i] != _teamTurn:
+          return null;
+        case NoticeItem(kind: NoticeKind.error):
+          return null;
+        case AssistantTextItem(finalReply: true, :final text):
+          if (text.trim().isNotEmpty) texts.add(text.trim());
+        default:
+          break;
+      }
+    }
+    return texts.isEmpty ? null : texts.join('\n\n');
+  }
+
   /// Sequence of the last turn end; 0 before any.
   int lastTurnEndSeq = 0;
 
@@ -108,10 +214,35 @@ class Transcript {
   /// Sequence of the first swarm report, to auto-open the Swarm panel once.
   int swarmSeq = 0;
 
-  int get length => _historyCount + _items.length;
+  int get length => _historyCount + (_view?.length ?? _items.length);
 
-  ChatItem itemAt(int index) =>
-      index < _historyCount ? history!(index) : _items[index - _historyCount];
+  ChatItem itemAt(int index) {
+    if (index < _historyCount) return history!(index);
+    final at = index - _historyCount;
+    final view = _view;
+    if (view == null) return _items[at];
+    final (id, local) = view[at];
+    if (local != null) return local;
+    final item = _items[_indexOf[id]!];
+    final text = _teamText[id];
+    if (item is AssistantTextItem && text != null) {
+      return item.copyWith(raw: text, finalReply: true);
+    }
+    if (item is UserMessageItem &&
+        (text != null || _reviewPrompts.contains(id))) {
+      return UserMessageItem(
+        text: text ?? 'M01',
+        fromAgent: 'M01',
+        fromSession: text == null ? null : item.fromSession,
+        sentAt: item.sentAt,
+        finishedAt: item.finishedAt,
+        worked: item.worked,
+        usage: item.usage,
+        stopped: item.stopped,
+      );
+    }
+    return item;
+  }
 
   bool get hasStreamingItem => _streaming.isNotEmpty;
 
@@ -163,7 +294,12 @@ class Transcript {
   }
 
   /// Applies [event]; returns whether anything changed.
-  bool apply(KernelEvent event) {
+  bool apply(
+    KernelEvent event, {
+    bool teamOnly = false,
+    bool teamReview = false,
+    TeamChatTurn? employee,
+  }) {
     if (event.seq <= lastSeq) return false;
     lastSeq = event.seq;
     switch (event) {
@@ -172,7 +308,24 @@ class Transcript {
         :final unprompted,
         :final continuesTurnId,
       ):
-        if (_endedTurns.contains(turnId)) return false;
+        if (activeTurn == turnId || _endedTurns.contains(turnId)) return false;
+        _teamTurn =
+            teamOnly &&
+                !unprompted &&
+                continuesTurnId == null &&
+                !_indexOf.containsKey(turnId)
+            ? turnId
+            : null;
+        lastTeamTurnCancelled = false;
+        _employee = _teamTurn == null ? null : employee;
+        if (_employee case final work?) {
+          _displayOrder();
+          _teamText[turnId] = work.prompt;
+        }
+        if (_teamTurn != null && teamReview) {
+          _reviewPrompts.add(turnId);
+          _displayOrder();
+        }
         activeTurn = turnId;
         turnStartedAt = DateTime.now();
         _activeUnprompted = unprompted;
@@ -185,10 +338,14 @@ class Transcript {
       case TurnEnded(
         :final turnId,
         :final interrupted,
+        :final failed,
         :final worked,
         :final usage,
         :final finishedAt,
       ):
+        // An unrelated completion must not settle this turn's streams or
+        // consume its pending interactions.
+        if (activeTurn != null && activeTurn != turnId) return false;
         if (!_endedTurns.add(turnId)) return false;
         final unprompted = activeTurn == turnId && _activeUnprompted;
         final continuesTurnId = activeTurn == turnId
@@ -205,16 +362,65 @@ class Transcript {
         activity = null;
         output = null;
         lastTurnEndSeq = event.seq;
-        lastTurnInterrupted = interrupted;
+        if (_teamTurn == turnId && interrupted && !failed) {
+          lastTeamTurnCancelled = true;
+        }
+        lastTurnInterrupted = interrupted || failed || lastTeamTurnCancelled;
+        final unanswered =
+            _pending.isNotEmpty ||
+            _teamTurn == turnId &&
+                (turnMessage(turnId)?.queued != false ||
+                    _streaming.any((id) {
+                      final index = _indexOf[id];
+                      return index != null &&
+                          _items[index] is AssistantTextItem;
+                    }));
         _pending.clear();
         _settleStreaming();
-        if (!interrupted) _markFinalReply(floor: turnStart ?? 0);
+        if (!lastTurnInterrupted && turnStart != null) {
+          // A provider that explicitly distinguishes commentary from the
+          // final answer has already marked the text we can credit.
+          if (_teamTurn == null ||
+              !_items
+                  .skip(turnStart)
+                  .any(
+                    (item) => item is AssistantTextItem && item.finalReply,
+                  )) {
+            _markFinalReply(floor: turnStart);
+          }
+        }
+        lastOutcome = turnStart == null || unprompted
+            ? null
+            : (
+                id: turnId,
+                text: lastTurnInterrupted || unanswered
+                    ? null
+                    : _finalText(turnStart),
+              );
+        // No text or thought from an employee streams into the view. Publish
+        // just one business reply once the real outcome has been captured.
+        // Live kickoff receipts are already verified and presented by the host.
+        if (_employee case final work?
+            when _teamTurn == turnId &&
+                !lastTeamTurnCancelled &&
+                !_reviewPrompts.contains(turnId) &&
+                turnMessage(turnId)?.queued == false) {
+          _displayOrder().add((
+            turnId,
+            AssistantTextItem(
+              work.reply(lastOutcome?.text),
+              finalReply: true,
+              at: finishedAt,
+            ),
+          ));
+        }
+        _employee = null;
         if (worked != null || finishedAt != null || usage != null) {
           _timeTurn(
             continuesTurnId ?? turnId,
             worked,
             usage,
-            stopped: interrupted,
+            stopped: interrupted && !failed || lastTeamTurnCancelled,
             finishedAt: finishedAt,
             unprompted: unprompted,
             turnStart: turnStart,
@@ -248,9 +454,18 @@ class Transcript {
       case Rewound(:final index, :final itemId):
         final at = switch (itemId == null ? null : _indexOf[itemId]) {
           final live? => _historyCount + live,
+          null
+              when _view != null &&
+                  index != null &&
+                  index >= _historyCount &&
+                  index < length =>
+            _historyCount + _indexOf[_view![index - _historyCount].$1]!,
           null => index,
         };
         if (at == null) return false;
+        _teamTurn = null;
+        _employee = null;
+        lastOutcome = null;
         _truncate(at);
       case ActivityReported(activity: final reported):
         activity = reported;
@@ -306,6 +521,22 @@ class Transcript {
     }
     // Taken up: after what came while it waited.
     _queued.remove(id);
+    if (activeTurn == null &&
+        (item is UserMessageItem || item is AssistantTextItem)) {
+      // New prose outside a begun turn cannot be credited to the previous
+      // assignment or silently replaced by a late local answer.
+      _teamTurn = null;
+    }
+    _restoreView(item);
+    final privateTurn =
+        _employee != null || _reviewPrompts.contains(activeTurn);
+    if (!_hidden(id) &&
+        !(privateTurn &&
+            (item is AssistantTextItem ||
+                item is ThinkingItem ||
+                item is NoticeItem && _employee != null))) {
+      _view?.add((id, null));
+    }
     _indexOf[id] = _items.length;
     _ids.add(id);
     _items.add(item);
@@ -317,10 +548,20 @@ class Transcript {
         if (!_indexOf.containsKey(id)) (id, item),
     ];
     if (fresh.isEmpty) return false;
-    prepended += fresh.length;
+    for (final (_, item) in fresh) {
+      _restoreView(item);
+    }
+    final visible = _view == null
+        ? null
+        : [
+            for (final (id, _) in fresh)
+              if (!_hidden(id)) (id, null),
+          ];
+    prepended += visible?.length ?? fresh.length;
     if (_activeTurnStart != null) {
       _activeTurnStart = _activeTurnStart! + fresh.length;
     }
+    if (visible != null) _view!.insertAll(0, visible);
     _ids.insertAll(0, [for (final (id, _) in fresh) id]);
     _items.insertAll(0, [for (final (_, item) in fresh) item]);
     for (var i = 0; i < _ids.length; i++) {
@@ -333,6 +574,16 @@ class Transcript {
     if (_queued.remove(id) != null) return true;
     final index = _indexOf.remove(id);
     if (index == null) return false;
+    _view?.removeWhere((row) => row.$1 == id);
+    _reviewPrompts.remove(id);
+    _teamText.remove(id);
+    if (_teamTurn == id) {
+      _teamTurn = null;
+      _employee = null;
+    }
+    if (_activeTurnStart case final start? when index < start) {
+      _activeTurnStart = start - 1;
+    }
     _items.removeAt(index);
     _ids.removeAt(index);
     _streaming.remove(id);
@@ -342,15 +593,21 @@ class Transcript {
     return true;
   }
 
-  /// Id of the item at [index]; null for the earlier history.
-  String? idAt(int index) =>
-      index < _historyCount ? null : _ids[index - _historyCount];
+  /// Id of the item at [index]; null for history or local presentations.
+  String? idAt(int index) {
+    if (index < _historyCount) return null;
+    final at = index - _historyCount;
+    final view = _view;
+    if (view == null) return _ids[at];
+    final (id, local) = view[at];
+    return local == null ? id : null;
+  }
 
   /// Item index of the item [id], if it is here.
-  int? indexOf(String id) => switch (_indexOf[id]) {
-    final index? => _historyCount + index,
-    null => null,
-  };
+  int? indexOf(String id) {
+    final at = _view?.indexOf((id, null)) ?? _indexOf[id];
+    return at == null || at < 0 ? null : _historyCount + at;
+  }
 
   bool _appendAt(String id, int offset, String delta, int? deltaTokens) {
     final index = _indexOf[id];
@@ -521,6 +778,9 @@ class Transcript {
     if (_activeTurnStart case final start? when start > _items.length) {
       _activeTurnStart = _items.length;
     }
+    _view?.removeWhere((row) => !_indexOf.containsKey(row.$1));
+    _reviewPrompts.removeWhere((id) => !_indexOf.containsKey(id));
+    _teamText.removeWhere((id, _) => !_indexOf.containsKey(id));
     _streaming.removeWhere((id) => !_indexOf.containsKey(id));
     _pending.clear();
     // What the dropped turns changed goes with them.

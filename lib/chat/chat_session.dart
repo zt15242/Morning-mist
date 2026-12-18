@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../kernel/agent_kernel.dart';
+import '../kernel/claude_code/claude_code_translator.dart'
+    show ClaudeTranslator;
 import '../kernel/kernel_event.dart';
 import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
@@ -18,12 +20,14 @@ import 'auto_keep_changes_setting.dart';
 import 'chat_feed.dart';
 import 'chat_models.dart';
 import 'composer/composer_draft.dart';
+import 'composer/composer_files.dart' show splitCodeAppendix;
 import 'composer/paste_store.dart';
 import 'mock_conversation.dart';
 import 'open_editor.dart';
 import 'reply_suggestions.dart';
 import 'review/change_review.dart';
 import 'review/review_store.dart';
+import 'team_chat_turn.dart';
 
 /// Opens the review of a project's changes (see [ChangeReview.open]).
 typedef ChangeReviewOpener = Future<ChangeReview?> Function(
@@ -262,7 +266,18 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       notifyListeners();
       return;
     }
-    if (event is KernelInfoChanged || _transcript.apply(event)) {
+    final team = event is TurnStarted && event.turnId == _sentTeam?.id;
+    if (event is KernelInfoChanged ||
+        _transcript.apply(
+          event,
+          teamOnly: team,
+          teamReview: team && _sentTeam!.review,
+          employee: team ? _sentTeam!.employee : null,
+        )) {
+      if (event is TurnStarted) {
+        _sentTeam = null;
+        _meetingNotice = null;
+      }
       if (AutoKeepChangesSetting.current()) {
         _keptSeq = _transcript.lastSeq;
         _keptPaths.clear();
@@ -808,12 +823,123 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     send(ComposerMessage(text: text));
   }
 
+  String? get activeTurnId => _transcript.activeTurn;
+  UserMessageItem? get activeRequest => switch (activeTurnId) {
+    final id? => _transcript.turnMessage(id),
+    null => null,
+  };
+  ({String id, String? text})? get lastOutcome => _transcript.lastOutcome;
+
+  // A grant for exactly one live TurnStarted. Neither a replayed prompt nor
+  // an assistant message can mark a turn as the team's.
+  ({String id, bool review, TeamChatTurn? employee})? _sentTeam;
+
+  bool get lastTeamTurnCancelled => _transcript.lastTeamTurnCancelled;
+
+  /// A validated assignment packet is not an answer to the user's task.
+  void hideTeamPlan(String turnId) {
+    if (!_disposed && _sentTeam == null && _transcript.hideTeamDrafts(turnId)) {
+      _cache.clear();
+      notifyListeners();
+    }
+  }
+
+  /// Shows the reviewed answer (or a local failure summary) in this live
+  /// chat. The agent's record, result and kernel sequence stay as reported.
+  bool presentTeamReply(String turnId, String text) {
+    if (_disposed ||
+        _sentTeam != null ||
+        loadingHistory ||
+        canStartPlan ||
+        !_transcript.presentTeamReply(turnId, text)) {
+      return false;
+    }
+    _cache.clear();
+    notifyListeners();
+    return true;
+  }
+
+  /// Called only for new, direct desktop requests, never reports or queued
+  /// follow-ups. The workspace decides whether this is a team assignment.
+  bool hasPrompt(String id) => _transcript.turnMessage(id) != null;
+  Future<String>? Function(String text)? desktopTeamStatus;
+  Future<String>? Function(String text, bool plain)? desktopTeamKickoff;
+  String? Function(String text)? desktopTaskNote;
+  void Function(String id)? onDesktopTurn;
+  bool lastTeamTurn = false;
+  // A live origin marker, never reconstructed from history or model text.
+  String? _desktopRequestId;
+  bool get directDesktopRequest =>
+      activeTurnId != null && activeTurnId == _desktopRequestId;
+  // A replay can supply plain requirement data, never an active grant. Keep
+  // live origins separately so a queued, app or phone send is a hard boundary.
+  final _desktopTurns = <String>{};
+
+  Iterable<({String text, String reply})> get recentUserBriefs sync* {
+    if (isStreaming ||
+        loadingHistory ||
+        lastTurnUnprompted ||
+        lastTurnInterrupted) {
+      return;
+    }
+    String? reply;
+    var turns = 0;
+    for (
+      var i = _transcript.length - 1;
+      i >= 0 && i >= _transcript.length - 96;
+      i--
+    ) {
+      switch (_transcript.itemAt(i)) {
+        case AssistantTextItem(:final finalReply, :final text)
+            when finalReply || turns > 0:
+          reply ??= text.trim();
+        case ToolCallItem(:final tool, :final status):
+          // A rejected creation did not spend a seat. Any other tool or
+          // unresolved side effect makes replaying a handoff ambiguous.
+          if (!const {
+                'session_new',
+                'mcp__baocode__session_new',
+              }.contains(tool) ||
+              status != ToolStatus.failed && status != ToolStatus.denied) {
+            return;
+          }
+        case UserMessageItem item:
+          final id = _transcript.idAt(i);
+          if (++turns > 6 ||
+              reply == null ||
+              reply.isEmpty ||
+              item.queued ||
+              item.stopped ||
+              item.images.isNotEmpty ||
+              item.fromAgent != null ||
+              item.fromSession != null ||
+              splitCodeAppendix(item.text).references.isNotEmpty ||
+              !_desktopTurns.contains(id) &&
+                  !(item.restoredRequirement &&
+                      kernelContext.resume?.id == sessionId &&
+                      sessionId != null &&
+                      kernelContext.resume?.cwd == kernelContext.cwd)) {
+            return;
+          }
+          yield (text: item.text.trim(), reply: reply);
+          reply = null;
+        case ThinkingItem() || KernelSwitchItem() || AssistantTextItem():
+          break;
+        default:
+          return;
+      }
+    }
+  }
+
+  String? Function(String text, bool direct)? desktopDispatchBlock;
+
   /// Sequence of the last turn to end, to tell whether it was seen.
   int get lastTurnEndSeq => _transcript.lastTurnEndSeq;
 
   /// What the agent said last, if it said anything after the last message
   /// sent (this run, or in the history read).
   String? get lastReply {
+    if (_transcript.length == 0) return _meetingNotice?.text;
     for (var i = _transcript.length - 1; i >= 0; i--) {
       switch (_transcript.itemAt(i)) {
         case UserMessageItem():
@@ -851,13 +977,23 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// is live. Hidden (but there, to come and go smoothly) where something
   /// else says so, or it would only flash.
   @override
-  int get itemCount => _transcript.length + (isStreaming ? 1 : 0);
+  int get itemCount =>
+      _transcript.length + (isStreaming || _meetingNotice != null ? 1 : 0);
 
   @override
   ChatItem itemAt(int index) {
     if (index < _transcript.length) return _transcript.itemAt(index);
+    if (!isStreaming && _meetingNotice != null) return _meetingNotice!;
     // Waiting on its model unless its kernel says otherwise.
     final output = _transcript.output;
+    if (_transcript.employeeStatus case final status?) {
+      return LiveStatusItem(
+        status,
+        visible: pendingInteraction == null,
+        startedAt: _transcript.turnStartedAt,
+        output: output,
+      );
+    }
     return switch (_transcript.activity?.kind) {
       KernelActivityKind.compacting => LiveStatusItem(
         'Compacting conversation',
@@ -1307,6 +1443,32 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return [editor?.note ?? OpenEditor.closedNote];
   }
 
+  // This transient notice has no kernel id. The host replaces it with real
+  // minutes; an empty chat has no transcript item to anchor a refusal to.
+  AssistantTextItem? _meetingNotice;
+  void showMeetingNotice(String? text) {
+    if (_disposed) return;
+    _meetingNotice = text == null ? null : AssistantTextItem(text);
+    notifyListeners();
+  }
+
+  String _showTeamStatus(String input, Future<String> status) {
+    final view = _transcript;
+    unawaited(
+      status.then((reply) {
+        if (_disposed || _transcript != view || reply.isEmpty) return;
+        if (view.length == 0) {
+          showMeetingNotice(reply);
+          return;
+        }
+        view.showLocalStatus(input, reply);
+        _cache.clear();
+        notifyListeners();
+      }),
+    );
+    return newTurnId();
+  }
+
   /// Sends [message]; [now], taken up at once, the turn running stopped
   /// for it (rather than queued behind it). With a plan awaiting (see
   /// [awaitingPlan]), it says what should change in it.
@@ -1315,17 +1477,59 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// there is one; the agent is told of it as it changes. [from], where
   /// the user wrote it (null for what the app sends): the agent is told as
   /// that changes ([UserPlace]). [notes] go to the agent with it, not
-  /// shown (each a `<system-reminder>`).
+  /// shown (each a `<system-reminder>`). [teamReview] is a team-only turn
+  /// whose packet and draft stay out of the chat until [presentTeamReply].
   String? send(
     ComposerMessage message, {
     bool now = false,
+    bool teamOnly = false,
+    bool teamReview = false,
+    bool newTask = true,
     OpenEditor? Function()? editor,
     UserPlace? from,
     List<String> notes = const [],
   }) {
-    if (message.isEmpty || !canSend) return null;
-    int? targetIndex;
+    if (message.isEmpty || _disposed) return null;
+    teamOnly = teamOnly || teamReview;
+    final editingQueue = _editBeforeIds != null;
     final isAgentMessage = message.text.trimLeft().startsWith('<agent-message');
+    final desktop = from == UserPlace.computer && !teamOnly && !isAgentMessage;
+    final input = message.text.trim();
+    final plainDesktop =
+        desktop &&
+        newTask &&
+        !now &&
+        !editingQueue &&
+        editing == null &&
+        notes.isEmpty &&
+        message.images.isEmpty &&
+        message.mentions.isEmpty &&
+        message.crmConnectorIds.isEmpty &&
+        crmConnectorIds.isEmpty &&
+        splitCodeAppendix(message.text).references.isEmpty;
+    // Intercept even a blocked meeting before touching the queue, binding a
+    // connector, or asking the PM to produce a new plan. Only a plain new
+    // desktop request can authorize invitations.
+    if (desktop) {
+      final meeting = desktopTeamKickoff?.call(input, plainDesktop);
+      if (meeting != null) {
+        final id = _showTeamStatus(input, meeting);
+        // An attached/edited request was refused: retain the draft and files.
+        return plainDesktop ? id : null;
+      }
+    }
+    if (!canSend) return null;
+    // Never queue an internal packet into a process running with a different
+    // tool policy, or mistake a queued user message for its response.
+    if (teamOnly &&
+        (isStreaming ||
+            loadingHistory ||
+            pendingInteraction != null ||
+            queued.isNotEmpty ||
+            canStartPlan)) {
+      return null;
+    }
+    int? targetIndex;
     if (!isAgentMessage && _editBeforeIds != null) {
       final before = _editBeforeIds!;
       _editBeforeIds = null;
@@ -1344,11 +1548,35 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       _selectCrmConnectors(message.crmConnectorIds);
     }
     final connectors = from == null ? message.crmConnectorIds : crmConnectorIds;
+    // A status read is not a model turn, including while M01 is collecting
+    // or reviewing. In particular it must never be queued into that turn.
+    if (plainDesktop) {
+      final status = desktopTeamStatus?.call(input);
+      if (status != null) return _showTeamStatus(input, status);
+    }
+    final direct =
+        plainDesktop &&
+        !isStreaming &&
+        !loadingHistory &&
+        pendingInteraction == null &&
+        !canStartPlan &&
+        queued.isEmpty;
+    final teamNote = direct ? desktopTaskNote?.call(input) : null;
+    if (teamNote == null &&
+        from == UserPlace.computer &&
+        !teamOnly &&
+        !isAgentMessage &&
+        desktopDispatchBlock?.call(input, direct) != null) {
+      return null;
+    }
+    lastTeamTurn = teamOnly || teamNote != null;
     final turn = KernelTurn(
       id: newTurnId(),
-      // Pastes too long to send, kept in files the agent reads; a remote
-      // project's agent cannot, and is sent them.
+      teamOnly: lastTeamTurn,
+      // Team turns cannot read offloaded files. Keep the full assignment and
+      // every report inline, including large final packets for the original PM.
       text: switch (kernelContext.cwd) {
+        _ when lastTeamTurn => message.text.trim(),
         final cwd? when RemoteLocation.isRemote(cwd) => message.text.trim(),
         _ => PasteStore.offload(message.text.trim()),
       },
@@ -1358,6 +1586,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       now: now,
       notes: [
         ...notes,
+        ?teamNote,
         if (connectors.isNotEmpty)
           '<system-reminder>This conversation has ${connectors.length} selected CRM '
               'connector(s), numbered from 1 in selection order. For NeoCRM use crm_neo '
@@ -1373,11 +1602,46 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
               'to check login status or to deploy.</system-reminder>',
         ?_imageFilesNote(message.images),
         ..._placeNotes(from),
-        if (editor != null) ..._editorNotes(editor()),
-        if (from != null) ..._suggestionNotes(),
+        if (!lastTeamTurn && editor != null) ..._editorNotes(editor()),
+        if (!lastTeamTurn && from != null) ..._suggestionNotes(),
       ],
     );
-    _kernel.send(turn);
+    if (!isStreaming) _desktopRequestId = direct ? turn.id : null;
+    if (direct && !lastTeamTurn) {
+      _desktopTurns.add(turn.id);
+      if (_desktopTurns.length > 6) _desktopTurns.remove(_desktopTurns.first);
+    }
+    TeamChatTurn? employee;
+    if (teamOnly && from == null) {
+      final envelope = ClaudeTranslator.agentMessage(turn.text);
+      if (teamReview && envelope != null && envelope.session == null) {
+        employee = TeamChatTurn.coordination(
+          envelope.text,
+          notes.firstOrNull ?? '',
+          envelope.from,
+        );
+      } else if (envelope == null ||
+          envelope.from == 'M01' && envelope.session != null) {
+        employee = TeamChatTurn.parse(
+          envelope?.text ?? turn.text,
+          note: notes.firstOrNull,
+        );
+        if (teamReview && employee?.stage != 'kickoff') employee = null;
+      }
+    }
+    _sentTeam = turn.teamOnly
+        ? (id: turn.id, review: teamReview, employee: employee)
+        : null;
+    try {
+      _kernel.send(turn);
+    } finally {
+      // A rejected send must leave the preceding planning turn available
+      // for a local summary. Kernels announce the start synchronously.
+      if (_sentTeam?.id == turn.id) _sentTeam = null;
+    }
+    if (teamNote != null && activeTurnId == turn.id) {
+      onDesktopTurn?.call(turn.id);
+    }
     if (targetIndex != null) {
       if (_kernel case final QueuesMessages kernel) {
         kernel.moveQueued(turn.id, targetIndex);
@@ -1520,7 +1784,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
                   await review.forgetTurns(dropped);
                 }
               }
-              if (!_disposed) send(message, from: from);
+              if (!_disposed) send(message, from: from, newTask: false);
             }),
       );
     }
@@ -1559,7 +1823,10 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return null;
   }
 
-  void stop() => _kernel.cancel();
+  void stop() {
+    _transcript.cancelTeamTurn();
+    _kernel.cancel();
+  }
 
   void answer(InteractionAnswer answer) {
     if (pendingInteraction case final request?) {

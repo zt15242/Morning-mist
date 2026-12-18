@@ -115,6 +115,7 @@ class ChatScreen extends StatefulWidget {
     this.codeSyntax,
     this.start,
     this.startHint,
+    this.teamMode,
     this.below,
     this.sessions,
     this.fileMentions,
@@ -268,6 +269,9 @@ class ChatScreen extends StatefulWidget {
   /// [start]): the setup checklist, say, which builds [hint] when it has
   /// nothing to show.
   final Widget Function(BuildContext context, Widget hint)? startHint;
+
+  /// Optional project team control supplied by the desktop workspace.
+  final Widget? teamMode;
 
   /// Under the composer, e.g. the branch it works on.
   final Widget? below;
@@ -860,6 +864,7 @@ class _ChatScreenState extends State<ChatScreen>
           ComposerMessage(text: said),
           editor: widget.openEditor,
           from: UserPlace.computer,
+          newTask: false,
         );
       },
     );
@@ -1884,6 +1889,7 @@ class _ChatScreenState extends State<ChatScreen>
           },
         ),
         _activityStrip(),
+        ?widget.teamMode,
         if (_session.crmConnectorIds.isNotEmpty)
           Align(
             alignment: AlignmentDirectional.centerStart,

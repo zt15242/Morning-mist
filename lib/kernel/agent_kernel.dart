@@ -419,6 +419,7 @@ class SessionRecord {
     required this.updatedAt,
     required this.cwd,
     this.path,
+    this.teamParent,
   });
 
   final String id;
@@ -430,6 +431,10 @@ class SessionRecord {
 
   /// The project directory it ran in.
   final String cwd;
+
+  /// Local catalog hint for finding candidate specialist histories. It must
+  /// not opt a project into dispatch or establish ownership of a turn.
+  final String? teamParent;
 
   /// Where the kernel keeps it.
   final String? path;

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import '../../chat/chat_models.dart';
 import '../../chat/compaction_text.dart';
+import '../../chat/team_chat_turn.dart';
 import '../../l10n/l10n.dart';
 import '../../swarm/swarm_model.dart';
 import '../kernel_event.dart';
@@ -151,7 +152,14 @@ class ClaudeTranslator {
 
   /// Pre-scans [entries] of a history page so replay can emit a
   /// [KernelSwitchItem] immediately before each prompt that switched kernels.
-  void prepareReplayKernels(List<Map<String, Object?>> entries) {
+  void prepareReplayKernels(
+    List<Map<String, Object?>> entries, {
+    String? sessionId,
+    String? cwd,
+    String? teamParent,
+  }) {
+    _recordedTeam.clear();
+    _readTeamViews(entries, sessionId, cwd, teamParent);
     _replayedTurnKernels.clear();
     _replayedTurns.clear();
     _emittedSwitchPrompts.clear();
@@ -180,6 +188,108 @@ class ClaudeTranslator {
     if (headKernel != null) {
       _hasHeadAssistant = true;
       _lastKernel = headKernel;
+    }
+  }
+
+  // Bind the view only to this prompt and the exact top-level blocks below
+  // it. A replay grants no live turn and must never hide subsequent chat.
+  final _recordedTeam = <String, Map<String, String?>>{};
+
+  void _readTeamViews(
+    List<Map<String, Object?>> entries,
+    String? sessionId,
+    String? cwd,
+    String? teamParent,
+  ) {
+    bool sameBranch(Map row) =>
+        (sessionId == null ||
+            row['sessionId'] == null ||
+            row['sessionId'] == sessionId) &&
+        (cwd == null || row['cwd'] == null || row['cwd'] == cwd) &&
+        row['isSidechain'] != true &&
+        row['parent_tool_use_id'] == null;
+    for (final (i, entry) in entries.indexed) {
+      if (entry['type'] != 'user' ||
+          !sameBranch(entry) ||
+          entry['origin'] != null) {
+        continue;
+      }
+      if (entry['message'] case {
+        'role': 'user',
+        'content': [
+          {'type': 'text', 'text': final String note},
+          {'type': 'text', 'text': final String body},
+        ],
+      }) {
+        if (!note.contains('[baocode-')) continue;
+        final id = _replayPromptUuid(entry);
+        final envelope = agentMessage(body);
+        if (id == null || envelope == null) continue;
+        final TeamChatTurn? turn;
+        if (envelope.session == null && teamParent == null) {
+          turn = TeamChatTurn.coordination(
+            envelope.text,
+            note.trim(),
+            envelope.from,
+          );
+        } else {
+          if (envelope.from != 'M01' ||
+              teamParent != null && teamParent != envelope.session ||
+              envelope.session == sessionId) {
+            continue;
+          }
+          turn = TeamChatTurn.recorded(
+            envelope.text,
+            note.trim(),
+            envelope.session,
+          );
+        }
+        if (turn == null) continue;
+        final view = <String, String?>{id: turn.prompt};
+        String? last;
+        final texts = <String>[];
+        var failed = false;
+        for (var j = i + 1; j < entries.length; j++) {
+          final row = entries[j];
+          if (row['type'] == 'user') break;
+          if (row['type'] != 'assistant' || !sameBranch(row)) continue;
+          final message = _map(row['message']);
+          final eventId = row['uuid'] ?? message['id'];
+          final stop = message['stop_reason'];
+          failed |=
+              row['isApiErrorMessage'] == true ||
+              row['error'] != null ||
+              row['isSynthetic'] == true ||
+              row['isMeta'] == true ||
+              row['is_error'] == true ||
+              row['isError'] == true ||
+              message['role'] != 'assistant' ||
+              message['model'] == '<synthetic>' ||
+              !const {null, 'end_turn', 'stop_sequence'}.contains(stop);
+          for (final (index, raw) in _list(message['content']).indexed) {
+            final block = _map(raw);
+            final key = '$eventId:$index';
+            view[key] = null;
+            if (block['type'] != 'text' ||
+                block['phase'] == 'commentary' ||
+                message['phase'] == 'commentary' ||
+                message['model'] == '<synthetic>') {
+              continue;
+            }
+            if (block['text'] case final String text
+                when text.trim().isNotEmpty) {
+              last = key;
+              texts.add(text.trim());
+            }
+          }
+          if (last != null && stop != null) break;
+        }
+        // Routing is a private instruction to the host, not an employee reply.
+        if (last != null && turn.stage != 'coordinate') {
+          view[last] = turn.reply(failed ? null : texts.join('\n\n'));
+        }
+        _recordedTeam[id] = Map.unmodifiable(view);
+      }
     }
   }
 
@@ -1347,6 +1457,8 @@ class ClaudeTranslator {
     emit(ItemRemoved(nextSeq(), id));
   }
 
+  final replayablePrompts = <String>{};
+
   void _user(Map<String, Object?> message, String? parent) {
     final body = _map(message['message']);
     final content = body['content'];
@@ -1497,7 +1609,7 @@ class ClaudeTranslator {
         trimmed.startsWith('<system-reminder>')) {
       return;
     }
-    if (trimmed.contains('<command-name>')) {
+    if (!_recordedTeam.containsKey(id) && trimmed.contains('<command-name>')) {
       final name = _tag(trimmed, 'command-name') ?? '';
       final args = _tag(trimmed, 'command-args') ?? '';
       final command = name.startsWith('/') ? name : '/$name';
@@ -1518,7 +1630,8 @@ class ClaudeTranslator {
       if (replaying) _replayPrompt(id, item, message);
       return;
     }
-    if (_tag(trimmed, 'local-command-stdout') case final output?) {
+    if (_tag(trimmed, 'local-command-stdout') case final output?
+        when !_recordedTeam.containsKey(id)) {
       if (_goalReply(output)) return;
       if (output.trim().isNotEmpty) {
         _put(id, NoticeItem(NoticeKind.command, output.trim()));
@@ -1542,6 +1655,7 @@ class ClaudeTranslator {
         sentAt: _sentAt(message),
         fromAgent: _agents[_agentCalls[from]]?.item.description ?? from,
         fromSession: session,
+        recordedTeam: replaying ? _recordedTeam.remove(id) : null,
       );
       if (replaying) _emitReplayedSwitchBefore(id);
       _put(id, item);
@@ -1552,6 +1666,13 @@ class ClaudeTranslator {
     _lastReplyEventId = null;
     final item = UserMessageItem(
       text: trimmed,
+      restoredRequirement:
+          replaying &&
+          originKind == null &&
+          message['isSidechain'] != true &&
+          message['parent_tool_use_id'] == null &&
+          _map(message['message'])['role'] == 'user' &&
+          replayablePrompts.contains(id),
       images: images,
       sentAt: _sentAt(message),
     );

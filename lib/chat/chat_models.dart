@@ -21,6 +21,8 @@ class UserMessageItem extends ChatItem {
     this.finishedAt,
     this.fromAgent,
     this.fromSession,
+    this.restoredRequirement = false,
+    this.recordedTeam,
   });
 
   final String text;
@@ -32,6 +34,13 @@ class UserMessageItem extends ChatItem {
   /// Sent by another conversation of the user's (session_send, a report
   /// back): its session's id, to open it by; with [fromAgent] its title.
   final String? fromSession;
+
+  /// A visible plain user prompt on replay. Data only, never turn consent.
+  final bool restoredRequirement;
+
+  /// A replay-only view of this prompt and its exact reply blocks. A null
+  /// value hides a block. It is never a live team grant or turn outcome.
+  final Map<String, String?>? recordedTeam;
 
   /// Pictures sent with it (screenshots, mockups…).
   final List<ImageAttachment> images;
@@ -73,6 +82,8 @@ class UserMessageItem extends ChatItem {
     finishedAt: finishedAt ?? this.finishedAt,
     fromAgent: fromAgent,
     fromSession: fromSession,
+    restoredRequirement: restoredRequirement,
+    recordedTeam: recordedTeam,
   );
 }
 

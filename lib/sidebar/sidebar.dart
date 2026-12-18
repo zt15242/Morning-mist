@@ -297,6 +297,8 @@ class Sidebar extends StatefulWidget {
   /// They show: the Stash row is selected.
   final bool stashing;
 
+  bool get _onPage => customizing || stashing;
+
   /// The stashes each conversation carries out, on its row; none without
   /// the Stash.
   final SidebarStashes? stashes;
@@ -481,15 +483,14 @@ class _SidebarState extends State<Sidebar>
       _detachDrag(oldWidget.drag);
       _attachDrag(widget.drag);
     }
-    // Customize or the Stash shown: its row is the one picked, not the
+    // A shortcut is shown: its row is the one picked, not the
     // conversation picked before it.
-    if (_onPage && !(oldWidget.customizing || oldWidget.stashing)) {
+    if (_onPage && !oldWidget._onPage) {
       _listSelection.select(null);
     }
   }
 
-  /// Customize or the Stash is shown in place of the chat.
-  bool get _onPage => widget.customizing || widget.stashing;
+  bool get _onPage => widget._onPage;
 
   @override
   void dispose() {

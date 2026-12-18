@@ -831,8 +831,12 @@ class KernelTurn {
     this.crmConnectorIds = const [],
     this.images = const [],
     this.now = false,
+    this.teamOnly = false,
     this.notes = const [],
   });
+
+  /// Offline team draft: no built-in tools, delegation or MCP servers.
+  final bool teamOnly;
 
   /// Made by the client: sending the same turn twice runs it once.
   final String id;

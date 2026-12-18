@@ -613,6 +613,8 @@ class ClaudeCodeKernel
   /// What the process was started with, its flag settings' permission
   /// rules sent again with the [ExtensionSwitches] as they change.
   ClaudeLaunch? _launched;
+  bool _teamOnly = false, _launchedTeamOnly = false;
+  bool _teamResponseFailed = false;
 
   /// The [ExtensionSwitches] the process has: at start, then each change
   /// sent ([_applySwitches]).
@@ -792,13 +794,16 @@ class ClaudeCodeKernel
       // Counted again by the CLI it starts: until then, the window it has.
       _contextReported = false;
       _appliedSwitches = ExtensionSwitches.current();
-      final sdkServers = ClaudeSdkTools.serversFor(_cwd);
+      _launchedTeamOnly = _teamOnly;
+      final sdkServers = _teamOnly
+          ? <String>[]
+          : ClaudeSdkTools.serversFor(_cwd);
       _launchEnv = env;
       final transport = await _start(
         _launched = ClaudeLaunch(
           cwd: _cwd,
           sdkServers: sdkServers,
-          stdioMcpServers: _computerUseServers,
+          stdioMcpServers: _teamOnly ? const {} : _computerUseServers,
           resume: _sessionId,
           model: model,
           // Plan is entered once started.
@@ -814,6 +819,7 @@ class ClaudeCodeKernel
           switches: _appliedSwitches,
           attribution: CommitAttribution.current(),
           env: env,
+          teamOnly: _teamOnly,
           // Antigravity's models on BaoCode's own core alone: the session's,
           // or those its roles pick (a subagent's).
           builtinCore: custom != null && _providers.builtinCoreOnly(custom.$1),
@@ -827,10 +833,10 @@ class ClaudeCodeKernel
               : [?PasteStore.directory],
           instructions: workspace?.instructions,
           ownPrompt: workspace?.ownPrompt ?? false,
-          approvesAll: workspace?.approvesAll ?? false,
-          tools: workspace?.tools,
-          userServers: workspace?.userServers ?? false,
-          allowed: workspace?.allowedTools ?? const [],
+          approvesAll: !_teamOnly && (workspace?.approvesAll ?? false),
+          tools: _teamOnly ? const [] : workspace?.tools,
+          userServers: !_teamOnly && (workspace?.userServers ?? false),
+          allowed: _teamOnly ? const [] : workspace?.allowedTools ?? const [],
           models: switch (custom) {
             (final provider, _) => _requestedModels(provider),
             null => const [],
@@ -896,7 +902,7 @@ class ClaudeCodeKernel
       }
       // Another model picked as it started (back in view, say), which it
       // was not told: nothing was said to it yet, so it starts again on it.
-      if (_launchTarget != target) {
+      if (_launchTarget != target || _teamOnly != _launchedTeamOnly) {
         _teardown();
         return await _launch();
       }
@@ -1000,6 +1006,7 @@ class ClaudeCodeKernel
   /// Runs [write] once ready and after the writes before it; a failure to
   /// start ends the turn.
   void _whenReady(void Function(ClaudeCodeTransport transport) write) {
+    final teamTurn = _teamOnly ? _turn : null;
     _writes = _writes
         .then((_) => _ensureStarted())
         .then((_) {
@@ -1007,6 +1014,7 @@ class ClaudeCodeKernel
         })
         .catchError((Object error) {
           if (_turn case final turn?) {
+            if (teamTurn != null && teamTurn != turn) return;
             if (_transport == null &&
                 _turnKernels.isNotEmpty &&
                 _turnKernels.last.promptId == turn) {
@@ -1019,7 +1027,7 @@ class ClaudeCodeKernel
                 NoticeItem(NoticeKind.error, _health.message ?? '$error'),
               ),
             );
-            _endTurn(interrupted: true);
+            _endTurn(interrupted: true, failed: true);
           }
         });
   }
@@ -1102,7 +1110,10 @@ class ClaudeCodeKernel
     final otherModel = _providerKey != _launchedProvider || _modelRefused;
     final computerUseChanged =
         _launched?.stdioMcpServers.isNotEmpty != _computerUseServers.isNotEmpty;
-    if (!otherModel && !computerUseChanged && _autocompact == _launchedWindow) {
+    if (_teamOnly == _launchedTeamOnly &&
+        !otherModel &&
+        (_teamOnly || !computerUseChanged) &&
+        _autocompact == _launchedWindow) {
       return;
     }
     _teardown();
@@ -1167,6 +1178,7 @@ class ClaudeCodeKernel
           crmConnectorIds: sent.crmConnectorIds,
           images: sent.images,
           now: sent.now,
+          teamOnly: sent.teamOnly,
           notes: [...sent.notes, ClaudeTranslator.planStartedNote(plan.path)],
         );
       }
@@ -1200,6 +1212,7 @@ class ClaudeCodeKernel
     if (busy) {
       _queued.add(turn.id);
     } else {
+      _teamOnly = turn.teamOnly;
       // A context picked since it started: taken up now, while idle.
       _applyWindow();
       final nextKernel = _activeKernelId;
@@ -1255,6 +1268,8 @@ class ClaudeCodeKernel
     final askEnded = _inAsk && !ask;
     _inAsk = ask;
     _whenReady((transport) {
+      // A stop while launching must not send the cancelled assignment later.
+      if (turn.teamOnly && _stoppedTurns.contains(turn.id)) return;
       // Queued to go now, with tasks in the background: the CLI's interrupt
       // ends those too, so the CLI stops the turn for it itself, once the
       // call under way is done.
@@ -1331,6 +1346,7 @@ class ClaudeCodeKernel
     String? continuesTurnId,
   }) {
     _turn = id;
+    _teamResponseFailed = false;
     _turnUnprompted = unprompted;
     _turnContinuesId = continuesTurnId;
     _pendingTaskNotification = false;
@@ -1363,6 +1379,7 @@ class ClaudeCodeKernel
 
   void _endTurn({
     required bool interrupted,
+    bool failed = false,
     Duration? worked,
     TurnUsage? usage,
   }) {
@@ -1370,6 +1387,7 @@ class ClaudeCodeKernel
     if (turn == null) return;
     final unprompted = _turnUnprompted;
     final continuesTurnId = _turnContinuesId;
+    if (_teamOnly && !interrupted && _permissions.isNotEmpty) failed = true;
     _turn = null;
     _turnUnprompted = false;
     _turnContinuesId = null;
@@ -1441,6 +1459,7 @@ class ClaudeCodeKernel
         nextSeq,
         turn,
         interrupted: interrupted,
+        failed: failed,
         worked: worked,
         usage: usage,
         finishedAt: DateTime.now(),
@@ -1452,9 +1471,25 @@ class ClaudeCodeKernel
   void cancel() {
     final turn = _turn;
     if (turn == null) return;
-    _stoppedTurns.add(turn);
     _tell('interrupt');
+    _stopTurn(turn);
+  }
+
+  void _stopTurn(String turn) {
+    _stoppedTurns.add(turn);
     _endTurn(interrupted: true);
+    // A CLI result need not carry a command UUID. A cancelled team request
+    // cannot share that stream with its successor. Leave queued or ongoing
+    // work alone; the next user message then has its own lifecycle.
+    if (_launchedTeamOnly &&
+        _running &&
+        _turn == null &&
+        _queued.isEmpty &&
+        !_translator.workingInBackground &&
+        !_scheduled.pending) {
+      _teardown();
+      _setHealth(KernelHealth.idle);
+    }
   }
 
   /// Completes as the turn's calls of the app's own tools are given up
@@ -1976,6 +2011,13 @@ class ClaudeCodeKernel
     String requestId,
     Map<String, Object?> request,
   ) async {
+    if (_launchedTeamOnly) {
+      _control?.respond(requestId, {
+        'behavior': 'deny',
+        'message': 'Team turns have no tools.',
+      });
+      return;
+    }
     final tool = request['tool_name'] as String? ?? 'Tool';
     final input = (request['input'] as Map?)?.cast<String, Object?>() ?? {};
     final suggestions = request['permission_suggestions'] as List? ?? const [];
@@ -2214,6 +2256,25 @@ class ClaudeCodeKernel
 
   void _receive(Map<String, Object?> message) {
     if (_control?.receive(message) ?? false) return;
+    // `result` can claim success even when the final model request hit a
+    // limit or returned an API error. Only trust structured top-level fields,
+    // not statements inside the assistant's text or nested agents' messages.
+    if (_teamOnly && _turn != null && message['parent_tool_use_id'] == null) {
+      switch (message) {
+        case {'type': 'assistant', 'message': final Map body}:
+          _teamResponseFailed |=
+              message['error'] != null ||
+              message['isApiErrorMessage'] == true ||
+              _incomplete(body['stop_reason']);
+        case {
+          'type': 'stream_event',
+          'event': {'type': 'message_delta', 'delta': final Map delta},
+        }:
+          _teamResponseFailed |= _incomplete(delta['stop_reason']);
+        default:
+          break;
+      }
+    }
     _usage?.receive(message);
     if (message['type'] == 'stream_event') {
       final told = _toldContext;
@@ -2432,6 +2493,10 @@ class ClaudeCodeKernel
       case 'elicitation':
         _elicitation(id, request);
       case 'mcp_message':
+        if (_launchedTeamOnly) {
+          control.refuse(id, 'Team turns have no MCP servers');
+          return;
+        }
         unawaited(_mcpMessage(id, request));
       case 'hook_callback':
         unawaited(_hookCallback(id, request));
@@ -2650,12 +2715,22 @@ class ClaudeCodeKernel
         }
         _release();
       case 'cancelled':
+        if (_teamOnly && _turn == id) _stopTurn(id);
         if (_queued.remove(id)) emit(ItemRemoved(nextSeq, id));
         _release();
     }
   }
 
+  // A tool-free assignment cannot end by asking for a tool or by producing
+  // a partial answer. Older CLI versions omit the reason on success.
+  static bool _incomplete(Object? reason) => switch (reason) {
+    null || 'end_turn' || 'stop_sequence' => false,
+    _ => true,
+  };
+
   void _result(Map<String, Object?> message) {
+    final command = message['command_uuid'];
+    if (_teamOnly && command != null && command != _turn) return;
     // The session's cost so far: the turn's is what it grew by (all of it
     // when it fell, the CLI having started over).
     double? turnCost;
@@ -2709,8 +2784,24 @@ class ClaudeCodeKernel
         );
       }
     }
+    final subtype = message['subtype'];
+    final cancelled = switch (subtype) {
+      'interrupted' || 'cancelled' || 'canceled' => true,
+      _ => false,
+    };
+    final failed =
+        !cancelled &&
+        (subtype != 'success' ||
+            _teamOnly &&
+                (_teamResponseFailed ||
+                    message['is_error'] == true ||
+                    message['error'] != null ||
+                    message['errors'] is List &&
+                        (message['errors'] as List).isNotEmpty ||
+                    _incomplete(message['stop_reason'])));
     _endTurn(
-      interrupted: message['subtype'] != 'success',
+      interrupted: cancelled || failed,
+      failed: failed,
       worked: switch (message['duration_ms']) {
         final num ms => Duration(milliseconds: ms.round()),
         _ => null,
@@ -3372,7 +3463,19 @@ class ClaudeCodeKernel
   /// counted them, scaled to that. Nothing before the CLI has counted.
   void _reportContext() {
     final counted = _counted;
-    if (counted == null) return;
+    if (counted == null) {
+      // An older CLI may not support get_context_usage. A team sending a
+      // potentially large report still needs the model's actual occupancy.
+      if (_teamOnly && _toldContext != null) {
+        emit(
+          UsageReported(
+            nextSeq,
+            ContextUsage(window: contextWindow, used: _toldContext!),
+          ),
+        );
+      }
+      return;
+    }
     final window = contextWindow;
     _reportedWindow = window;
     final used = _toldContext ?? counted.total;
@@ -3467,7 +3570,7 @@ class ClaudeCodeKernel
           ),
         ),
       );
-      _endTurn(interrupted: true);
+      _endTurn(interrupted: true, failed: true);
     }
     for (final id in _queued) {
       emit(ItemRemoved(nextSeq, id));
@@ -3694,10 +3797,67 @@ class ClaudeCodeKernel
         if (_disposed) return;
         _restoredSwarm = restoredSwarm;
       }
+      // Only the loaded tail of this exact branch is eligible as requirement
+      // data. Exclude mixed tool results, phone, connector and team packets.
+      for (final row in page.entries.reversed.take(96)) {
+        if (row['type'] != 'user') continue;
+        if (row['sessionId'] != null && row['sessionId'] != session.id ||
+            row['cwd'] != null && row['cwd'] != session.cwd) {
+          break;
+        }
+        if (row['message'] case {'content': final content}) {
+          if (content is List &&
+              content.every((b) => b is Map && b['type'] == 'tool_result')) {
+            continue;
+          }
+          if (row['isMeta'] == true ||
+              row['isSynthetic'] == true ||
+              row['isCompactSummary'] == true ||
+              row['isVisibleInTranscriptOnly'] == true ||
+              row['origin'] != null) {
+            break;
+          }
+          if (content is List) {
+            if (content.any(
+              (block) =>
+                  block is! Map ||
+                  block['type'] != 'text' ||
+                  block['text'] is! String,
+            )) {
+              break;
+            }
+            final texts = content.cast<Map>().map(
+              (block) => (block['text'] as String).trimLeft(),
+            );
+            if (texts.where((v) => !v.startsWith('<system-reminder>')).length !=
+                    1 ||
+                texts.any(
+                  (v) =>
+                      v.startsWith('<system-reminder>') &&
+                      RegExp(
+                        r'phone|selected CRM connector|M01|teamOnly',
+                        caseSensitive: false,
+                      ).hasMatch(v),
+                )) {
+              break;
+            }
+          } else if (content is! String || content.trimLeft().startsWith('<')) {
+            break;
+          }
+          if (row['uuid'] case final String id) {
+            _translator.replayablePrompts.add(id);
+          }
+        }
+      }
       _translator
         ..replaying = true
         ..keptTurns = kept
-        ..prepareReplayKernels(page.entries);
+        ..prepareReplayKernels(
+          page.entries,
+          sessionId: session.id,
+          cwd: session.cwd,
+          teamParent: session.teamParent,
+        );
       var counted = false;
       var whole = page.earlier == null;
       final agentToolUseIds = <String>{};
@@ -3789,6 +3949,7 @@ class ClaudeCodeKernel
         ),
       );
     } finally {
+      _translator.replayablePrompts.clear();
       _translator
         ..replaying = false
         ..keptTurns = const {};
@@ -3858,7 +4019,8 @@ class ClaudeCodeKernel
   Future<void> _readEarlier({String? until}) async {
     emitInfoChanged();
     try {
-      final keptTurns = _keptTurns(_context.resume!);
+      final session = _context.resume!;
+      final keptTurns = _keptTurns(session);
       final page = until != null && _untilPager != null
           ? await _untilPager(
               _context.resume!,
@@ -3897,7 +4059,12 @@ class ClaudeCodeKernel
             )
             ..replaying = true
             ..keptTurns = kept
-            ..prepareReplayKernels(page.entries);
+            ..prepareReplayKernels(
+              page.entries,
+              sessionId: session.id,
+              cwd: session.cwd,
+              teamParent: session.teamParent,
+            );
       var counted = false;
       final pageStartUtc = translator.replayEntriesWithSwarm(
         page.entries,

@@ -104,6 +104,7 @@ import 'link/screen_host_service.dart';
 import 'notifications/attention_host.dart';
 import 'notifications/attention_service.dart';
 import 'notifications/attention_settings.dart';
+import 'platform/app_platform.dart';
 import 'platform/data_dir.dart' show DataDirectory;
 import 'platform/event_log.dart' show appEvent;
 import 'platform/local_paths.dart'
@@ -148,6 +149,7 @@ import 'stash/stash_controller.dart';
 import 'stash/stash_thread_view.dart' show sidebarStashes;
 import 'stash/stash_view.dart';
 import 'stash/stash_welcome.dart' show showStashWelcome;
+import 'team_runtime/project_team_view.dart';
 import 'workspace/agent_work_path.dart';
 import 'workspace/aside_card.dart';
 import 'workspace/chat_branch_bar.dart';
@@ -268,6 +270,8 @@ class Workbench extends StatefulWidget {
   @override
   State<Workbench> createState() => _WorkbenchState();
 }
+
+enum _ChatPage { customize, stash }
 
 class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   static const _duration = Duration(milliseconds: 200);
@@ -1338,7 +1342,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// focuses its input.
   void _openAgent(AgentThread thread) {
     _closeDrawer();
-    _closeCustomize();
+    _returnToChat();
     if (!identical(thread, _workspace.current)) _workspace.select(thread);
     _focusChat(thread);
   }
@@ -1410,7 +1414,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   void _newAgent() {
     _closeDrawer();
-    _closeCustomize();
+    _returnToChat();
     _focusChat(_workspace.create());
   }
 
@@ -1422,8 +1426,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// Customize's command, for the palette.
   static const _customizeCommand = 'baocode.chat.customize';
 
-  /// Claude Code's customizations show in place of the chat.
-  bool _customizing = false;
+  /// At most one sidebar shortcut can replace the current conversation grid.
+  _ChatPage? _page;
+  bool get _customizing => _page == _ChatPage.customize;
+  bool get _stashing => _page == _ChatPage.stash;
+  bool get _replacingChat => _page != null;
+
   CustomizationKind _customizeKind = CustomizationKind.skills;
   final GlobalKey<CustomizeViewState> _customizeKey = GlobalKey();
 
@@ -1434,17 +1442,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _closeDrawer();
     if (kind != null) _customizeKey.currentState?.show(kind);
     setState(() {
-      _customizing = true;
-      _stashing = false;
+      _page = _ChatPage.customize;
       if (kind != null) _customizeKind = kind;
     });
   }
 
-  /// The conversations show again, in place of Customize or the stashes.
-  void _closeCustomize() {
-    if (_customizing || _stashing) {
-      setState(() => _customizing = _stashing = false);
-    }
+  void _returnToChat() {
+    if (_replacingChat) setState(() => _page = null);
   }
 
   // --- The stashes ------------------------------------------------------------
@@ -1452,13 +1456,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// The stashes' page's command, for the palette and the keys.
   static const _stashCommand = 'baocode.stash.show';
 
-  /// The stashes (docs/stash.md) show in place of the chat.
-  bool _stashing = false;
   int? _stashShown;
   final GlobalKey<StashViewState> _stashKey = GlobalKey();
-
-  /// Something shows in place of the conversations.
-  bool get _replacingChat => _customizing || _stashing;
 
   /// Shows the stashes, [id]'s if given.
   void _showStash([int? id]) {
@@ -1466,8 +1465,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _closeDrawer();
     if (id != null) _stashKey.currentState?.show(id);
     setState(() {
-      _stashing = true;
-      _customizing = false;
+      _page = _ChatPage.stash;
       _stashShown = id;
     });
   }
@@ -3005,14 +3003,14 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         for (final MapEntry(key: path, value: space) in _ideSpaces.entries)
           _buildIde(path, space, shown: ide && path == folder),
         if (!ide)
-          // The mouse's back and forward buttons: from Customize or the
-          // stashes back to the conversations, else from one agent to
+          // The mouse's back and forward buttons: from a sidebar shortcut
+          // back to the conversations, else from one agent to
           // the one before (where a subagent shown or a file's changes
           // do not go back first).
           MouseNavigation(
             onBack: () {
               if (!_replacingChat) return _workspace.navigate(back: true);
-              _closeCustomize();
+              _returnToChat();
               return true;
             },
             onForward: () => _workspace.navigate(back: false),
@@ -3380,7 +3378,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       link: _sidebarLink,
       onCollapse: _toggle,
       onOpened: () {
-        _closeCustomize();
+        _returnToChat();
         onOpened?.call();
       },
       onOpenFolder: WindowControls.canPickDirectory ? _openFolder : null,
@@ -3403,11 +3401,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       },
       onCustomize: agent != null || widget.customizations == null
           ? null
-          : () => _customizing ? _closeCustomize() : _showCustomize(),
+          : () => _customizing ? _returnToChat() : _showCustomize(),
       customizing: _customizing,
       onStash: agent != null || StashController.current == null
           ? null
-          : () => _stashing ? _closeCustomize() : _showStash(),
+          : () => _stashing ? _returnToChat() : _showStash(),
       stashing: _stashing,
       // Opened on the Stash page, which an agent's window has not.
       stashes: switch (StashController.current) {
@@ -3650,6 +3648,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// Each window's own: the same agent may show in two.
   GlobalKey _chatKey(AgentThread thread) => _chatKeys[thread] ??= GlobalKey();
   final Expando<GlobalKey> _chatKeys = Expando();
+  final Expando<GlobalKey> _teamKeys = Expando();
 
   /// Each thread's session as last carried over into its chat (see
   /// [_reloadedElsewhere]).
@@ -4098,6 +4097,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     );
   }
 
+  bool get _hasTeam => _main && AppPlatform.isDesktop;
+
+  void _openTeamAgent(AgentThread thread) {
+    _openAgent(thread);
+    // Each conversation has its own selected page. Follow a desk to its
+    // conversation without replacing any of its open files or diffs.
+    _sidePanel.showSection(thread.session, SidePanelSection.team);
+  }
+
   void _showSidePanelSection(SidePanelSection section) {
     final thread = _agentThread ?? _workspace.current;
     if (thread != null) _sidePanel.showSection(thread.session, section);
@@ -4287,6 +4295,14 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final location = thread.project.path;
     final multi = _workspace.multiRootAt(location);
     return AgentSidePanelView(
+      team: _hasTeam
+          ? ProjectTeamView(
+              key: _teamKeys[thread] ??= GlobalKey(),
+              workspace: _workspace,
+              thread: thread,
+              onOpenAgent: _openTeamAgent,
+            )
+          : null,
       panel: _sidePanel,
       session: thread.session,
       files: files,
@@ -4659,7 +4675,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   bool _openInSidePanel(FileOpenRequest request) {
     final thread = _agentThread ?? _workspace.current;
     if (_showsIde || thread == null) return false;
-    _closeCustomize();
+    _returnToChat();
     _sidePanel.open(thread.session, request, listAway: true);
     return true;
   }
@@ -4849,7 +4865,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       key: _stashKey,
       controller: stash,
       initial: _stashShown,
-      onClose: _closeCustomize,
+      onClose: _returnToChat,
       onOpenAgent: _openAgent,
       onHotkeySettings: () => unawaited(openSettings(SettingsSection.stash)),
       island: AppColors.conversationSurface,
@@ -4884,7 +4900,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           ? project
           : projects.firstOrNull,
       kind: _customizeKind,
-      onClose: _closeCustomize,
+      onClose: _returnToChat,
       leading: !header && showToggle && !_sidebarAtRight
           ? _showSidebarButton()
           : null,
@@ -5183,6 +5199,14 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     // edge, over its rail.
     final atStart = !embedded && _sidePanel.atLeft;
     final own = [
+      if (!embedded && _hasTeam && !_sidePanelShownFor(thread))
+        SidebarIconButton(
+          key: const ValueKey('open-team-panel'),
+          icon: SidePanelSection.team.icon,
+          tooltip: context.l10n.aiTeam,
+          size: 22,
+          onTap: () => _openTeamAgent(thread),
+        ),
       if (cardTools) ...[
         // Only once it was talked in elsewhere: nothing new to read before.
         if (_reloadable(thread))
@@ -5320,6 +5344,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           ),
           _ => null,
         },
+        teamMode: ProjectTeamMode(workspace: _workspace, thread: thread),
         below: _branchBar(thread),
         sessions: () => _mentionable(thread),
         fileMentions: _fileMentionsOf(thread.project),
@@ -5564,6 +5589,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       },
       SidePanelSection.terminal ||
       SidePanelSection.usage ||
+      SidePanelSection.team ||
       SidePanelSection.ports ||
       SidePanelSection.plan => null,
     };

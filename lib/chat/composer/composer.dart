@@ -1719,11 +1719,14 @@ class ChatComposerState extends State<ChatComposer>
       onSubmit(message);
       return;
     }
-    widget.session.send(
+    final sent = widget.session.send(
       message,
       editor: widget.openEditor,
       from: UserPlace.computer,
+      newTask: !composerPieces(_controller.text)
+          .any((piece) => piece is ComposerEmbed),
     );
+    if (sent == null) return;
     _pool = {};
     _controller.clear();
     _leaveHistory();

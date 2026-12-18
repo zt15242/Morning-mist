@@ -74,6 +74,7 @@ import 'kernel/claude_code/turn_stats_stub.dart'
 import 'kernel/commit_attribution.dart';
 import 'kernel/extension_switches.dart';
 import 'kernel/prompt_suggestions.dart';
+import 'team_runtime/team_handbook.dart';
 import 'workspace/session_tools.dart';
 import 'chat/auto_keep_changes_setting.dart';
 import 'chat/composer/composer_polish.dart' show ComposerPolishSetting;
@@ -257,6 +258,7 @@ Future<void> main(List<String> arguments) async {
     );
     unawaited(ResumeAfterReset.current.load());
   }
+  await TeamHandbook.load();
   final workspace = Workspace(
     preferences: kIsWeb
         ? PreferenceStore.file()

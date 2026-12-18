@@ -22,6 +22,7 @@ class ClaudeSessionSummary {
     required this.updatedAt,
     required this.cwd,
     required this.path,
+    this.teamParent,
   });
 
   factory ClaudeSessionSummary.fromJson(Map<String, Object?> json) =>
@@ -33,6 +34,7 @@ class ClaudeSessionSummary {
         ),
         cwd: json['cwd'] as String,
         path: json['path'] as String,
+        teamParent: json['teamParent'] as String?,
       );
 
   final String id;
@@ -45,6 +47,10 @@ class ClaudeSessionSummary {
   /// The project directory it ran in.
   final String cwd;
 
+  /// A routing hint in the initial work packet, never a permission grant.
+  /// Only the host ID is indexed, not the assignment or reply.
+  final String? teamParent;
+
   /// Its JSON-lines file.
   final String path;
 
@@ -53,6 +59,7 @@ class ClaudeSessionSummary {
     'title': title,
     'updatedAt': updatedAt.microsecondsSinceEpoch,
     'cwd': cwd,
+    'teamParent': ?teamParent,
     'path': path,
   };
 }
@@ -742,6 +749,7 @@ class _Summary {
   const _Summary({
     this.cwd,
     this.prompt,
+    this.teamParent,
     this.command,
     this.replied = false,
     this.named,
@@ -771,6 +779,9 @@ class _Summary {
       return _Summary(
         cwd: cwd,
         prompt: prompt,
+        teamParent: json['teamParent'] is String
+            ? json['teamParent'] as String
+            : null,
         command: command,
         replied: replied,
         named: named,
@@ -791,6 +802,7 @@ class _Summary {
   /// The first line of the first thing the user typed, cut to 120
   /// characters: its title until it has one.
   final String? prompt;
+  final String? teamParent;
 
   /// The first argument-less slash command the user ran (e.g. `/review`):
   /// used as a fallback title when the assistant actually replied and no
@@ -823,6 +835,7 @@ class _Summary {
   _Summary at({required int size, required int modified}) => _Summary(
     cwd: cwd,
     prompt: prompt,
+    teamParent: teamParent,
     command: command,
     replied: replied,
     named: named,
@@ -841,6 +854,7 @@ class _Summary {
     'mark': mark,
     'cwd': cwd,
     'prompt': prompt,
+    'teamParent': ?teamParent,
     'command': command,
     'replied': replied,
     'named': named,
@@ -866,6 +880,7 @@ class _Summary {
       id: name.substring(0, name.length - '.jsonl'.length),
       // The user's before the one Claude Code generated.
       title: title,
+      teamParent: teamParent,
       // When it was last talked in: the file is written to besides
       // (titles, the last prompt), by the CLI resuming it too.
       updatedAt: DateTime.fromMicrosecondsSinceEpoch(said ?? modified ?? 0),
@@ -911,6 +926,7 @@ class _Summary {
     }
     var cwd = kept.cwd;
     var prompt = kept.prompt;
+    var teamParent = kept.teamParent;
     var command = kept.command;
     var replied = kept.replied;
     // Where the lines that may tell the rest are, read once all are seen:
@@ -924,6 +940,23 @@ class _Summary {
           cwd ??= entry['cwd'] as String?;
           if (entry['isSidechain'] != true && entry['isMeta'] != true) {
             if (_promptText(entry) case final typed?) {
+              // The first user entry is already decoded for the title. Do not
+              // re-read other sessions (or invalidate pre-existing caches) to
+              // populate this optional hint. Verify it against the active
+              // branch and the original manager's plan before using it.
+              if (entry['message'] case {'content': final List blocks}
+                  when blocks.length >= 2 &&
+                      blocks.first is Map &&
+                      blocks.last is Map) {
+                final note = (blocks.first as Map)['text'];
+                final body = (blocks.last as Map)['text'];
+                if (note is String &&
+                    note.startsWith('<system-reminder>') &&
+                    body is String &&
+                    body.startsWith('<agent-message from="M01"')) {
+                  teamParent = _fromManager.firstMatch(body)?[1];
+                }
+              }
               final first = typed.trim().split('\n').first;
               prompt = first.length > 120
                   ? '${first.substring(0, 120)}…'
@@ -1014,6 +1047,7 @@ class _Summary {
     return _Summary(
       cwd: cwd,
       prompt: prompt,
+      teamParent: teamParent,
       command: command,
       replied: replied,
       named: title(named, 'customTitle') ?? kept.named,
@@ -1166,6 +1200,10 @@ final _imageName = RegExp(r'^\s*\[Image #\d+\]\s*$');
 
 /// A note of the app's to a bot (`bot_prompt.dart`'s `botEventMessage`).
 final _botEvent = RegExp(r'^<bao-event>([\s\S]*?)(?:</bao-event>|$)');
+
+final _fromManager = RegExp(
+  r'^<agent-message from="M01" session="([a-zA-Z0-9_-]{1,128})">\{',
+);
 
 /// A message handed from another conversation or subagent.
 final _agentMessage = RegExp(
