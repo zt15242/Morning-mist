@@ -145,24 +145,38 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     List<KernelDescriptor>? kernels,
     this.kernelContext = const KernelContext(),
     int historyCount = MockConversation.itemCount,
+    List<ChatItem>? readOnlyHistory,
+    this.localFollowUp,
+    this.modelFollowUp = false,
+    this.reportPreview,
     List<FileChange> changes = const [],
     ContextUsage? usage,
     this.quietAfterText = const Duration(seconds: 5),
     ChangeReviewOpener? openReview,
   }) : kernels = kernels ?? KernelRegistry.all,
-       _openReview =
-           openReview ?? (reviewSupported ? ChangeReview.open : null) {
+       readOnly = readOnlyHistory != null,
+       _openReview = readOnlyHistory != null
+           ? null
+           : openReview ?? (reviewSupported ? ChangeReview.open : null) {
+    final history = readOnlyHistory == null
+        ? null
+        : List<ChatItem>.unmodifiable(readOnlyHistory);
     _transcript = Transcript(
-      historyCount: historyCount,
-      history: historyCount > 0 ? MockConversation.itemAt : null,
+      historyCount: history?.length ?? historyCount,
+      history:
+          history?.elementAt ??
+          (historyCount > 0 ? MockConversation.itemAt : null),
       changes: changes,
-      usage: usage ?? (historyCount > 0 ? MockConversation.usage : null),
+      usage:
+          usage ??
+          (!readOnly && historyCount > 0 ? MockConversation.usage : null),
       queuedInPlace: _queuedInPlace,
     );
     if (AutoKeepChangesSetting.current()) {
       _keptSeq = _transcript.lastSeq;
     }
     draft.addListener(_draftChanged);
+    reportPreview?.addListener(_previewReport);
     AutoKeepChangesSetting.changes?.addListener(_autoKeepChanged);
     _connect(kernel ?? this.kernels.first);
   }
@@ -174,6 +188,100 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// Kernels this session may switch to before its first message.
   final List<KernelDescriptor> kernels;
+
+  /// A host-written history: no sending, kernel change or project review.
+  final bool readOnly;
+
+  /// Text-only questions on a host report never enter the agent send path.
+  final Future<String> Function(String question, DateTime at)? localFollowUp;
+  final bool modelFollowUp;
+  final ValueListenable<String>? reportPreview;
+  String? _pendingReportId;
+  bool _answering = false;
+  bool get answering => _answering;
+
+  void _previewReport() {
+    final id = _pendingReportId;
+    final text = reportPreview?.value;
+    if (_disposed || id == null || text == null || text.isEmpty) return;
+    _transcript.apply(
+      ItemUpserted(
+        _transcript.lastSeq + 1,
+        id,
+        AssistantTextItem(text),
+        streaming: true,
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<void> restoreReport(Future<List<ChatItem>> history) async {
+    if (!readOnly || _disposed || _answering) return;
+    _answering = true;
+    if (itemCount == 1 && reportPreview != null) {
+      _pendingReportId = 'report-first-answer';
+      _previewReport();
+    }
+    List<ChatItem> items;
+    try {
+      items = await history;
+    } on Object {
+      items = const [
+        AssistantTextItem('无法读取加密调查记录。请检查系统凭据库后重新打开会话。', finalReply: true),
+      ];
+    }
+    if (_disposed) return;
+    for (final item in items) {
+      final seq = _transcript.lastSeq + 1;
+      _transcript.apply(
+        ItemUpserted(seq, _pendingReportId ?? 'report-$seq', item),
+      );
+    }
+    _pendingReportId = null;
+    _answering = false;
+    notifyListeners();
+  }
+
+  Future<void> askFollowUp(String text) async {
+    final ask = localFollowUp;
+    final question = text.trim();
+    if (_disposed ||
+        !readOnly ||
+        ask == null ||
+        _answering ||
+        question.isEmpty) {
+      return;
+    }
+    final at = DateTime.now();
+    final id = newTurnId();
+    _answering = true;
+    _pendingReportId = '$id:answer';
+    _transcript.apply(
+      ItemUpserted(
+        _transcript.lastSeq + 1,
+        id,
+        UserMessageItem(text: question, sentAt: at),
+      ),
+    );
+    notifyListeners();
+    String reply;
+    try {
+      reply = await ask(question, at);
+    } on Object {
+      reply = '追问未能保存，请检查会话是否仍在当前项目中，然后重试。';
+    }
+    if (_disposed) return;
+    _answering = false;
+    _pendingReportId = null;
+    _transcript.apply(
+      ItemUpserted(
+        _transcript.lastSeq + 1,
+        '$id:answer',
+        AssistantTextItem(reply, at: DateTime.now(), finalReply: true),
+      ),
+    );
+    notifyListeners();
+  }
 
   /// Where its kernel works, and the session it continues.
   final KernelContext kernelContext;
@@ -437,7 +545,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Once the conversation has started, its kernel stays: kernels cannot
   /// read each other's sessions.
   bool get kernelLocked =>
-      _transcript.length > 0 || kernelContext.resume != null;
+      readOnly || _transcript.length > 0 || kernelContext.resume != null;
 
   late final List<KernelOption> _kernelOptions = [
     for (final descriptor in kernels) descriptor.option,
@@ -749,7 +857,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   bool get isUnprompted => _transcript.activeTurnUnprompted;
 
   /// Whether the composer may send now.
-  bool get canSend => !isStreaming || canQueue;
+  bool get canSend => !readOnly && (!isStreaming || canQueue);
 
   InteractionRequest? get pendingInteraction => _transcript.pendingInteraction;
 
@@ -1589,6 +1697,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   @override
   void dispose() {
     _disposed = true;
+    reportPreview?.removeListener(_previewReport);
     draft.removeListener(_draftChanged);
     AutoKeepChangesSetting.changes?.removeListener(_autoKeepChanged);
     _quietTimer?.cancel();

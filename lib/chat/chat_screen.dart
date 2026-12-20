@@ -1905,23 +1905,44 @@ class _ChatScreenState extends State<ChatScreen>
               onDeleted: _session.clearCrmConnectors,
             ),
           ),
-        ChatComposer(
-          key: _composerKey,
-          session: _session,
-          draft: _session.draft,
-          openEditor: widget.openEditor,
-          // A remote project's: this machine's files are copied there.
-          hostFiles: switch (_session.kernelContext.cwd) {
-            final cwd? when RemoteLocation.isRemote(cwd) =>
-              widget.fileMentions?.files,
-            _ => null,
-          },
-          contextPanelOpen: _contextPanelOpen,
-          onToggleContextPanel: _meterInFoot ? null : _toggleContextPanel,
-          onIntercept: widget.onSideQuestion == null && widget.onFork == null
-              ? null
-              : _intercept,
-        ),
+        if (_session.localFollowUp != null)
+          SwarmWorkerComposer(
+            key: ValueKey(_session),
+            workerName: _session.modelFollowUp
+                ? (context.l10n.localeName.startsWith('zh')
+                      ? 'AI · 只读'
+                      : 'AI · Read only')
+                : context.l10n.localeName.startsWith('zh')
+                ? '本机只读'
+                : 'Local · read-only',
+            hint: _session.modelFollowUp && _session.answering
+                ? (context.l10n.localeName.startsWith('zh')
+                      ? '正在调查，结果将在这里显示…'
+                      : 'Investigating… Results will appear here.')
+                : context.l10n.localeName.startsWith('zh')
+                ? '追问调查结果、代码位置或验证步骤…'
+                : 'Ask about findings, locations or tests…',
+            canSend: !_session.answering,
+            onSend: _session.askFollowUp,
+          )
+        else
+          ChatComposer(
+            key: _composerKey,
+            session: _session,
+            draft: _session.draft,
+            openEditor: widget.openEditor,
+            // A remote project's: this machine's files are copied there.
+            hostFiles: switch (_session.kernelContext.cwd) {
+              final cwd? when RemoteLocation.isRemote(cwd) =>
+                widget.fileMentions?.files,
+              _ => null,
+            },
+            contextPanelOpen: _contextPanelOpen,
+            onToggleContextPanel: _meterInFoot ? null : _toggleContextPanel,
+            onIntercept: widget.onSideQuestion == null && widget.onFork == null
+                ? null
+                : _intercept,
+          ),
         // On a card, it is under the card (see [_buildScaffold]); a pane's
         // on it, here, in the row under the card's.
         if (_footOnCard)
@@ -2348,8 +2369,10 @@ class SwarmWorkerComposer extends StatefulWidget {
     required this.onSend,
     this.controller,
     this.focusNode,
+    this.hint,
   });
 
+  final String? hint;
   final String workerName;
   final bool canSend;
   final ValueChanged<String> onSend;
@@ -2482,9 +2505,11 @@ class _SwarmWorkerComposerState extends State<SwarmWorkerComposer> {
   @override
   Widget build(BuildContext context) {
     final zh = Localizations.localeOf(context).languageCode == 'zh';
-    final hint = zh
-        ? '给 @${widget.workerName} 发消息…'
-        : 'Message @${widget.workerName}…';
+    final hint =
+        widget.hint ??
+        (zh
+            ? '给 @${widget.workerName} 发消息…'
+            : 'Message @${widget.workerName}…');
     final enabled = widget.canSend && _hasText;
     final baseStyle = TextStyle(
       color: AppColors.textPrimary,
@@ -2525,7 +2550,9 @@ class _SwarmWorkerComposerState extends State<SwarmWorkerComposer> {
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 220),
                         child: Text(
-                          '@${widget.workerName}',
+                          widget.hint == null
+                              ? '@${widget.workerName}'
+                              : widget.workerName,
                           maxLines: 1,
                           softWrap: false,
                           overflow: TextOverflow.ellipsis,

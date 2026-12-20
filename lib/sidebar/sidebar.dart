@@ -204,6 +204,8 @@ class Sidebar extends StatefulWidget {
     this.onSearch,
     this.onCustomize,
     this.customizing = false,
+    this.mail,
+    this.mailOpen = false,
     this.onStash,
     this.stashing = false,
     this.stashes,
@@ -289,6 +291,13 @@ class Sidebar extends StatefulWidget {
 
   /// They show: the Customize row is selected.
   final bool customizing;
+
+  /// The main desktop window's inbox. Only its row follows the unread count.
+  final ({Listenable changes, int Function() unreadCount, VoidCallback onTap})?
+  mail;
+  final bool mailOpen;
+
+  bool get _onPage => customizing || mailOpen || stashing;
 
   /// Shows the stashes in place of the chat (docs/stash.md); no Stash row
   /// without it.
@@ -481,15 +490,13 @@ class _SidebarState extends State<Sidebar>
       _detachDrag(oldWidget.drag);
       _attachDrag(widget.drag);
     }
-    // Customize or the Stash shown: its row is the one picked, not the
-    // conversation picked before it.
-    if (_onPage && !(oldWidget.customizing || oldWidget.stashing)) {
+    // Select the page's row instead of the conversation picked before it.
+    if (_onPage && !oldWidget._onPage) {
       _listSelection.select(null);
     }
   }
 
-  /// Customize or the Stash is shown in place of the chat.
-  bool get _onPage => widget.customizing || widget.stashing;
+  bool get _onPage => widget._onPage;
 
   @override
   void dispose() {
@@ -1165,6 +1172,26 @@ class _SidebarState extends State<Sidebar>
                 selected: widget.customizing,
                 onTap: customize,
               ),
+            if (widget.mail case final mail?)
+              ListenableBuilder(
+                listenable: mail.changes,
+                builder: (context, _) {
+                  final zh = context.l10n.localeName.startsWith('zh');
+                  final count = mail.unreadCount();
+                  return _NavRow(
+                    icon: Codicons.mail,
+                    label: zh ? '邮件' : 'Mail',
+                    selected: widget.mailOpen,
+                    badge: count,
+                    badgeHover: zh
+                        ? '$count 封未读邮件'
+                        : count == 1
+                        ? '1 unread message'
+                        : '$count unread messages',
+                    onTap: mail.onTap,
+                  );
+                },
+              ),
             if (widget.onStash case final stash?)
               switch (widget.stashes) {
                 final stashes? => ListenableBuilder(
@@ -1187,6 +1214,7 @@ class _SidebarState extends State<Sidebar>
               },
             if (widget.onSearch != null ||
                 widget.onCustomize != null ||
+                widget.mail != null ||
                 widget.onStash != null)
               const SizedBox(height: 4),
             _buildGroupingBar(),
@@ -3011,6 +3039,7 @@ class _NavRow extends StatelessWidget {
       button: true,
       selected: selected,
       label: label,
+      value: badge > 0 ? badgeHover : null,
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         child: Padding(

@@ -101,6 +101,10 @@ import 'keybindings/window_keybindings.dart';
 import 'l10n/command_titles.dart';
 import 'l10n/l10n.dart';
 import 'link/screen_host_service.dart';
+import 'mail/mail_center.dart';
+import 'mail/mail_controller.dart';
+import 'mail/mail_gateway.dart';
+import 'mail/mail_investigator.dart';
 import 'notifications/attention_host.dart';
 import 'notifications/attention_service.dart';
 import 'notifications/attention_settings.dart';
@@ -269,6 +273,9 @@ class Workbench extends StatefulWidget {
   State<Workbench> createState() => _WorkbenchState();
 }
 
+/// The sidebar pages that take the place of the conversations.
+enum _ChatPage { customize, mail, stash }
+
 class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   static const _duration = Duration(milliseconds: 200);
 
@@ -336,7 +343,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// The side panel shown for a conversation, beside the docked sidebar:
   /// the window's, or (agents side by side) the focused pane's.
   bool get _sidePanelWanted =>
-      _sidePanel.isShown && (_agentThread ?? _workspace.current) != null;
+      !_replacingChat &&
+      _sidePanel.isShown &&
+      (_agentThread ?? _workspace.current) != null;
 
   /// Whether the window has the docked sidebar, at its least, beside the
   /// conversations and the side panel, at theirs.
@@ -685,6 +694,23 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     widget.window?.attach(this);
     _windows?.addListener(_windowsChanged);
     if (_main) {
+      // Sync once, even with the sidebar hidden or other windows open.
+      if (WindowControls.isDesktop && (widget.window?.isChat ?? true)) {
+        final mail = MailController(
+          gateway: DesktopMailGateway(),
+          investigator: ProjectMailInvestigator(
+            _workspace,
+            widget.customizations,
+          ),
+        );
+        _mail = mail;
+        // Rules resolve against restored project paths. Consuming an alert
+        // before those paths are known would leave it as a notification.
+        unawaited(() async {
+          if (_workspace.loading) await _workspace.loaded;
+          if (mounted) await mail.start();
+        }());
+      }
       // A link to a stash (#12 references) shows it here.
       StashController.current?.showPage = _showStash;
       // A stash's file opens as the Stash page shows it.
@@ -953,6 +979,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   @override
   void dispose() {
+    _mail?.dispose();
     _sessionLinks.dispose();
     ChannelGate.current?.removeListener(_channelGateChanged);
     for (final edits in _ideAgentEdits.values) {
@@ -1417,13 +1444,24 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// The search palette, on its agents.
   void _searchAgents() => unawaited(_openPalette(SearchFilter.agents));
 
-  // --- Search and Customize ---------------------------------------------------
+  // --- Search and sidebar pages -----------------------------------------------
+
+  _ChatPage? _page;
+  bool get _replacingChat => _page != null;
+  bool get _customizing => _page == _ChatPage.customize;
+  bool get _stashing => _page == _ChatPage.stash;
+
+  MailController? _mail;
+
+  void _toggleMail() {
+    _closeDrawer();
+    setState(() => _page = _page == _ChatPage.mail ? null : _ChatPage.mail);
+  }
 
   /// Customize's command, for the palette.
   static const _customizeCommand = 'baocode.chat.customize';
 
   /// Claude Code's customizations show in place of the chat.
-  bool _customizing = false;
   CustomizationKind _customizeKind = CustomizationKind.skills;
   final GlobalKey<CustomizeViewState> _customizeKey = GlobalKey();
 
@@ -1434,17 +1472,14 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _closeDrawer();
     if (kind != null) _customizeKey.currentState?.show(kind);
     setState(() {
-      _customizing = true;
-      _stashing = false;
+      _page = _ChatPage.customize;
       if (kind != null) _customizeKind = kind;
     });
   }
 
-  /// The conversations show again, in place of Customize or the stashes.
+  /// Return from any sidebar page to the conversations.
   void _closeCustomize() {
-    if (_customizing || _stashing) {
-      setState(() => _customizing = _stashing = false);
-    }
+    if (_replacingChat) setState(() => _page = null);
   }
 
   // --- The stashes ------------------------------------------------------------
@@ -1453,12 +1488,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   static const _stashCommand = 'baocode.stash.show';
 
   /// The stashes (docs/stash.md) show in place of the chat.
-  bool _stashing = false;
   int? _stashShown;
   final GlobalKey<StashViewState> _stashKey = GlobalKey();
-
-  /// Something shows in place of the conversations.
-  bool get _replacingChat => _customizing || _stashing;
 
   /// Shows the stashes, [id]'s if given.
   void _showStash([int? id]) {
@@ -1466,8 +1497,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _closeDrawer();
     if (id != null) _stashKey.currentState?.show(id);
     setState(() {
-      _stashing = true;
-      _customizing = false;
+      _page = _ChatPage.stash;
       _stashShown = id;
     });
   }
@@ -3005,8 +3035,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         for (final MapEntry(key: path, value: space) in _ideSpaces.entries)
           _buildIde(path, space, shown: ide && path == folder),
         if (!ide)
-          // The mouse's back and forward buttons: from Customize or the
-          // stashes back to the conversations, else from one agent to
+          // The mouse's back and forward buttons: from a sidebar page
+          // back to the conversations, else from one agent to
           // the one before (where a subagent shown or a file's changes
           // do not go back first).
           MouseNavigation(
@@ -3405,6 +3435,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           ? null
           : () => _customizing ? _closeCustomize() : _showCustomize(),
       customizing: _customizing,
+      mail: switch (_mail) {
+        final mail? => (
+          changes: mail,
+          unreadCount: () => mail.unreadCount,
+          onTap: _toggleMail,
+        ),
+        null => null,
+      },
+      mailOpen: _page == _ChatPage.mail,
       onStash: agent != null || StashController.current == null
           ? null
           : () => _stashing ? _closeCustomize() : _showStash(),
@@ -4806,6 +4845,25 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       };
 
   Widget _buildGrid({required bool showToggle}) {
+    if (_mail case final controller? when _page == _ChatPage.mail) {
+      return _footless(
+        MailCenter(
+          // Keep the open mail and tab as the sidebar becomes a drawer.
+          key: GlobalObjectKey(controller),
+          controller: controller,
+          onClose: _closeCustomize,
+          onSessionOpened: _closeCustomize,
+          // With no sidebar on the left, clear the macOS traffic lights.
+          leading:
+              !WindowControls.drawsHeader && (showToggle || _sidebarAtRight)
+              ? Padding(
+                  padding: EdgeInsets.only(left: AppMetrics.trafficLightsWidth),
+                  child: showToggle ? _showSidebarButton() : null,
+                )
+              : null,
+        ),
+      );
+    }
     if (_stashing) {
       if (StashController.current case final stash?) {
         return _footless(_buildStash(stash, showToggle: showToggle));

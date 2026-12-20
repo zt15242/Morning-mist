@@ -19,6 +19,7 @@ import '../kernel/agent_kernel.dart';
 import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
+import '../mail/mail_investigation_session.dart';
 import '../models/model_providers.dart';
 import '../theme/workbench_theme.dart' show ColorThemeStorage;
 import '../remote/remote_location.dart';
@@ -487,6 +488,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         remoteToList.add(project);
       }
     }
+    // A report cannot register or unhide a project, or select a runtime.
+    for (final report in _mailReports.values) {
+      final project = _projects.where((p) => p.path == report.cwd).firstOrNull;
+      if (project != null && project.host == null) {
+        _addKept(MailInvestigationRecord.kernel, project, report);
+      }
+    }
     final demo = await _welcomeNew();
     // Only once all were read: what one failed to list is not gone. Nor
     // while remote projects' sessions are still to be listed (or cannot
@@ -922,7 +930,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final id = session.id;
     // Asked something there since it was taken off the list: back on it.
     if (_hiddenProjects[project.path] case final since?
-        when session.updatedAt.isAfter(since)) {
+        when session is! MailInvestigationRecord &&
+            session.updatedAt.isAfter(since)) {
       _unhide(project.path);
     }
     _add(
@@ -937,6 +946,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         pinned: _pinned.contains(id),
         archived: _archived.contains(id),
         open: () {
+          if (session is MailInvestigationRecord) {
+            return session.open(save: () => saveMailConversation(session));
+          }
           final chat = ChatSession(
             kernel: kernel,
             kernels: kernels,
@@ -3229,6 +3241,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       );
     }
     _welcomed = kept['welcomed'] == true;
+    if (kept['mailInvestigations'] case final List<Object?> reports) {
+      for (final json in reports) {
+        if (MailInvestigationRecord.fromJson(json) case final report?) {
+          _mailReports[report.id] = report;
+        }
+      }
+    }
     if (kept['welcomeDemo']
         case {'folder': final String folder, 'at': final String at}
         when DateTime.tryParse(at) != null) {
@@ -3408,6 +3427,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       'agents': _agentSettings,
       'ignoredRecommendations': [..._ignoredRecommendations],
       if (_welcomed) 'welcomed': true,
+      if (_mailReports.isNotEmpty)
+        'mailInvestigations': [
+          for (final report in _mailReports.values) report.toJson(),
+        ],
       if (_welcomeDemo case (:final folder, :final at))
         'welcomeDemo': {'folder': folder, 'at': at.toIso8601String()},
       'sidebar': {
@@ -4081,6 +4104,53 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final thread = _newThread(project);
     notifyListeners();
     return thread;
+  }
+
+  final _mailReports = <String, MailInvestigationRecord>{};
+
+  Future<void> saveMailConversation(MailInvestigationRecord report) async {
+    if (_disposed || !identical(_mailReports[report.id], report)) {
+      throw StateError('Investigation is no longer available');
+    }
+    await _writePreferences();
+  }
+
+  /// Keep the host's immutable investigation in the same atomic store as
+  /// pane/session ids. Do not open an agent, inherit settings or move focus.
+  Future<bool> keepMailInvestigation(
+    MailInvestigationRecord report,
+    bool Function() current,
+  ) async {
+    final project = _projects.where((p) => p.path == report.cwd).firstOrNull;
+    if (project == null ||
+        project.host != null ||
+        _mailReports.containsKey(report.id)) {
+      return false;
+    }
+    bool allowed() =>
+        !_disposed &&
+        !_loading &&
+        current() &&
+        _projects.contains(project) &&
+        !isHidden(project) &&
+        !_removed.contains(report.id) &&
+        !_threads.any((thread) => thread.id == report.id);
+    if (!allowed()) return false;
+    _mailReports[report.id] = report;
+    var kept = false;
+    try {
+      await _writePreferences();
+      if (!allowed()) return false;
+      _addKept(MailInvestigationRecord.kernel, project, report);
+      kept = true;
+      notifyListeners();
+      return true;
+    } finally {
+      if (!kept) {
+        _mailReports.remove(report.id);
+        await _writePreferences();
+      }
+    }
   }
 
   /// A new, empty agent in [project], listed here but not shown.
@@ -4783,7 +4853,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       resumes.remove(id);
       final kept = [_pinned.remove(id), _archived.remove(id)];
       final named = _names.remove(id) != null;
-      if (save && (named || kept.contains(true))) _save();
+      final report = _mailReports.remove(id) != null;
+      if (save && (named || report || kept.contains(true))) _save();
     }
     // The demo's file is the app's, not one the kernel keeps.
     final catalog = id == WelcomeDemo.sessionId ? null : thread.kernel.catalog;
