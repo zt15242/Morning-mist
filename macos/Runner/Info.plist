@@ -77,6 +77,10 @@
 	     (osascript, a tool driving Hopper) macOS asks on the app's behalf.
 	     Without this string it refuses at once, with no dialog and no
 	     entry under Privacy & Security → Automation. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Dictate a command into the Morning Mist floating command bar.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Transcribe your command on this Mac for review before sending.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>A program run in Morning Mist wants to control another app.</string>
 	<key>NSScreenCaptureUsageDescription</key>

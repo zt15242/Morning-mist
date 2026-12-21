@@ -24,3 +24,9 @@ Future<List<GeneratedImage>> generateImages(
 Future<void> stopModelProxy() async {}
 
 final CodexService codexService = CodexUnavailable();
+
+/// Private stdio only. The local proxy handles provider auth and usage.
+Future<Map<String, Object?>> hudModelRoute(
+  ModelProvider provider,
+  ProviderModel model,
+) async => throw const UpstreamException('Desktop only');

@@ -13,6 +13,8 @@
 namespace {
 
 // The hot key's id on the main window (WM_HOTKEY's wparam).
+constexpr int kHudKeyId = 0x4844;
+constexpr int kHudStopId = 0x4845;
 constexpr int kHotkeyId = 0x4253;  // 'BS'
 
 std::string Lower(std::string text) {
@@ -81,6 +83,8 @@ StashChannel::StashChannel(flutter::BinaryMessenger* messenger, HWND window)
 }
 
 StashChannel::~StashChannel() {
+  ::UnregisterHotKey(window_, kHudKeyId);
+  ::UnregisterHotKey(window_, kHudStopId);
   channel_->SetMethodCallHandler(nullptr);
   Unregister();
 }
@@ -148,6 +152,14 @@ void StashChannel::Run(LPARAM task, bool alive) {
 }
 
 bool StashChannel::HandleHotkey(WPARAM id) {
+  if (static_cast<int>(id) == kHudStopId) {
+    channel_->InvokeMethod("hudStop", nullptr);
+    return true;
+  }
+  if (static_cast<int>(id) == kHudKeyId) {
+    channel_->InvokeMethod("hudPressed", nullptr);
+    return true;
+  }
   if (static_cast<int>(id) != kHotkeyId) {
     return false;
   }
@@ -178,6 +190,17 @@ void StashChannel::HandleMethodCall(
   const auto* text = call.arguments() == nullptr
                          ? nullptr
                          : std::get_if<std::string>(call.arguments());
+  if (method == "setHudHotkey" || method == "setHudStopHotkey") {
+    const int id = method == "setHudHotkey" ? kHudKeyId : kHudStopId;
+    ::UnregisterHotKey(window_, id);
+    const std::string spec = text == nullptr ? "" : *text;
+    const auto parsed = Parse(spec);
+    const bool ok = spec.empty() ||
+        (parsed && ::RegisterHotKey(window_, id,
+                                     parsed->first | MOD_NOREPEAT, parsed->second));
+    result->Success(flutter::EncodableValue(ok));
+    return;
+  }
   if (method == "setHotkey") {
     result->Success(
         flutter::EncodableValue(Register(text == nullptr ? "" : *text)));

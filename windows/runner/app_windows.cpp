@@ -3,6 +3,7 @@
 #include <flutter/standard_method_codec.h>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 #include "attention.h"
@@ -55,6 +56,7 @@ constexpr wchar_t kSettingsKey[] = L"Software\\BaoCode";
 constexpr wchar_t kMainShownValue[] = L"MainShownAtLaunch";
 // Where the stash's panel was left, and how big (a RECT, in physical
 // pixels of the virtual screen).
+constexpr wchar_t kHudOriginValue[] = L"OpenSkydiveHUDOrigin";
 constexpr wchar_t kStashFrameValue[] = L"StashFrame";
 // Where the main window was left, and how big, for the next launch (a
 // KeptFrame).
@@ -315,6 +317,7 @@ AppWindows::~AppWindows() {
   ::KillTimer(main_, kHoldBackTimer);
   // The views go while the engine is still there (see FlutterWindow).
   windows_.clear();
+  hud_ = nullptr;
   stash_ = nullptr;
   if (g_app_windows == this) {
     g_app_windows = nullptr;
@@ -534,10 +537,56 @@ void AppWindows::HandleMethodCall(
                             : flutter::EncodableValue());
     return;
   }
-  if (method == "createStash") {
-    const std::optional<int64_t> created = CreateStash(arguments);
+  if (method == "createStash" || method == "createHud") {
+    const auto created = CreatePanel(arguments, method == "createHud");
     result->Success(created ? flutter::EncodableValue(*created)
                             : flutter::EncodableValue());
+    return;
+  }
+  if (method == "layoutHud") {
+    hud_scale_ = std::clamp(NumberOf(Find(arguments, "zoom")).value_or(100.0), 70.0, 160.0) / 100.0;
+    hud_expanded_ = BoolOf(Find(arguments, "expanded"));
+    result->Success(flutter::EncodableValue(PositionHud(false, arguments)));
+    return;
+  }
+  if (method == "showHud") {
+    PositionHud(true, arguments);
+    result->Success();
+    return;
+  }
+  if (method == "dictateHud") {
+    // From the mic button only, with the editable HUD focused.
+    bool ready = hud_ && ::GetForegroundWindow() == hud_->GetHandle();
+    for (int key : {VK_LWIN, VK_RWIN, VK_MENU, VK_SHIFT, VK_CONTROL, 0x48}) {
+      if (::GetAsyncKeyState(key) & 0x8000) ready = false;
+    }
+    INPUT events[4] = {};
+    for (int i = 0; i < 4; ++i) {
+      events[i].type = INPUT_KEYBOARD;
+      events[i].ki.wVk = (i == 0 || i == 3) ? VK_LWIN : 0x48;
+      events[i].ki.dwFlags = i >= 2 ? KEYEVENTF_KEYUP : 0;
+    }
+    result->Success(flutter::EncodableValue(
+        ready && ::SendInput(4, events, sizeof(INPUT)) == 4));
+    return;
+  }
+  if (method == "setHudTransparency") {
+    if (hud_) {
+      const HWND panel = hud_->GetHandle();
+      const auto percent = std::clamp<int64_t>(
+          IntOf(Find(arguments, "percent")).value_or(0), 0, 80);
+      const LONG_PTR style = ::GetWindowLongPtrW(panel, GWL_EXSTYLE);
+      if (percent != 0) {
+        if (!(style & WS_EX_LAYERED)) {
+          ::SetWindowLongPtrW(panel, GWL_EXSTYLE, style | WS_EX_LAYERED);
+        }
+        ::SetLayeredWindowAttributes(panel, 0,
+            static_cast<BYTE>((100 - percent) * 255 / 100), LWA_ALPHA);
+      } else if (style & WS_EX_LAYERED) {
+        ::SetWindowLongPtrW(panel, GWL_EXSTYLE, style & ~WS_EX_LAYERED);
+      }
+    }
+    result->Success();
     return;
   }
   if (method == "showStash") {
@@ -545,8 +594,8 @@ void AppWindows::HandleMethodCall(
     result->Success();
     return;
   }
-  if (method == "hideStash") {
-    HideStash();
+  if (method == "hideStash" || method == "hideHud") {
+    HidePanel(method == "hideHud");
     result->Success();
     return;
   }
@@ -742,10 +791,11 @@ std::optional<int64_t> AppWindows::Create(
   return view_id;
 }
 
-std::optional<int64_t> AppWindows::CreateStash(
-    const flutter::EncodableMap& arguments) {
-  if (stash_ != nullptr) {
-    return stash_->view_id();
+std::optional<int64_t> AppWindows::CreatePanel(
+    const flutter::EncodableMap& arguments, bool hud) {
+  auto& slot = hud ? hud_ : stash_;
+  if (slot != nullptr) {
+    return slot->view_id();
   }
   const std::optional<int64_t> engine_id = IntOf(Find(arguments, "engineId"));
   const FlutterDesktopEngineRef engine =
@@ -754,18 +804,18 @@ std::optional<int64_t> AppWindows::CreateStash(
     return std::nullopt;
   }
   auto window = std::make_unique<IdeWindow>(engine, messenger_);
-  if (!window->Create(L"Stash", Win32Window::Point(10, 10),
-                      Win32Window::Size(kStashWidth, kStashHeight))) {
+  if (!window->Create(hud ? L"OpenSkydive" : L"Stash", Win32Window::Point(10, 10),
+                      Win32Window::Size(kStashWidth, hud ? 76 : kStashHeight))) {
     return std::nullopt;
   }
   const HWND handle = window->GetHandle();
-  window->SetMinimumSize(Win32Window::Size(kStashMinWidth, kStashMinHeight));
+  window->SetMinimumSize(Win32Window::Size(kStashMinWidth, hud ? 53u : kStashMinHeight));
   // Not one of the app's windows: no taskbar button, out of Alt+Tab, never
   // minimized or maximized. Over every other window only while pinned (its
   // top bar's pin: setAlwaysOnTop, see window_channel.cpp).
   ::SetWindowLongPtrW(
       handle, GWL_STYLE,
-      ::GetWindowLongPtrW(handle, GWL_STYLE) & ~(WS_MINIMIZEBOX | WS_MAXIMIZEBOX));
+      ::GetWindowLongPtrW(handle, GWL_STYLE) & ~(WS_MINIMIZEBOX | WS_MAXIMIZEBOX | (hud ? WS_THICKFRAME : 0)));
   ::SetWindowLongPtrW(handle, GWL_EXSTYLE,
                       (::GetWindowLongPtrW(handle, GWL_EXSTYLE) |
                        WS_EX_TOOLWINDOW) &
@@ -777,7 +827,7 @@ std::optional<int64_t> AppWindows::CreateStash(
   // monitor still.
   RECT kept = {};
   DWORD size = sizeof(kept);
-  if (::RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, kStashFrameValue,
+  if (!hud && ::RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, kStashFrameValue,
                      RRF_RT_REG_BINARY, nullptr, &kept,
                      &size) == ERROR_SUCCESS &&
       size == sizeof(kept) && kept.right > kept.left &&
@@ -790,7 +840,7 @@ std::optional<int64_t> AppWindows::CreateStash(
   }
   const int64_t view_id = window->view_id();
   window->SetObserver(this, view_id);
-  stash_ = std::move(window);
+  slot = std::move(window);
   return view_id;
 }
 
@@ -838,20 +888,82 @@ void AppWindows::ShowStash() {
   ::SetForegroundWindow(panel);
 }
 
-void AppWindows::HideStash() {
-  const HWND panel = stash_ == nullptr ? nullptr : stash_->GetHandle();
+// Resize in place when a result arrives without taking the keyboard back.
+bool AppWindows::PositionHud(bool show, const flutter::EncodableMap& arguments) {
+  if (!hud_) return false;
+  const HWND panel = hud_->GetHandle();
+  POINT pointer = {};
+  ::GetCursorPos(&pointer);
+  const auto x = NumberOf(Find(arguments, "x"));
+  const auto y = NumberOf(Find(arguments, "y"));
+  const bool dragging = x && y;
+  if (!hud_origin_) {
+    POINT saved = {};
+    DWORD size = sizeof(saved);
+    if (::RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, kHudOriginValue,
+                       RRF_RT_REG_BINARY, nullptr, &saved, &size) == ERROR_SUCCESS &&
+        size == sizeof(saved)) {
+      hud_origin_ = saved;
+    }
+  }
+
+  // The stored point is the top left of the command strip, even when
+  // results are above it. Do not invoke Windows' move/tiling loop.
+  HMONITOR monitor = nullptr;
+  if (!dragging && hud_origin_) {
+    RECT strip = {hud_origin_->x, hud_origin_->y,
+                  hud_origin_->x + 560, hud_origin_->y + 76};
+    monitor = ::MonitorFromRect(&strip, MONITOR_DEFAULTTONULL);
+  }
+  const bool initial = !monitor && !dragging;
+  if (!monitor) monitor = ::MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO info = {};
+  info.cbSize = sizeof(info);
+  if (!::GetMonitorInfoW(monitor, &info)) return false;
+  const RECT& work = info.rcWork;
+  const double scale = ::FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
+  const double panel_scale = scale * hud_scale_;
+  const LONG width = std::lround(560 * panel_scale);
+  const LONG height = std::lround((hud_expanded_ ? 162 : 76) * panel_scale);
+  if (dragging) {
+    hud_origin_ = POINT{pointer.x - std::lround(*x * scale),
+                        pointer.y - std::lround(*y * scale)};
+    if (BoolOf(Find(arguments, "save"))) {
+      ::RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, kHudOriginValue,
+                        REG_BINARY, &*hud_origin_, sizeof(POINT));
+    }
+  } else if (initial) {
+    hud_origin_ = POINT{(work.left + work.right - width) / 2,
+                        work.top + std::lround(36 * scale)};
+  }
+  const bool above = hud_expanded_ && hud_origin_->y + height > work.bottom;
+  const LONG top = hud_origin_->y - (above ? height - std::lround(76 * panel_scale) : 0);
+  if (show && ::GetForegroundWindow() != panel) {
+    before_hud_ = ::GetForegroundWindow();
+  }
+  ::SetWindowPos(panel, HWND_TOPMOST, hud_origin_->x, top, width, height, SWP_NOACTIVATE);
+  if (show) {
+    ::ShowWindow(panel, SW_SHOW);
+    ::SetForegroundWindow(panel);
+  }
+  return above;
+}
+
+void AppWindows::HidePanel(bool hud) {
+  const auto& slot = hud ? hud_ : stash_;
+  const HWND panel = slot == nullptr ? nullptr : slot->GetHandle();
   if (panel == nullptr) {
     return;
   }
   const bool had_keyboard = ::GetForegroundWindow() == panel;
   // Kept for the next launch: where it is, and how big.
   RECT bounds = {};
-  if (::IsWindowVisible(panel) && ::GetWindowRect(panel, &bounds)) {
+  if (!hud && ::IsWindowVisible(panel) && ::GetWindowRect(panel, &bounds)) {
     ::RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, kStashFrameValue,
                       REG_BINARY, &bounds, sizeof(bounds));
   }
   ::ShowWindow(panel, SW_HIDE);
-  const HWND before = std::exchange(before_stash_, nullptr);
+  const HWND before = std::exchange(hud ? before_hud_ : before_stash_, nullptr);
   if (had_keyboard && before != nullptr && ::IsWindow(before) &&
       ::IsWindowVisible(before)) {
     ::SetForegroundWindow(before);

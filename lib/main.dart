@@ -31,6 +31,8 @@ import 'chat/resume_after_reset.dart';
 import 'chat/rewind_files_setting.dart';
 import 'chat/widgets/turn_footer.dart' show LiveTurnStatsSetting;
 import 'cua/cua_driver.dart';
+import 'cua/hud_controller.dart';
+import 'cua/hud_view.dart';
 import 'customize/customization_store.dart';
 import 'diagnostics/app_event_watch.dart';
 import 'diagnostics/crash_reports.dart';
@@ -450,6 +452,13 @@ Future<void> main(List<String> arguments) async {
     );
     StashForge.current = stash.forge;
     unawaited(stash.start());
+    if (windows.started && (AppPlatform.isMacOS || AppPlatform.isWindows)) {
+      HudController.current = HudController(
+        windows,
+        files.settings,
+        storage: files.storage,
+      );
+    }
   }
   // What shows at launch (settings.json's `workbench.mainWindow`): with
   // windows of the IDE's own, the chat's and those to open again; with
@@ -672,7 +681,7 @@ void followSettingsFiles(SettingsFiles files) {
           debugPrint('${AutoKeepChangesSetting.settingKey} not kept: $error');
         }),
   );
-  CuaDriver.enabled = () => files.settings[CuaDriver.settingKey] == true;
+  CuaDriver.settings = () => files.settings.values;
   // Settings → Customize's switches: the skills, MCP servers and tools
   // turned off, given each agent at start and as they change.
   ExtensionSwitches.current = () =>
@@ -1186,6 +1195,8 @@ class _BaoCodeAppState extends State<BaoCodeApp>
     _themes.removeListener(_colorThemeChanged);
     _locale.removeListener(_windows.relabel);
     _settings.files?.settings.removeListener(_windows.settingsChanged);
+    final hud = HudController.current;
+    if (hud != null && identical(hud.windows, _windows)) hud.dispose();
     if (widget.windows == null) _windows.dispose();
     _lifecycle.dispose();
     _workspace.dispose();
@@ -1217,6 +1228,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
                         ..._windows.ideWindows,
                         ..._windows.agentWindows,
                         ?_windows.stash,
+                        ?_windows.hud,
                       ])
                         if (_windows.host.viewOf(window.viewId)
                             case final view?)
@@ -1250,7 +1262,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
           builder: (context, percent, scaled) {
             // The whole window is zoomed, not its text alone: its fixed heights,
             // icons and gaps grow with the text they hold.
-            final zoom = percent / 100;
+            final zoom = window.isHud ? 1.0 : percent / 100;
             final media = UiZoom.zoomed(MediaQuery.of(context), zoom);
             // The traffic lights in the middle of the title bar, as it grows.
             WindowControls.setTitleBarDrop(
@@ -1289,7 +1301,9 @@ class _BaoCodeAppState extends State<BaoCodeApp>
         GlobalCupertinoLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
       ],
-      home: window.isStash
+      home: window.isHud
+          ? HudView(controller: HudController.current!, viewId: window.viewId)
+          : window.isStash
           ? Material(
               type: MaterialType.transparency,
               child: StashPanelView(

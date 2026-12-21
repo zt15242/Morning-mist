@@ -27,6 +27,7 @@ class StashHotkeyField extends StatefulWidget {
     required this.hotkey,
     required this.onChanged,
     this.semanticLabel,
+    this.onRecordingChanged,
   });
 
   /// As settings.json keeps it (`ctrl+shift+space`); empty for none.
@@ -35,6 +36,7 @@ class StashHotkeyField extends StatefulWidget {
   /// The keys recorded, as [hotkey] is written; empty for none.
   final ValueChanged<String> onChanged;
   final String? semanticLabel;
+  final ValueChanged<bool>? onRecordingChanged;
 
   /// [chord] as the shortcut's setting, when the system can take it as
   /// one from any app (macOS's and Windows' hot keys): a modifier and a
@@ -69,10 +71,19 @@ class _StashHotkeyFieldState extends State<StashHotkeyField> {
 
   @override
   void dispose() {
-    if (_recording) unawaited(StashController.current?.resumeHotkey());
+    if (_recording) _record(false);
     _focus.removeListener(_focusChanged);
     _focus.dispose();
     super.dispose();
+  }
+
+  void _record(bool recording) {
+    if (widget.onRecordingChanged case final callback?) {
+      callback(recording);
+    } else {
+      final stash = StashController.current;
+      unawaited(recording ? stash?.pauseHotkey() : stash?.resumeHotkey());
+    }
   }
 
   void _focusChanged() {
@@ -85,14 +96,14 @@ class _StashHotkeyFieldState extends State<StashHotkeyField> {
       _recording = true;
       _refused = false;
     });
-    unawaited(StashController.current?.pauseHotkey());
+    _record(true);
     _focus.requestFocus();
   }
 
   void _stop() {
     if (!_recording) return;
     setState(() => _recording = false);
-    unawaited(StashController.current?.resumeHotkey());
+    _record(false);
     if (_focus.hasFocus) _focus.unfocus();
   }
 
@@ -200,10 +211,7 @@ class StashHotkeyCard extends StatelessWidget {
     if (settings == null) return;
     unawaited(
       settings
-          .update(
-            StashSettings.hotkeyKey,
-            spec.isEmpty ? null : spec,
-          )
+          .update(StashSettings.hotkeyKey, spec.isEmpty ? null : spec)
           .catchError((Object error) {
             debugPrint('${StashSettings.hotkeyKey} not kept: $error');
           }),

@@ -14903,7 +14903,171 @@ class AppLocalizationsEn extends AppLocalizations {
   String get generalSettingsRewindKeep => 'Keep the Changes';
 
   @override
-  String get generalSettingsComputerUse => 'Computer Use (CUA)';
+  String get hudZoom => 'Command bar size';
+
+  @override
+  String get hudZoomHint =>
+      'Use ⌘ or Ctrl with −, = or 0 to resize or reset. Ctrl+Alt+Esc stops a running HUD task from any app.';
+
+  @override
+  String get hudTransparency => 'Command bar transparency';
+
+  @override
+  String get hudModels => 'Task mode and model';
+
+  @override
+  String get hudDefault => 'Morning Mist chat · saved to history';
+
+  @override
+  String get hudNative => 'OpenSkydive planner · confirm each step';
+
+  @override
+  String get hudLive => 'Live video · share target window with Google';
+
+  @override
+  String get hudPlannerError =>
+      'Could not start the planner. Check the model and bundled runtime.';
+
+  @override
+  String get hudAllow => 'Allow once';
+
+  @override
+  String get hudDeny => 'Deny';
+
+  @override
+  String get hudHistory => 'Current task history';
+
+  @override
+  String get hudSteer => 'Steer the current task…';
+
+  @override
+  String get hudFade => 'Auto-hide results';
+
+  @override
+  String get hudFadeHint =>
+      'Hover to keep a result visible. Turn off to keep it open.';
+
+  @override
+  String get hudNever => 'Never';
+
+  @override
+  String get hudMemory => 'Planner preferences';
+
+  @override
+  String get hudMemoryHint =>
+      'Saved locally and shared with the selected model for each new native task. Omit secrets.';
+
+  @override
+  String get hudNoModels =>
+      'Enable a vision model in account or model settings.';
+
+  @override
+  String get hudLiveWarn => 'Allow action and live window video';
+
+  @override
+  String get hudBridge => 'Local MCP service';
+
+  @override
+  String get hudBridgeHint =>
+      'Session only. Paste the configuration only into a trusted client. It includes a token. Confirm each action in the command bar.';
+
+  @override
+  String get hudBridgeCopy => 'Copy configuration';
+
+  @override
+  String get hudBridgeStop => 'Stop service';
+
+  @override
+  String get hudBridgeStart => 'Start service';
+
+  @override
+  String get hudBridgeFailed =>
+      'Service unavailable. Check the bundled OpenSkydive runtime.';
+
+  @override
+  String get hudRemember => 'Remember native task results';
+
+  @override
+  String get hudRememberHint =>
+      'Keep up to 600 characters of the last 20 successful results on this device. New tasks share up to 3 results for this project and model. Turn off to clear stored results.';
+
+  @override
+  String get hudName => 'Floating command bar';
+
+  @override
+  String get hudShortcut =>
+      'Show or hide the command bar over other apps. Click the shortcut to change it or press Backspace to clear it.';
+
+  @override
+  String get hudShow => 'Show bar';
+
+  @override
+  String get hudConflict => 'Shortcut unavailable. Choose a different one.';
+
+  @override
+  String get hudStart => 'What should I do on your computer?';
+
+  @override
+  String get hudFollow => 'Follow up on the last task…';
+
+  @override
+  String get hudNew => 'New task';
+
+  @override
+  String get hudSend => 'Send';
+
+  @override
+  String get hudStop => 'Stop task';
+
+  @override
+  String get hudWorking => 'Working…';
+
+  @override
+  String get hudApproval => 'Your input is needed. Open the chat to continue.';
+
+  @override
+  String get hudSeeChat => 'Open full chat';
+
+  @override
+  String get hudStopped => 'Task stopped';
+
+  @override
+  String get hudLocal => 'Select a local project in Morning Mist first.';
+
+  @override
+  String get hudUnsupported =>
+      'This project or agent does not support Computer Use. Switch to a supported local chat.';
+
+  @override
+  String get hudMic => 'Dictate';
+
+  @override
+  String get hudListening => 'Listening · Click the microphone to finish';
+
+  @override
+  String get hudDenied =>
+      'Allow microphone access and speech recognition in System Settings.';
+
+  @override
+  String get hudUnavailable =>
+      'On-device dictation is unavailable for this device or language.';
+
+  @override
+  String get hudWindowsVoice => 'Press Win + H for Windows voice typing';
+
+  @override
+  String get generalSettingsComputerUse => 'Computer Use';
+
+  @override
+  String get generalSettingsComputerUseEngine => 'Computer Use engine';
+
+  @override
+  String get generalSettingsComputerUseEngineDescription =>
+      'OpenSkydive works in the background where supported. Some actions bring apps to the front. CUA uses the screen, mouse and keyboard.';
+
+  @override
+  String get generalSettingsComputerUseUnavailable =>
+      'The selected engine is unavailable. Choose another to resume Computer Use.';
 
   @override
   String get generalSettingsComputerUseDescription =>

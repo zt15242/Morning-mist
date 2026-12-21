@@ -58,6 +58,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 
 import 'bundle_cua_driver.dart';
+import 'bundle_openskydive.dart';
 
 /// Where the bundle flutter leaves behind goes (for [arch]), and where the
 /// installer is written. Under build/, which the repository already ignores
@@ -262,6 +263,9 @@ Future<void> main(List<String> arguments) async {
     bundle,
     'windows-${arch == 'x64' ? 'x86_64' : arch}',
   );
+
+  _step('Putting in OpenSkydive ($arch)');
+  await bundleOpenSkydive(root, bundle, 'windows-$arch');
 
   _step('Compiling the installer');
   final iscc = _findIscc();

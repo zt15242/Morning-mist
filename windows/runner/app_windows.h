@@ -205,9 +205,11 @@ class AppWindows : public WindowObserver {
 
   // The stash's panel: a window kept over every other, with no taskbar
   // button and no place in Alt+Tab, made once and hidden between uses.
-  std::optional<int64_t> CreateStash(const flutter::EncodableMap& arguments);
+  std::optional<int64_t> CreatePanel(const flutter::EncodableMap& arguments,
+                                     bool hud);
   void ShowStash();
-  void HideStash();
+  bool PositionHud(bool show, const flutter::EncodableMap& arguments);
+  void HidePanel(bool hud);
 
   // Where |window| is: its normal place and size, whether maximized, and the
   // monitor it is on.
@@ -227,6 +229,11 @@ class AppWindows : public WindowObserver {
   Attention* attention_ = nullptr;
   std::map<int64_t, std::unique_ptr<IdeWindow>> windows_;
   std::unique_ptr<IdeWindow> stash_;
+  std::unique_ptr<IdeWindow> hud_;
+  HWND before_hud_ = nullptr;
+  double hud_scale_ = 1.0;
+  bool hud_expanded_ = false;
+  std::optional<POINT> hud_origin_;
   // The window in front as the panel showed, which has the keyboard back
   // as it hides.
   HWND before_stash_ = nullptr;

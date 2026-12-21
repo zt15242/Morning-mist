@@ -14084,7 +14084,160 @@ class AppLocalizationsZh extends AppLocalizations {
   String get generalSettingsRewindKeep => '保留改动';
 
   @override
-  String get generalSettingsComputerUse => '电脑操作（CUA）';
+  String get hudZoom => '悬浮框大小';
+
+  @override
+  String get hudZoomHint =>
+      '按 ⌘ 或 Ctrl 搭配 −、=、0 缩小、放大或重置。在其他应用中也可按 Ctrl+Alt+Esc 停止正在执行的悬浮框任务。';
+
+  @override
+  String get hudTransparency => '悬浮框透明度';
+
+  @override
+  String get hudModels => '任务模式与模型';
+
+  @override
+  String get hudDefault => 'Morning Mist 对话 · 保留聊天记录';
+
+  @override
+  String get hudNative => 'OpenSkydive 原生规划 · 逐项确认';
+
+  @override
+  String get hudLive => '实时视频 · 发送目标窗口画面至 Google';
+
+  @override
+  String get hudPlannerError => '原生规划启动失败，请检查所选模型和内置运行环境。';
+
+  @override
+  String get hudAllow => '允许一次';
+
+  @override
+  String get hudDeny => '拒绝';
+
+  @override
+  String get hudHistory => '本次任务记录';
+
+  @override
+  String get hudSteer => '补充或纠正当前任务…';
+
+  @override
+  String get hudFade => '结果自动收起';
+
+  @override
+  String get hudFadeHint => '鼠标悬停时保持显示。关闭后一直显示任务结果。';
+
+  @override
+  String get hudNever => '不收起';
+
+  @override
+  String get hudMemory => '原生规划常用指令';
+
+  @override
+  String get hudMemoryHint => '保存在本机，每个新原生任务都会发给所选模型。请勿填写密钥等敏感信息。';
+
+  @override
+  String get hudNoModels => '没有已启用的视觉模型，请在账号或模型设置中添加。';
+
+  @override
+  String get hudLiveWarn => '允许本次操作和实时窗口视频';
+
+  @override
+  String get hudBridge => '本机 MCP 服务';
+
+  @override
+  String get hudBridgeHint => '仅本次运行有效。配置包含访问令牌，只粘贴到可信客户端。每次电脑操作都需要在悬浮框确认。';
+
+  @override
+  String get hudBridgeCopy => '复制连接配置';
+
+  @override
+  String get hudBridgeStop => '停止服务';
+
+  @override
+  String get hudBridgeStart => '启动服务';
+
+  @override
+  String get hudBridgeFailed => '服务启动失败，请确认 OpenSkydive 已正确安装。';
+
+  @override
+  String get hudRemember => '记住原生任务结果';
+
+  @override
+  String get hudRememberHint =>
+      '在本机保留最近 20 条成功结果的前 600 字。新任务会把同一项目、同一模型的最近 3 条作为上下文。关闭后删除本地记录。';
+
+  @override
+  String get hudName => '悬浮指令框';
+
+  @override
+  String get hudShortcut => '按快捷键在其他应用上方打开或收起。点击右侧按键可重新录制，按退格键清除。';
+
+  @override
+  String get hudShow => '打开指令框';
+
+  @override
+  String get hudConflict => '快捷键已被占用，请更换。';
+
+  @override
+  String get hudStart => '输入电脑操作指令…';
+
+  @override
+  String get hudFollow => '继续上一个任务…';
+
+  @override
+  String get hudNew => '新任务';
+
+  @override
+  String get hudSend => '发送';
+
+  @override
+  String get hudStop => '停止任务';
+
+  @override
+  String get hudWorking => '正在执行…';
+
+  @override
+  String get hudApproval => '需要你的确认，点击这里打开对话';
+
+  @override
+  String get hudSeeChat => '查看完整对话';
+
+  @override
+  String get hudStopped => '任务已停止';
+
+  @override
+  String get hudLocal => '请先在 Morning Mist 中选择本地项目';
+
+  @override
+  String get hudUnsupported => '当前项目或内核不能使用电脑操作，请切换到支持的本地对话。';
+
+  @override
+  String get hudMic => '语音输入';
+
+  @override
+  String get hudListening => '正在听写，点击麦克风结束';
+
+  @override
+  String get hudDenied => '请在系统设置中允许使用麦克风和语音识别';
+
+  @override
+  String get hudUnavailable => '当前设备或语言无法使用本地听写';
+
+  @override
+  String get hudWindowsVoice => '按 Win + H 使用系统语音输入';
+
+  @override
+  String get generalSettingsComputerUse => '电脑操作';
+
+  @override
+  String get generalSettingsComputerUseEngine => '操作引擎';
+
+  @override
+  String get generalSettingsComputerUseEngineDescription =>
+      'OpenSkydive 优先在后台操作应用，部分操作会切到前台。CUA 使用屏幕和键鼠。';
+
+  @override
+  String get generalSettingsComputerUseUnavailable => '所选引擎不可用，电脑操作已暂停。请重新选择。';
 
   @override
   String get generalSettingsComputerUseDescription =>

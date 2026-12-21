@@ -143,6 +143,21 @@ abstract class WindowHost {
   /// where there is none.
   Future<int?> createStash() async => null;
 
+  Future<int?> createHud() async => null;
+  Future<void> showHud() async {}
+  Future<void> hideHud() async {}
+
+  /// The grab offset is relative to the input strip. The result reports
+  /// whether the response has to sit above it to fit on the display.
+  Future<bool> layoutHud(
+    bool expanded, {
+    int zoom = 100,
+    Offset? grab,
+    bool save = false,
+  }) async => false;
+  Future<bool> dictateHud() async => false;
+  Future<void> setHudTransparency(int percent) async {}
+
   /// Shows the stash's panel over the screen the mouse is on, the
   /// keyboard's, the app in front staying so.
   Future<void> showStash() async {}
@@ -370,6 +385,36 @@ class ChannelWindowHost extends WindowHost {
 
   @override
   Future<void> hideStash() => _invoke('hideStash');
+
+  @override
+  Future<int?> createHud() =>
+      _invoke<int>('createHud', {'engineId': _dispatcher.engineId});
+
+  @override
+  Future<void> showHud() => _invoke('showHud');
+
+  @override
+  Future<void> hideHud() => _invoke('hideHud');
+
+  @override
+  Future<bool> layoutHud(
+    bool expanded, {
+    int zoom = 100,
+    Offset? grab,
+    bool save = false,
+  }) async =>
+      await _invoke<bool>('layoutHud', {
+        'expanded': expanded,
+        'zoom': zoom,
+        if (grab != null) ...{'x': grab.dx, 'y': grab.dy, 'save': save},
+      }) ??
+      false;
+
+  @override
+  Future<bool> dictateHud() async => await _invoke<bool>('dictateHud') ?? false;
+  @override
+  Future<void> setHudTransparency(int percent) =>
+      _invoke('setHudTransparency', {'percent': percent});
 
   @override
   Future<void> setWindowList(

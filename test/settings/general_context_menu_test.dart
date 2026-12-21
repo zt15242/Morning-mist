@@ -1,5 +1,6 @@
 import 'package:baocode/platform/context_menu.dart';
 import 'package:baocode/settings/pages/general_page.dart';
+import 'package:baocode/settings/pages/settings_widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -42,6 +43,13 @@ Future<_Menu> _pump(WidgetTester tester, _Menu menu) async {
     const MaterialApp(home: Scaffold(body: GeneralSettingsPage())),
   );
   await tester.pumpAndSettle();
+  // General grows as desktop engines are added. The last card is lazy.
+  await tester.scrollUntilVisible(
+    find.text('Turn On'),
+    500,
+    scrollable: find.byType(Scrollable).first,
+  );
+  await tester.pumpAndSettle();
   return menu;
 }
 
@@ -51,6 +59,14 @@ Future<void> _tap(WidgetTester tester, String label) async {
   await tester.tap(find.text(label));
 }
 
+Finder _menuStatus(String text) => find.descendant(
+  of: find.ancestor(
+    of: find.text('Turn On'),
+    matching: find.byType(SettingsRow),
+  ),
+  matching: find.text(text),
+);
+
 void main() {
   final mac = TargetPlatformVariant.only(TargetPlatform.macOS);
   final windows = TargetPlatformVariant.only(TargetPlatform.windows);
@@ -59,19 +75,19 @@ void main() {
       'System Settings\' extensions a button away', (tester) async {
     final menu = await _pump(tester, _Menu());
     expect(find.text('Finder Context Menu'), findsOneWidget);
-    expect(find.text('Off'), findsOneWidget);
+    expect(_menuStatus('Off'), findsOneWidget);
 
     await _tap(tester, 'Turn On');
     await tester.pumpAndSettle();
     expect(menu.calls, [
       (agent: 'Open with BaoCode', ide: 'Open with Fast Ide'),
     ]);
-    expect(find.text('On'), findsOneWidget);
+    expect(_menuStatus('On'), findsOneWidget);
 
     await _tap(tester, 'Turn Off');
     await tester.pumpAndSettle();
     expect(menu.calls.last, 'uninstall');
-    expect(find.text('Off'), findsOneWidget);
+    expect(_menuStatus('Off'), findsOneWidget);
 
     await _tap(tester, 'System Settings…');
     await tester.pump();
@@ -89,7 +105,7 @@ void main() {
       find.text('Could not change the context menu: Access is denied.'),
       findsOneWidget,
     );
-    expect(find.text('Off'), findsOneWidget);
+    expect(_menuStatus('Off'), findsOneWidget);
   }, variant: windows);
 
   testWidgets('a build without the Finder extension says so, its buttons '
@@ -101,6 +117,6 @@ void main() {
     );
     await _tap(tester, 'Turn On');
     await tester.pumpAndSettle();
-    expect(find.text('On'), findsNothing);
+    expect(_menuStatus('On'), findsNothing);
   }, variant: mac);
 }

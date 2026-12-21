@@ -2,6 +2,8 @@ import Carbon
 import Cocoa
 import FlutterMacOS
 import Vision
+import Speech
+import AVFoundation
 
 /// A window that is a view of the app's one engine: the app's own windows
 /// (BaoWindow) and the stash's panel, which is not one of them.
@@ -39,10 +41,20 @@ final class StashPanel: NSPanel, FlutterHostWindow {
 
   var viewId: Int64 { flutterViewController?.viewIdentifier ?? -1 }
 
-  init(flutter: FlutterViewController) {
+  // Keep the input strip's top left, independent of the results and the
+  // display hosting it. A panel can straddle two displays.
+  private var hudScale: CGFloat = 1
+  private var hudOrigin: NSPoint?
+  private var hudDrop: NSPoint?
+  private let hudPositionKey = "OpenSkydiveHUDOrigin." +
+    (ProcessInfo.processInfo.environment["BAOCODE_DATA_DIR"] ?? "default")
+  private let hud: Bool
+  init(flutter: FlutterViewController, hud: Bool = false) {
+    self.hud = hud
+    let size = hud ? NSSize(width: 560, height: 76) : Self.defaultSize
     super.init(
-      contentRect: NSRect(origin: .zero, size: Self.defaultSize),
-      styleMask: [.nonactivatingPanel, .titled, .resizable, .fullSizeContentView],
+      contentRect: NSRect(origin: .zero, size: size),
+      styleMask: hud ? [.nonactivatingPanel, .borderless] : [.nonactivatingPanel, .titled, .resizable, .fullSizeContentView],
       backing: .buffered, defer: false)
     flutterViewController = flutter
     isReleasedWhenClosed = false
@@ -52,10 +64,10 @@ final class StashPanel: NSPanel, FlutterHostWindow {
     for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
       standardWindowButton(button)?.isHidden = true
     }
-    isMovableByWindowBackground = true
-    level = .normal
+    isMovableByWindowBackground = !hud
+    isFloatingPanel = hud
+    level = hud ? .floating : .normal
     hidesOnDeactivate = false
-    isFloatingPanel = false
     becomesKeyOnlyIfNeeded = false
     worksWhenModal = true
     isExcludedFromWindowsMenu = true
@@ -68,23 +80,43 @@ final class StashPanel: NSPanel, FlutterHostWindow {
     flutter.backgroundColor = .clear
     // The main window's material under it, as the conversation has it
     // there (AppColors.conversationSurface tints it).
-    contentViewController = StashContent(flutter: flutter, size: Self.defaultSize)
-    setContentSize(Self.defaultSize)
-    contentMinSize = Self.minimumSize
+    contentViewController = StashContent(flutter: flutter, size: size)
+    setContentSize(size)
+    contentMinSize = hud ? NSSize(width: 320, height: 53) : Self.minimumSize
+    if hud, let material = contentView as? NSVisualEffectView {
+      // The behind-window blur is composited separately from Flutter.
+      // Clip the backdrop itself as well as the content, keeping the
+      // corners fixed when the panel grows to display a result.
+      let radius: CGFloat = 22 // HudView's border radius.
+      let side = 2 * radius + 1
+      let mask = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+        NSColor.black.setFill()
+        NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+        return true
+      }
+      mask.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+      mask.resizingMode = .stretch
+      material.maskImage = mask
+      material.wantsLayer = true
+      material.layer?.cornerRadius = radius
+      material.layer?.masksToBounds = true
+    }
 
     let messenger = flutter.engine.binaryMessenger
     let suffix = ".\(flutter.viewIdentifier)"
-    let drops = FileDropView(channel: FlutterMethodChannel(
-      name: "baocode/drop" + suffix, binaryMessenger: messenger))
-    drops.frame = flutter.view.bounds
-    drops.autoresizingMask = [.width, .height]
-    flutter.view.addSubview(drops)
-    self.drops = drops
+    if !hud {
+      let drops = FileDropView(channel: FlutterMethodChannel(
+        name: "baocode/drop" + suffix, binaryMessenger: messenger))
+      drops.frame = flutter.view.bounds
+      drops.autoresizingMask = [.width, .height]
+      flutter.view.addSubview(drops)
+      self.drops = drops
 
-    // Where the user left it, as big as they made it.
-    placed = setFrameUsingName(Self.frameName)
-    setFrameAutosaveName(Self.frameName)
-    Self.current = self
+      // Where the user left it, as big as they made it.
+      placed = setFrameUsingName(Self.frameName)
+      setFrameAutosaveName(Self.frameName)
+      Self.current = self
+    }
 
     let channel = FlutterMethodChannel(name: "baocode/window" + suffix, binaryMessenger: messenger)
     self.channel = channel
@@ -106,7 +138,19 @@ final class StashPanel: NSPanel, FlutterHostWindow {
   /// time, or when where it was is on no screen now.
   func present() {
     let onScreen = NSScreen.screens.contains { $0.visibleFrame.intersects(frame) }
-    if !placed || !onScreen {
+    if hud {
+      if hudOrigin == nil, let saved = UserDefaults.standard.array(forKey: hudPositionKey) as? [Double],
+         saved.count == 2 {
+        hudOrigin = NSPoint(x: saved[0], y: saved[1])
+      }
+      if hudScreen == nil {
+        let mouse = NSEvent.mouseLocation
+        if let area = (NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main)?.visibleFrame {
+          hudOrigin = NSPoint(x: area.midX - frame.width / 2, y: area.maxY - 36)
+        }
+      }
+      _ = layoutHud(["expanded": frame.height > 100 * hudScale])
+    } else if !placed || !onScreen {
       let mouse = NSEvent.mouseLocation
       let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
       if let visible = screen?.visibleFrame {
@@ -120,8 +164,52 @@ final class StashPanel: NSPanel, FlutterHostWindow {
     syncScale()
     // Light or dark as the color theme is now, as the app's windows are.
     appearance = NSAppearance(named: BaoWindow.keptDarkAppearance ? .darkAqua : .aqua)
+    if hud { level = .floating }
     makeKeyAndOrderFront(nil)
     orderFrontRegardless()
+  }
+
+  private var hudScreen: NSScreen? {
+    guard let point = hudOrigin else { return nil }
+    let strip = NSRect(x: point.x, y: point.y - 76 * hudScale, width: frame.width, height: 76 * hudScale)
+    return NSScreen.screens.first { $0.frame.contains(NSPoint(x: strip.midX, y: strip.midY)) }
+      ?? NSScreen.screens.first { $0.visibleFrame.intersects(strip) }
+  }
+
+  // Don't let AppKit tile or snap this borderless panel on release.
+  override func constrainFrameRect(_ rect: NSRect, to screen: NSScreen?) -> NSRect {
+    hud ? rect : super.constrainFrameRect(rect, to: screen)
+  }
+
+  // The pointer may already have moved by the time Flutter asks us to save.
+  override func sendEvent(_ event: NSEvent) {
+    if hud {
+      if event.type == .leftMouseDown { hudDrop = nil }
+      if event.type == .leftMouseUp { hudDrop = convertPoint(toScreen: event.locationInWindow) }
+    }
+    super.sendEvent(event)
+  }
+
+  func layoutHud(_ args: [String: Any]) -> Bool {
+    guard hud else { return false }
+    if let x = args["x"] as? Double, let y = args["y"] as? Double {
+      let cursor = hudDrop ?? NSEvent.mouseLocation
+      hudOrigin = NSPoint(x: cursor.x - x, y: cursor.y + y)
+    }
+    guard let origin = hudOrigin else { return false }
+    if args["save"] as? Bool == true {
+      UserDefaults.standard.set([Double(origin.x), Double(origin.y)], forKey: hudPositionKey)
+    }
+    let expanded = args["expanded"] as? Bool == true
+    if let zoom = args["zoom"] as? Int {
+      hudScale = CGFloat(min(160, max(70, zoom))) / 100
+    }
+    let height = ((expanded ? 162 : 76) * hudScale).rounded()
+    let above = expanded && origin.y - height < (hudScreen?.visibleFrame.minY ?? -.infinity)
+    let bounds = NSRect(x: origin.x, y: origin.y - (above ? (76 * hudScale).rounded() : height),
+                        width: (560 * hudScale).rounded(), height: height)
+    if bounds != frame { setFrame(bounds, display: true) }
+    return above
   }
 
   /// ⌘W, ⌘S and ⌘N are the panel's (close, save, a new stash), ahead of
@@ -261,7 +349,7 @@ final class StashPanel: NSPanel, FlutterHostWindow {
     case "setAlwaysOnTop":
       // Pinned (its top bar's pin): over other apps' windows; else an
       // ordinary window's level, in front as it shows.
-      level = (call.arguments as? Bool ?? false) ? .floating : .normal
+      level = hud || (call.arguments as? Bool ?? false) ? .floating : .normal
       result(nil)
     case "windowRoom":
       result(["width": 0.0, "height": 0.0])
@@ -309,6 +397,8 @@ private final class StashContent: NSViewController {
 /// system's (Carbon's: no leave asked, unlike watching all keys).
 final class StashHotkey {
   static let shared = StashHotkey()
+  static let hud = StashHotkey()
+  static let hudStop = StashHotkey()
 
   private var hotKey: EventHotKeyRef?
   private var handler: EventHandlerRef?
@@ -322,8 +412,8 @@ final class StashHotkey {
   func register(_ spec: String) -> Bool {
     unregister()
     guard let (code, modifiers) = Self.parse(spec) else { return spec.isEmpty }
-    installHandler()
-    let id = EventHotKeyID(signature: OSType(0x4241_4F53), id: 1)  // 'BAOS'
+    Self.shared.installHandler()
+    let id = EventHotKeyID(signature: OSType(0x4241_4F53), id: self === Self.hudStop ? 3 : (self === Self.hud ? 2 : 1))  // 'BAOS'
     var ref: EventHotKeyRef?
     let status = RegisterEventHotKey(code, modifiers, id, GetEventDispatcherTarget(), 0, &ref)
     guard status == noErr else { return false }
@@ -341,8 +431,13 @@ final class StashHotkey {
     var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
     InstallEventHandler(
       GetEventDispatcherTarget(),
-      { _, _, _ -> OSStatus in
-        DispatchQueue.main.async { StashHotkey.shared.onPress?() }
+      { _, event, _ -> OSStatus in
+        var key = EventHotKeyID()
+        guard let event, GetEventParameter(event, EventParamName(kEventParamDirectObject),
+          EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &key) == noErr,
+          key.signature == 0x4241_4F53 else { return OSStatus(eventNotHandledErr) }
+        let target = key.id == 3 ? StashHotkey.hudStop : (key.id == 2 ? StashHotkey.hud : StashHotkey.shared)
+        DispatchQueue.main.async { target.onPress?() }
         return noErr
       },
       1, &type, nil, &handler)
@@ -393,11 +488,18 @@ final class StashChannel {
   static var shared: StashChannel?
 
   private let channel: FlutterMethodChannel
+  private let dictation = HudDictation()
 
   init(messenger: FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: "baocode/stash", binaryMessenger: messenger)
     channel.setMethodCallHandler { [weak self] call, result in
       self?.handle(call, result: result) ?? result(nil)
+    }
+    StashHotkey.hudStop.onPress = { [weak self] in
+      self?.channel.invokeMethod("hudStop", arguments: nil)
+    }
+    StashHotkey.hud.onPress = { [weak self] in
+      self?.channel.invokeMethod("hudPressed", arguments: nil)
     }
     StashHotkey.shared.onPress = { [weak self] in self?.pressed() }
   }
@@ -415,6 +517,18 @@ final class StashChannel {
 
   private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
+    case "setHudStopHotkey":
+      result(StashHotkey.hudStop.register(call.arguments as? String ?? ""))
+    case "setHudHotkey":
+      result(StashHotkey.hud.register(call.arguments as? String ?? ""))
+    case "hudListen":
+      dictation.start(locale: call.arguments as? String ?? "en-US") { [weak self] text, state in
+        self?.channel.invokeMethod("hudSpeech", arguments: ["text": text, "state": state])
+      }
+      result(true)
+    case "hudStopListening":
+      dictation.stop()
+      result(nil)
     case "setHotkey":
       result(StashHotkey.shared.register(call.arguments as? String ?? ""))
     case "recognizeText":
@@ -453,6 +567,81 @@ final class StashChannel {
         text = nil
       }
       DispatchQueue.main.async { result(text) }
+    }
+  }
+}
+
+// Dictation only fills the editable draft. Audio stays on device.
+private final class HudDictation {
+  private var generation = 0
+  private var engine: AVAudioEngine?
+  private var task: SFSpeechRecognitionTask?
+  private var recognizer: SFSpeechRecognizer?
+
+  func stop() {
+    generation += 1
+    engine?.stop()
+    engine?.inputNode.removeTap(onBus: 0)
+    engine = nil
+    task?.cancel()
+    task = nil
+    recognizer = nil
+  }
+
+  func start(locale: String, update: @escaping (String, String) -> Void) {
+    stop()
+    let token = generation
+    SFSpeechRecognizer.requestAuthorization { [weak self] status in
+      DispatchQueue.main.async {
+        guard let self, self.generation == token else { return }
+        guard status == .authorized else { update("", "denied"); return }
+        AVCaptureDevice.requestAccess(for: .audio) { [weak self] allowed in
+          DispatchQueue.main.async {
+            guard let self, self.generation == token else { return }
+            guard allowed else { update("", "denied"); return }
+            self.listen(locale, token, update)
+          }
+        }
+      }
+    }
+  }
+
+  private func listen(_ locale: String, _ token: Int, _ update: @escaping (String, String) -> Void) {
+    guard let speech = SFSpeechRecognizer(locale: Locale(identifier: locale)),
+          speech.supportsOnDeviceRecognition, speech.isAvailable else {
+      update("", "unavailable")
+      return
+    }
+    let audio = AVAudioEngine()
+    let node = audio.inputNode
+    let format = node.outputFormat(forBus: 0)
+    guard format.sampleRate > 0, format.channelCount > 0 else {
+      update("", "unavailable")
+      return
+    }
+    let request = SFSpeechAudioBufferRecognitionRequest()
+    request.requiresOnDeviceRecognition = true
+    request.shouldReportPartialResults = true
+    node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+      request.append(buffer)
+    }
+    engine = audio
+    recognizer = speech
+    do {
+      try audio.start()
+    } catch {
+      stop()
+      update("", "unavailable")
+      return
+    }
+    task = speech.recognitionTask(with: request) { [weak self] answer, error in
+      DispatchQueue.main.async {
+        guard let self, self.generation == token else { return }
+        let text = answer?.bestTranscription.formattedString ?? ""
+        let end = error != nil || answer?.isFinal == true
+        update(text, error != nil ? "unavailable" : end ? "done" : "partial")
+        if end { self.stop() }
+      }
     }
   }
 }

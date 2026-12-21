@@ -24151,11 +24151,311 @@ abstract class AppLocalizations {
   /// **'Keep the Changes'**
   String get generalSettingsRewindKeep;
 
+  /// No description provided for @hudZoom.
+  ///
+  /// In en, this message translates to:
+  /// **'Command bar size'**
+  String get hudZoom;
+
+  /// No description provided for @hudZoomHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Use ⌘ or Ctrl with −, = or 0 to resize or reset. Ctrl+Alt+Esc stops a running HUD task from any app.'**
+  String get hudZoomHint;
+
+  /// No description provided for @hudTransparency.
+  ///
+  /// In en, this message translates to:
+  /// **'Command bar transparency'**
+  String get hudTransparency;
+
+  /// No description provided for @hudModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Task mode and model'**
+  String get hudModels;
+
+  /// No description provided for @hudDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Morning Mist chat · saved to history'**
+  String get hudDefault;
+
+  /// No description provided for @hudNative.
+  ///
+  /// In en, this message translates to:
+  /// **'OpenSkydive planner · confirm each step'**
+  String get hudNative;
+
+  /// No description provided for @hudLive.
+  ///
+  /// In en, this message translates to:
+  /// **'Live video · share target window with Google'**
+  String get hudLive;
+
+  /// No description provided for @hudPlannerError.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not start the planner. Check the model and bundled runtime.'**
+  String get hudPlannerError;
+
+  /// No description provided for @hudAllow.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow once'**
+  String get hudAllow;
+
+  /// No description provided for @hudDeny.
+  ///
+  /// In en, this message translates to:
+  /// **'Deny'**
+  String get hudDeny;
+
+  /// No description provided for @hudHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Current task history'**
+  String get hudHistory;
+
+  /// No description provided for @hudSteer.
+  ///
+  /// In en, this message translates to:
+  /// **'Steer the current task…'**
+  String get hudSteer;
+
+  /// No description provided for @hudFade.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-hide results'**
+  String get hudFade;
+
+  /// No description provided for @hudFadeHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Hover to keep a result visible. Turn off to keep it open.'**
+  String get hudFadeHint;
+
+  /// No description provided for @hudNever.
+  ///
+  /// In en, this message translates to:
+  /// **'Never'**
+  String get hudNever;
+
+  /// No description provided for @hudMemory.
+  ///
+  /// In en, this message translates to:
+  /// **'Planner preferences'**
+  String get hudMemory;
+
+  /// No description provided for @hudMemoryHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved locally and shared with the selected model for each new native task. Omit secrets.'**
+  String get hudMemoryHint;
+
+  /// No description provided for @hudNoModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable a vision model in account or model settings.'**
+  String get hudNoModels;
+
+  /// No description provided for @hudLiveWarn.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow action and live window video'**
+  String get hudLiveWarn;
+
+  /// No description provided for @hudBridge.
+  ///
+  /// In en, this message translates to:
+  /// **'Local MCP service'**
+  String get hudBridge;
+
+  /// No description provided for @hudBridgeHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Session only. Paste the configuration only into a trusted client. It includes a token. Confirm each action in the command bar.'**
+  String get hudBridgeHint;
+
+  /// No description provided for @hudBridgeCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy configuration'**
+  String get hudBridgeCopy;
+
+  /// No description provided for @hudBridgeStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop service'**
+  String get hudBridgeStop;
+
+  /// No description provided for @hudBridgeStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Start service'**
+  String get hudBridgeStart;
+
+  /// No description provided for @hudBridgeFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Service unavailable. Check the bundled OpenSkydive runtime.'**
+  String get hudBridgeFailed;
+
+  /// No description provided for @hudRemember.
+  ///
+  /// In en, this message translates to:
+  /// **'Remember native task results'**
+  String get hudRemember;
+
+  /// No description provided for @hudRememberHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep up to 600 characters of the last 20 successful results on this device. New tasks share up to 3 results for this project and model. Turn off to clear stored results.'**
+  String get hudRememberHint;
+
+  /// No description provided for @hudName.
+  ///
+  /// In en, this message translates to:
+  /// **'Floating command bar'**
+  String get hudName;
+
+  /// No description provided for @hudShortcut.
+  ///
+  /// In en, this message translates to:
+  /// **'Show or hide the command bar over other apps. Click the shortcut to change it or press Backspace to clear it.'**
+  String get hudShortcut;
+
+  /// No description provided for @hudShow.
+  ///
+  /// In en, this message translates to:
+  /// **'Show bar'**
+  String get hudShow;
+
+  /// No description provided for @hudConflict.
+  ///
+  /// In en, this message translates to:
+  /// **'Shortcut unavailable. Choose a different one.'**
+  String get hudConflict;
+
+  /// No description provided for @hudStart.
+  ///
+  /// In en, this message translates to:
+  /// **'What should I do on your computer?'**
+  String get hudStart;
+
+  /// No description provided for @hudFollow.
+  ///
+  /// In en, this message translates to:
+  /// **'Follow up on the last task…'**
+  String get hudFollow;
+
+  /// No description provided for @hudNew.
+  ///
+  /// In en, this message translates to:
+  /// **'New task'**
+  String get hudNew;
+
+  /// No description provided for @hudSend.
+  ///
+  /// In en, this message translates to:
+  /// **'Send'**
+  String get hudSend;
+
+  /// No description provided for @hudStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop task'**
+  String get hudStop;
+
+  /// No description provided for @hudWorking.
+  ///
+  /// In en, this message translates to:
+  /// **'Working…'**
+  String get hudWorking;
+
+  /// No description provided for @hudApproval.
+  ///
+  /// In en, this message translates to:
+  /// **'Your input is needed. Open the chat to continue.'**
+  String get hudApproval;
+
+  /// No description provided for @hudSeeChat.
+  ///
+  /// In en, this message translates to:
+  /// **'Open full chat'**
+  String get hudSeeChat;
+
+  /// No description provided for @hudStopped.
+  ///
+  /// In en, this message translates to:
+  /// **'Task stopped'**
+  String get hudStopped;
+
+  /// No description provided for @hudLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'Select a local project in Morning Mist first.'**
+  String get hudLocal;
+
+  /// No description provided for @hudUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'This project or agent does not support Computer Use. Switch to a supported local chat.'**
+  String get hudUnsupported;
+
+  /// No description provided for @hudMic.
+  ///
+  /// In en, this message translates to:
+  /// **'Dictate'**
+  String get hudMic;
+
+  /// No description provided for @hudListening.
+  ///
+  /// In en, this message translates to:
+  /// **'Listening · Click the microphone to finish'**
+  String get hudListening;
+
+  /// No description provided for @hudDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow microphone access and speech recognition in System Settings.'**
+  String get hudDenied;
+
+  /// No description provided for @hudUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'On-device dictation is unavailable for this device or language.'**
+  String get hudUnavailable;
+
+  /// No description provided for @hudWindowsVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Press Win + H for Windows voice typing'**
+  String get hudWindowsVoice;
+
   /// No description provided for @generalSettingsComputerUse.
   ///
   /// In en, this message translates to:
-  /// **'Computer Use (CUA)'**
+  /// **'Computer Use'**
   String get generalSettingsComputerUse;
+
+  /// No description provided for @generalSettingsComputerUseEngine.
+  ///
+  /// In en, this message translates to:
+  /// **'Computer Use engine'**
+  String get generalSettingsComputerUseEngine;
+
+  /// No description provided for @generalSettingsComputerUseEngineDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'OpenSkydive works in the background where supported. Some actions bring apps to the front. CUA uses the screen, mouse and keyboard.'**
+  String get generalSettingsComputerUseEngineDescription;
+
+  /// No description provided for @generalSettingsComputerUseUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The selected engine is unavailable. Choose another to resume Computer Use.'**
+  String get generalSettingsComputerUseUnavailable;
 
   /// No description provided for @generalSettingsComputerUseDescription.
   ///

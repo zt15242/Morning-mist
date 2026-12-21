@@ -90,6 +90,26 @@ final class AppWindows: NSObject {
       started = enableMultiView()
       if !started && !main.isVisible { show(main) }
       result(started)
+    case "createHud":
+      if started && hud == nil {
+        let flutter = FlutterViewController(engine: engine, nibName: nil, bundle: nil)
+        hud = StashPanel(flutter: flutter, hud: true)
+      }
+      result(hud?.viewId)
+    case "showHud":
+      hud?.present()
+      result(nil)
+    case "hideHud":
+      hud?.dismiss()
+      result(nil)
+    case "layoutHud":
+      let args = call.arguments as? [String: Any] ?? [:]
+      result(hud?.layoutHud(args) ?? false)
+    case "setHudTransparency":
+      let args = call.arguments as? [String: Any]
+      let percent = min(80, max(0, args?["percent"] as? Int ?? 0))
+      hud?.alphaValue = 1 - CGFloat(percent) / 100
+      result(nil)
     case "createStash":
       result(createStash())
     case "showStash":
@@ -314,6 +334,7 @@ final class AppWindows: NSObject {
   /// asserts that the controller still belongs to the engine.
   private func liveViewId(of window: NSWindow) -> Int64? {
     if window === main { return 0 }
+    if let hud, window === hud { return hud.viewId }
     if let stash, window === stash { return stash.viewId }
     return windows.first { $0.value === window }?.key
   }
@@ -337,6 +358,7 @@ final class AppWindows: NSObject {
   // MARK: The stash's panel
 
   /// The stash's panel, once made (see StashPanel).
+  private var hud: StashPanel?
   private var stash: StashPanel?
 
   /// Makes the stash's panel, hidden: its view's id. Made once.

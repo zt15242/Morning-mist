@@ -59,6 +59,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'bundle_cua_driver.dart';
+import 'bundle_openskydive.dart';
 
 /// Where the .app flutter leaves behind goes, and where the disk image is
 /// written. Under build/, which the repository already ignores and flutter
@@ -248,6 +249,8 @@ Future<void> main(List<String> arguments) async {
     await _checkArchitecture(app, lipoArch);
     _step('Putting in Cua Driver ($arch)');
     await bundleCuaDriver(root, app, 'darwin-$lipoArch');
+    _step('Putting in OpenSkydive ($arch)');
+    await bundleOpenSkydive(root, app, 'darwin-$lipoArch');
     _step(
       'Signing the $arch app${signing.adHoc ? '' : ' as ${signing.identity}'}',
     );
@@ -445,6 +448,11 @@ class _Signing {
         await sign(entry.path);
       }
     }
+    await sign('${app.path}/Contents/Helpers/OpenSkydiveNative.app');
+    await sign(
+      '${app.path}/Contents/Helpers/openskydive-node',
+      entitlements: 'tool/openskydive/node.entitlements',
+    );
     await sign('${app.path}/Contents/MacOS/$_browserHost');
     await sign(
       '${app.path}/Contents/PlugIns/FinderExtension.appex',

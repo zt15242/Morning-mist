@@ -49,3 +49,9 @@ class UpstreamException implements Exception {
   @override
   String toString() => message;
 }
+
+/// Private stdio only. The local proxy handles provider auth and usage.
+Future<Map<String, Object?>> hudModelRoute(
+  ModelProvider provider,
+  ProviderModel model,
+) async => platform.hudModelRoute(provider, model);

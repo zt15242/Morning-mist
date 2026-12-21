@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:bao_remote/claude.dart'
     show ClaudeHistoryPage, ClaudeNotInstalled;
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/cua/cua_driver.dart';
 import 'package:baocode/chat/compaction_text.dart';
 import 'package:baocode/chat/step_folds.dart';
 import 'package:baocode/l10n/app_localizations_zh.dart';
@@ -3778,6 +3779,51 @@ void main() {
       await pumpEventQueue();
       expect(transcript.pendingInteraction, isNull);
       kernel.dispose();
+    });
+
+    test('Computer Use changes engines on the next idle turn', () async {
+      final originalSettings = CuaDriver.settings;
+      final originalDiscover = CuaDriver.discover;
+      addTearDown(() {
+        CuaDriver.settings = originalSettings;
+        CuaDriver.discover = originalDiscover;
+      });
+      final preferences = <String, Object?>{CuaDriver.settingKey: true};
+      CuaDriver.settings = () => preferences;
+      CuaDriver.discover = () => {
+        for (final engine in ComputerUseEngine.values)
+          engine: {'type': 'stdio', 'command': engine.name},
+      };
+      final launches = <ClaudeLaunch>[];
+      final clis = <FakeCli>[];
+      final kernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: '/p'),
+        start: (launch) async {
+          launches.add(launch);
+          clis.add(FakeCli());
+          return clis.last;
+        },
+      );
+      addTearDown(kernel.dispose);
+      kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+      await pumpEventQueue();
+      expect(launches.single.stdioMcpServers.keys, ['morning-mist-cua']);
+      preferences[CuaDriver.engineKey] = 'openskydive';
+      clis.single.push({
+        'type': 'system',
+        'subtype': 'init',
+        'session_id': 's1',
+        'model': 'claude-opus-4-6',
+      });
+      clis.single.push({'type': 'result', 'subtype': 'success'});
+      await pumpEventQueue();
+      expect(clis.single.closed, isFalse);
+      kernel.send(const KernelTurn(id: 'u2', text: 'continue'));
+      await pumpEventQueue();
+      expect(clis.first.closed, isTrue);
+      expect(launches.last.resume, 's1');
+      expect(launches.last.stdioMcpServers.keys, ['morning-mist-openskydive']);
     });
 
     test('skills, MCP servers and tools switched off: given at start, and '

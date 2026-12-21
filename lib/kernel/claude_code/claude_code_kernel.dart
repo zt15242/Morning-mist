@@ -798,7 +798,7 @@ class ClaudeCodeKernel
         _launched = ClaudeLaunch(
           cwd: _cwd,
           sdkServers: sdkServers,
-          stdioMcpServers: _computerUseServers,
+          stdioMcpServers: _visionServers(env, custom),
           resume: _sessionId,
           model: model,
           // Plan is entered once started.
@@ -1100,8 +1100,14 @@ class ClaudeCodeKernel
   void _applyWindow() {
     if (!_running) return;
     final otherModel = _providerKey != _launchedProvider || _modelRefused;
+    final servers = _computerUseServers;
     final computerUseChanged =
-        _launched?.stdioMcpServers.isNotEmpty != _computerUseServers.isNotEmpty;
+        !setEquals(
+          _launched?.stdioMcpServers.keys.toSet(),
+          servers.keys.toSet(),
+        ) ||
+        (servers.containsKey(ComputerUseEngine.openskydive.server) &&
+            (_custom == null ? null : _model) != _launchedModel);
     if (!otherModel && !computerUseChanged && _autocompact == _launchedWindow) {
       return;
     }
@@ -3517,6 +3523,33 @@ class ClaudeCodeKernel
 
   /// The SSH host the agent runs on; null for this machine.
   String? get _remoteHost => RemoteLocation.hostOf(_cwd);
+
+  Map<String, Object?> _visionServers(
+    Map<String, String>? env,
+    (ModelProvider, ProviderModel)? custom,
+  ) {
+    final servers = _computerUseServers;
+    final id = ComputerUseEngine.openskydive.server;
+    final config = servers[id];
+    if (config is! Map<String, Object?> ||
+        custom == null ||
+        !custom.$2.images ||
+        !isModelProxyUrl(env?[ClaudeModelVariables.baseUrl], custom.$1.id)) {
+      return servers;
+    }
+    // MCP expands the session variable at launch. Never put a key in argv.
+    return {
+      ...servers,
+      id: {
+        ...config,
+        'env': {
+          'MM_OSD_BASE': env![ClaudeModelVariables.baseUrl]!,
+          'MM_OSD_MODEL': custom.$2.id,
+          'MM_OSD_TOKEN': r'${ANTHROPIC_AUTH_TOKEN}',
+        },
+      },
+    };
+  }
 
   Map<String, Object?> get _computerUseServers {
     final workspace = _workspace;

@@ -295,3 +295,18 @@ Future<void> stopModelProxy() async {
   _antigravity.close();
   await _proxy.close();
 }
+
+/// Private stdio only. The local proxy handles provider auth and usage.
+Future<Map<String, Object?>> hudModelRoute(
+  ModelProvider provider,
+  ProviderModel model,
+) async {
+  final route = await _proxy.endpoint(provider.id);
+  return {
+    'name': 'Morning Mist',
+    'model': model.id,
+    'format': 'anthropic',
+    'baseUrl': '${route.baseUrl}/v1',
+    'apiKey': route.token,
+  };
+}

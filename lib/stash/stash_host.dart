@@ -35,6 +35,12 @@ class StashHost {
   StashHost({MethodChannel? channel})
     : _channel = channel ?? const MethodChannel('baocode/stash') {
     _channel.setMethodCallHandler((call) async {
+      if (call.method == 'hudStop') onHudStop?.call();
+      if (call.method == 'hudPressed') onHudPressed?.call();
+      if (call.method == 'hudSpeech' && call.arguments is Map) {
+        final args = call.arguments as Map;
+        onHudSpeech?.call(args['text'] as String, args['state'] as String);
+      }
       if (call.method == 'pressed') {
         onPressed?.call(StashCapture.fromJson(call.arguments));
       }
@@ -52,6 +58,16 @@ class StashHost {
 
   /// The shortcut was pressed.
   void Function(StashCapture capture)? onPressed;
+  VoidCallback? onHudStop;
+  Future<bool?> setHudStopHotkey(String spec) =>
+      _invoke<bool>('setHudStopHotkey', spec);
+  VoidCallback? onHudPressed;
+  void Function(String text, String state)? onHudSpeech;
+
+  Future<bool?> setHudHotkey(String spec) =>
+      _invoke<bool>('setHudHotkey', spec);
+  Future<bool?> listenHud(String locale) => _invoke<bool>('hudListen', locale);
+  Future<void> stopListeningHud() => _invoke<void>('hudStopListening');
 
   Future<T?> _invoke<T>(String method, [Object? arguments]) async {
     try {

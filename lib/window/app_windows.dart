@@ -35,7 +35,7 @@ import 'window_settings.dart';
 /// conversation alone (Explorer's Open with BaoCode, a new one each time);
 /// and the stash's panel (see lib/stash/), none of the app's windows to the
 /// system: not listed, never in front of the others as they are.
-enum AppWindowKind { chat, ide, agent, stash }
+enum AppWindowKind { chat, ide, agent, stash, hud }
 
 /// What a window's workbench does for [AppWindows]: it is the one to open
 /// files in it, show an agent there, and answer for what it has unsaved.
@@ -86,6 +86,7 @@ class AppWindow {
   bool get isChat => kind == AppWindowKind.chat;
   bool get isIde => kind == AppWindowKind.ide;
   bool get isAgent => kind == AppWindowKind.agent;
+  bool get isHud => kind == AppWindowKind.hud;
   bool get isStash => kind == AppWindowKind.stash;
 
   /// The agent an agent's window shows (another picked in its sidebar
@@ -148,6 +149,7 @@ class AppWindow {
     (AppWindowKind.chat, _) => l10n.windowChatTitle,
     (AppWindowKind.agent, _) => thread!.localizedTitle(l10n),
     (AppWindowKind.stash, _) => 'Stash',
+    (AppWindowKind.hud, _) => 'OpenSkydive',
     (_, final folder?) => _folderName(folder),
     (_, null) => l10n.windowWelcomeTitle,
   };
@@ -1325,6 +1327,10 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
 
   @override
   void windowCloseRequested(int viewId) {
+    if (_hud?.viewId == viewId) {
+      hudCloseRequested?.call();
+      return;
+    }
     if (_stash?.viewId == viewId) {
       stashCloseRequested?.call();
       return;
@@ -1524,6 +1530,34 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
     _syncTitles();
     _changed();
     if (old != null) workspace.closeWindowAgent(old);
+  }
+
+  AppWindow? _hud;
+  AppWindow? get hud => _hud;
+  VoidCallback? hudCloseRequested;
+
+  Future<bool> showHud({int transparency = 0}) async {
+    if (!_started) return false;
+    if (_hud == null) {
+      final id = await host.createHud();
+      if (id == null || await host.waitForView(id) == null) return false;
+      _hud = AppWindow._(AppWindowKind.hud, id, null);
+      notifyListeners();
+    }
+    _hud!._shown = true;
+    WindowControls.activeViewId = _hud!.viewId;
+    await host.setHudTransparency(transparency);
+    await host.showHud();
+    return true;
+  }
+
+  Future<void> hideHud() async {
+    if (_hud == null) return;
+    _hud!._shown = false;
+    if (WindowControls.activeViewId == _hud!.viewId) {
+      WindowControls.activeViewId = active.viewId;
+    }
+    await host.hideHud();
   }
 
   // --- The stash's panel ------------------------------------------------------

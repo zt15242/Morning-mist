@@ -2,10 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import '../../bash_exe/bao_bash.dart';
 import '../../bash_exe/bao_bash_view.dart';
 import '../../cua/cua_driver.dart';
+import '../../cua/hud_controller.dart';
+import 'stash_hotkey_field.dart';
 import '../../ide/explorer_compact_folders.dart';
 import '../../ide/explorer_excludes.dart';
 import '../../ide/file_encoding.dart';
@@ -342,6 +345,11 @@ class GeneralSettingsPage extends StatelessWidget {
         FileEncodingSettings.autoGuess,
       ]),
       builder: (context, _) {
+        final engines = CuaDriver.discover().keys;
+        final engine = CuaDriver.selected(
+          settings?.values ?? const {},
+          engines,
+        );
         final current = CommitAttribution.parse(
           settings?[CommitAttribution.settingKey],
         );
@@ -448,16 +456,166 @@ class GeneralSettingsPage extends StatelessWidget {
                     on ? AutoKeepChangesSetting.on : null,
                   ),
                 ),
-                if (CuaDriver.available)
+                if (engines.isNotEmpty) ...[
                   SettingsSwitchRow(
                     label: l10n.generalSettingsComputerUse,
                     description: AppPlatform.isMacOS
                         ? l10n.generalSettingsComputerUseMacDescription
                         : l10n.generalSettingsComputerUseDescription,
                     value: settings?[CuaDriver.settingKey] == true,
-                    onChanged: (on) =>
-                        _write(CuaDriver.settingKey, on ? true : null),
+                    onChanged: (on) async {
+                      if (engine != null &&
+                          settings?[CuaDriver.engineKey] == null) {
+                        try {
+                          await settings?.update(
+                            CuaDriver.engineKey,
+                            engine.name,
+                          );
+                        } catch (error) {
+                          debugPrint('Computer Use engine not kept: $error');
+                          return;
+                        }
+                      }
+                      _write(CuaDriver.settingKey, on ? true : null);
+                    },
                   ),
+                  SettingsRow(
+                    label: l10n.generalSettingsComputerUseEngine,
+                    description: engine == null
+                        ? l10n.generalSettingsComputerUseUnavailable
+                        : l10n.generalSettingsComputerUseEngineDescription,
+                    trailing: SettingsSegmented<ComputerUseEngine?>(
+                      value: engine,
+                      options: [
+                        for (final item in engines)
+                          (value: item, label: item.label),
+                      ],
+                      onChanged: (value) =>
+                          _write(CuaDriver.engineKey, value?.name),
+                    ),
+                  ),
+                  if (HudController.current case final hud?
+                      when hud.enabled) ...[
+                    ListenableBuilder(
+                      listenable: hud,
+                      builder: (context, _) => SettingsRow(
+                        label: l10n.hudName,
+                        description: hud.taken == false
+                            ? l10n.hudConflict
+                            : l10n.hudShortcut,
+                        trailing: SettingsButtons(
+                          children: [
+                            StashHotkeyField(
+                              hotkey: hud.shortcut,
+                              semanticLabel: l10n.hudName,
+                              onRecordingChanged: hud.recording,
+                              onChanged: (value) =>
+                                  _write(HudController.shortcutKey, value),
+                            ),
+                            IdeButton(label: l10n.hudShow, onPressed: hud.show),
+                          ],
+                        ),
+                      ),
+                    ),
+                    ListenableBuilder(
+                      listenable: hud,
+                      builder: (context, _) => SettingsRow(
+                        label: l10n.hudTransparency,
+                        trailing: SettingsSlider(
+                          step: (hud.transparency / 5).round(),
+                          count: HudController.maxTransparency ~/ 5 + 1,
+                          label: '${hud.transparency}%',
+                          semanticLabel: l10n.hudTransparency,
+                          onChanged: (step) => hud.setTransparency(step * 5),
+                        ),
+                      ),
+                    ),
+                    ListenableBuilder(
+                      listenable: hud,
+                      builder: (context, _) => SettingsRow(
+                        label: l10n.hudZoom,
+                        description: l10n.hudZoomHint,
+                        trailing: SettingsSlider(
+                          step: ((hud.zoom - 70) / 10).round(),
+                          count: 10,
+                          label: '${hud.zoom}%',
+                          semanticLabel: l10n.hudZoom,
+                          onChanged: (step) => hud.setZoom(70 + step * 10),
+                        ),
+                      ),
+                    ),
+                    SettingsRow(
+                      label: l10n.hudFade,
+                      description: l10n.hudFadeHint,
+                      trailing: SettingsSlider(
+                        step: hud.fadeSeconds == 0 ? 0 : hud.fadeSeconds - 1,
+                        count: 10,
+                        label: hud.fadeSeconds == 0
+                            ? l10n.hudNever
+                            : '${hud.fadeSeconds} s',
+                        semanticLabel: l10n.hudFade,
+                        onChanged: (step) => _write(
+                          HudController.fadeKey,
+                          step == 0 ? 0 : step + 1,
+                        ),
+                      ),
+                    ),
+                    ListenableBuilder(
+                      listenable: hud.bridge,
+                      builder: (context, _) => SettingsRow(
+                        label: l10n.hudBridge,
+                        description: hud.bridge.failed
+                            ? l10n.hudBridgeFailed
+                            : l10n.hudBridgeHint,
+                        trailing: SettingsButtons(
+                          children: [
+                            if (hud.bridge.config case final config?)
+                              IdeButton(
+                                label: l10n.hudBridgeCopy,
+                                onPressed: () => Clipboard.setData(
+                                  ClipboardData(text: config),
+                                ),
+                              ),
+                            if (hud.bridge.active)
+                              IdeButton(
+                                label: l10n.hudBridgeStop,
+                                onPressed: hud.bridge.stop,
+                              )
+                            else
+                              IdeButton(
+                                label: l10n.hudBridgeStart,
+                                onPressed: hud.bridge.start,
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    SettingsSwitchRow(
+                      label: l10n.hudRemember,
+                      description: l10n.hudRememberHint,
+                      value: hud.remember,
+                      onChanged: (value) {
+                        _write(HudController.rememberKey, value);
+                        if (!value) hud.forget();
+                      },
+                    ),
+                    SettingsRow(
+                      label: l10n.hudMemory,
+                      description: l10n.hudMemoryHint,
+                      trailing: SettingsTextField(
+                        value: switch (settings?[HudController.memoryKey]) {
+                          final String s => s,
+                          _ => '',
+                        },
+                        semanticLabel: l10n.hudMemory,
+                        onSubmitted: (text) => _write(
+                          HudController.memoryKey,
+                          text.trim().isEmpty ? null : text.trim(),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
                 SettingsRow(
                   label: l10n.generalSettingsComposerSendShortcut,
                   description:
