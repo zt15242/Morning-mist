@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_agent/src/mcp/jsonrpc.dart';
+import 'package:bao_agent/src/mcp/transports.dart';
+import 'package:baocode/cua/cua_driver_io.dart';
 import 'package:baocode/cua/hud_planner.dart';
 import 'package:baocode/cua/hud_process.dart';
 import 'package:baocode/models/model_provider.dart';
@@ -27,6 +30,57 @@ class _Runtime implements HudProcess {
 
 void main() {
   final runtime = Platform.environment['MM_TEST_OSD_RUNTIME'];
+  test(
+    'chat connects to the staged OpenSkydive server over stdio',
+    () async {
+      final root = p.absolute(runtime!);
+      final config = openSkydiveConfig(
+        executableDir: Platform.isWindows
+            ? p.dirname(root)
+            : p.join(p.dirname(p.dirname(root)), 'MacOS'),
+        os: Platform.operatingSystem,
+        version: Platform.operatingSystemVersion,
+      )!;
+      final command = config['command'] as String;
+      final args = config['args'] as List<String>;
+      if (Platform.isWindows) {
+        expect(File(p.join(root, 'vcruntime140.dll')).existsSync(), isTrue);
+        final health = await Process.run(command, [...args, '--check-native']);
+        expect(health.exitCode, 0, reason: health.stderr.toString());
+        expect(jsonDecode(health.stdout as String)['ok'], isTrue);
+      }
+      final cwd = Directory.systemTemp.createTempSync('项目 测试 ');
+      addTearDown(() => cwd.deleteSync(recursive: true));
+      final transport = StdioTransport(
+        command: command,
+        arguments: args,
+        environment: Platform.environment,
+        workingDirectory: cwd.path,
+      );
+      addTearDown(transport.close);
+      final peer = JsonRpcPeer(transport.send);
+      transport.messages.listen(
+        peer.receive,
+        onDone: () => peer.close(transport.detail),
+      );
+      await transport.start();
+      await peer.request('initialize', {
+        'protocolVersion': '2025-06-18',
+        'capabilities': {},
+        'clientInfo': {'name': 'test', 'version': '1.0'},
+      });
+      await peer.notify('notifications/initialized');
+      final list = await peer.request('tools/list', {});
+      final tools = (list['tools'] as List).cast<Map>();
+      expect(
+        tools.map((tool) => tool['name']),
+        containsAll(['observe', 'act']),
+      );
+    },
+    skip: runtime == null
+        ? 'Set MM_TEST_OSD_RUNTIME to a staged runtime.'
+        : false,
+  );
   test(
     'bundled planner uses Morning Mist proxy and selected chat model',
     () async {

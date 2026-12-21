@@ -25,6 +25,7 @@ import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart'
     show Icons, MaterialApp, Locale, TextField, SizedBox;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 // Any send on an ordinary session or attempt to use its agent fails the test.
 class _Ordinary extends Fake implements AgentKernel {
@@ -71,6 +72,28 @@ void main() {
   File write(String path, String text) => File(path)
     ..createSync(recursive: true)
     ..writeAsStringSync(text);
+  // Junctions and hard links work without Windows Developer Mode.
+  void link(String path, String target, {bool directory = true}) {
+    if (!Platform.isWindows) {
+      Link(path).createSync(target);
+      return;
+    }
+    final result = Process.runSync(
+      'cmd.exe',
+      [
+        '/d',
+        '/c',
+        'mklink',
+        directory ? '/J' : '/H',
+        p.normalize(path),
+        p.normalize(target),
+      ],
+      stdoutEncoding: null,
+      stderrEncoding: null,
+    );
+    expect(result.exitCode, 0);
+  }
+
   MailMessage message(String text, {bool verified = true}) => MailMessage(
     id: 'private-mail-id',
     accountId: 'acct',
@@ -113,7 +136,7 @@ void main() {
     await workspace.load();
     investigator = ProjectMailInvestigator(
       workspace,
-      CustomizationStore(configDir: '${tmp.path}/user'),
+      CustomizationStore(configDir: p.join(tmp.path, 'user')),
       model: ask,
       storage: storage,
     );
@@ -167,7 +190,7 @@ void main() {
       vault: MailVault(store: MemorySecretStore()),
     );
     await storage.save(const MailSnapshot());
-    project = (Directory('${tmp.path}/sample')..createSync()).path;
+    project = (Directory(p.join(tmp.path, 'sample'))..createSync()).path;
     launched = 0;
     ordinary = KernelDescriptor(
       id: 'ordinary',
@@ -391,6 +414,70 @@ void main() {
   );
 
   group('descriptor-bounded project reports', () {
+    test('manual Apex investigation sends only the selected skill from a Chinese project path', () async {
+      final root = p.join(tmp.path, '测试 项目', '奥巴测试环境');
+      write(
+        '$root/force-app/main/default/classes/ServiceInquiryExpireBatch.cls',
+        'class ServiceInquiryExpireBatch {\r\n Date first = nextMonthFirst;\r\n}',
+      );
+      write(
+        '$root/.claude/skills/排查.v2/SKILL.md',
+        '---\r\nname: 项目排查\r\n---\r\n核对绑定变量',
+      );
+      write('${tmp.path}/user/skills/排查.v2/SKILL.md', '用户指引');
+      await workspace.openFolder(root);
+      final choices = await investigator.skills(root);
+      expect(choices['project:排查.v2'], '项目排查（项目）');
+      expect(choices['user:排查.v2'], '排查.v2（用户）');
+      final report = await investigator.investigate(
+        MailRule(
+          id: 'manual',
+          name: 'investigate',
+          action: MailAction.investigate,
+          accountId: 'acct',
+          project: root,
+          skill: 'project:排查.v2',
+        ),
+        message(
+          'Variable does not exist: nextMonthFirst\r\nClass.ServiceInquiryExpireBatch.execute: line 2, column 1',
+          verified: false,
+        ),
+        () => true,
+      );
+      final evidence = prompts.single['projectEvidence'];
+      expect(
+        evidence['sourceExcerpts'].join(),
+        contains('Date first = nextMonthFirst'),
+      );
+      expect(evidence['skill'], contains('核对绑定变量'));
+      expect(jsonEncode(prompts), isNot(contains('用户指引')));
+      expect(await investigator.openSession(root, report.sessionId!), isTrue);
+    });
+
+    test('unreadable projects and stale skills have distinct errors', () async {
+      final missing = throwsA(
+        isA<MailException>().having(
+          (e) => e.reason,
+          'reason',
+          MailFailure.projectUnavailable,
+        ),
+      );
+      await expectLater(
+        investigate('mail', skill: 'project:missing'),
+        throwsA(
+          isA<MailException>().having(
+            (e) => e.reason,
+            'reason',
+            MailFailure.skillUnavailable,
+          ),
+        ),
+      );
+      await Directory(project).delete(recursive: true);
+      await expectLater(investigator.skills(project), missing);
+      await expectLater(investigate('mail'), missing);
+      expect(prompts, isEmpty);
+    });
+
     test('Apex stack, user email, and follow-up reach the model and reopen encrypted', () async {
       const body =
           'System.AssertException: Expected: 1, Actual: 7\nClass.OrderHandler.check: line 2, column 1\nTrigger.OrderTrigger: line 1, column 1';
@@ -474,7 +561,7 @@ void main() {
       'explicit manual investigation stays in the selected full path',
       () async {
         final other = (Directory(
-          '${tmp.path}/another/sample',
+          p.join(tmp.path, 'another', 'sample'),
         )..createSync(recursive: true)).path;
         await workspace.openFolder(other);
         expect(investigator.projects.keys, unorderedEquals([project, other]));
@@ -606,8 +693,8 @@ void main() {
       write('$project/lib/large.dart', 'a' * 131073);
       write('$project/lib/.env', 'SESSION=unsafe');
       write('$project/lib/onlyInURL.dart', 'throw Error();');
-      Link('$project/lib/link.dart').createSync(outside.path);
-      Link('$project/lib/folder').createSync(outside.parent.path);
+      link('$project/lib/link.dart', outside.path, directory: false);
+      link('$project/lib/folder', outside.parent.path);
       final result = await investigate('''
 ../outside/x.dart:1
 ${outside.path}:1
@@ -636,7 +723,8 @@ lib/normal.dart:1
       ]) {
         expect(result.finding, isNot(contains(rejected)));
       }
-      final alias = Link('${tmp.path}/linked')..createSync(project);
+      final alias = Link(p.join(tmp.path, 'linked'));
+      link(alias.path, project);
       await workspace.openFolder(alias.path);
       await expectLater(
         investigator.investigate(
@@ -664,7 +752,7 @@ lib/normal.dart:1
         write('$local/disabled/SKILL.md', '---\nname: off\n---\n');
         write('${tmp.path}/user/skills/triage/SKILL.md', 'RangeError');
         final outside = write('${tmp.path}/elsewhere/SKILL.md', 'Timeout');
-        Link('$local/linked').createSync(outside.parent.path);
+        link('$local/linked', outside.parent.path);
         final found = await investigator.skills(project);
         expect(found.keys, unorderedEquals(['project:triage', 'user:triage']));
         final result = await investigate('RangeError', skill: 'project:triage');
@@ -739,5 +827,5 @@ lib/normal.dart:1
         );
       },
     );
-  }, skip: !Platform.isMacOS && !Platform.isLinux);
+  }, skip: !Platform.isMacOS && !Platform.isLinux && !Platform.isWindows);
 }

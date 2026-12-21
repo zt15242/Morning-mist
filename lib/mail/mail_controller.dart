@@ -675,7 +675,9 @@ class MailController extends ChangeNotifier {
   }) async {
     final a = _account(message.accountId);
     if (a == null || !projects.containsKey(project)) {
-      _reject();
+      _reject(
+        a == null ? MailFailure.configuration : MailFailure.projectUnavailable,
+      );
       return null;
     }
     final generation = _generation[a.id];
@@ -765,8 +767,10 @@ class MailController extends ChangeNotifier {
       try {
         if (source != null && current()) {
           final skill = rule.skill;
-          if (skill == null ||
-              (await skills(rule.project!)).containsKey(skill)) {
+          if (skill != null &&
+              !(await skills(rule.project!)).containsKey(skill)) {
+            failure = MailFailure.skillUnavailable;
+          } else {
             if (current()) {
               // Only this invocation gets the verified view. Display names
               // and attachment names are outside the monitor's signature.

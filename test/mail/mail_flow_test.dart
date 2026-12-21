@@ -18,6 +18,7 @@ import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:pinenacl/ed25519.dart';
@@ -64,7 +65,7 @@ void main() {
   test('Graph delta to a signed, read-only project investigation survives restart and replay', () async {
     final temp = await Directory.systemTemp.createTemp('mail-flow-');
     addTearDown(() => temp.delete(recursive: true));
-    final project = (Directory('${temp.path}/sample')..createSync()).path;
+    final project = (Directory(p.join(temp.path, 'sample'))..createSync()).path;
     final source = File('$project/lib/cart.dart')..createSync(recursive: true);
     const original = 'int pick(List<int> values) {\n  return values[3];\n}\n';
     await source.writeAsString(original);
@@ -282,5 +283,5 @@ void main() {
     expect(workspace.selected.id, incident.sessionId);
     expect(workspace.selected.session.canSend, isFalse);
     expect(await source.readAsString(), original);
-  }, skip: !Platform.isMacOS && !Platform.isLinux);
+  }, skip: !Platform.isMacOS && !Platform.isLinux && !Platform.isWindows);
 }

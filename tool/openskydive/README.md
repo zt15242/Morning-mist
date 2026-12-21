@@ -40,7 +40,7 @@ dart run tool/bundle_openskydive.dart "$app" darwin-arm64
 "$app/Contents/Helpers/openskydive-node" --no-addons "$app/Contents/Resources/openskydive/morning-mist.mjs" --check-native
 ```
 
-For Intel use darwin-x86_64. On Windows pass the directory containing the Flutter executable and windows-x64 or windows-arm64. The diagnostic command on Windows is
+For Intel use darwin-x86_64. On Windows pass the release directory containing the Flutter executable and its matching `vcruntime140.dll` and use windows-x64 or windows-arm64. The bundler copies this DLL beside the native helper. The diagnostic command on Windows is
 
 ```powershell
 .\openskydive\node.exe --no-addons .\openskydive\morning-mist.mjs --check-native
@@ -56,6 +56,14 @@ With a staged macOS debug bundle, run the Node checks and the Flutter proxy test
 app="$PWD/build/macos/Build/Products/Debug/Morning Mist.app"
 export MM_TEST_OSD_RUNTIME="$app/Contents/Resources/openskydive"
 "$app/Contents/Helpers/openskydive-node" tool/openskydive/test-runtime.mjs "$MM_TEST_OSD_RUNTIME"
+flutter test --no-pub test/cua
+```
+
+On Windows, point the checks at a staged bundle in a path containing spaces to exercise the same process launch as an installed desktop client. The Flutter test also checks the bundled DLL and starts the native helper for a health check.
+
+```powershell
+$env:MM_TEST_OSD_RUNTIME = "C:\Test Builds\Morning Mist\openskydive"
+& "$env:MM_TEST_OSD_RUNTIME\node.exe" tool/openskydive/test-runtime.mjs "$env:MM_TEST_OSD_RUNTIME"
 flutter test --no-pub test/cua
 ```
 

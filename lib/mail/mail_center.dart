@@ -387,6 +387,14 @@ String _failure(BuildContext context, MailFailure? reason) {
       '配置无效，请检查填写的信息。',
       'Invalid configuration. Check your settings.',
     ),
+    MailFailure.projectUnavailable => t(
+      '无法读取关联项目。请检查目录和读取权限，或选择本地磁盘上的非链接目录。',
+      'Cannot read the project. Check its permissions or choose a local folder without links or junctions.',
+    ),
+    MailFailure.skillUnavailable => t(
+      '所选 Skill 已停用或无法读取。请刷新后重新选择，或使用通用调查。',
+      'The selected skill is disabled or unreadable. Refresh and select it again, or use the default investigation.',
+    ),
     MailFailure.storage => t(
       '无法读写本地邮件数据，请检查存储权限。',
       'Cannot access local mail data. Check storage permissions.',

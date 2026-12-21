@@ -106,10 +106,10 @@ class _Controller extends ChangeNotifier implements MailController {
   ({String name, int index, int count})? folderProgress(String id) => null;
   @override
   int get unreadCount => messages.where((m) => m.unread).length;
+  final availableSkills = {'triage': 'Queue triage'};
   @override
-  Future<Map<String, String>> skills(String path) async => {
-    'triage': 'Queue triage',
-  };
+  Future<Map<String, String>> skills(String path) async =>
+      Map.of(availableSkills);
 
   bool get hasListenersForTest => hasListeners;
   final calls = <String>[];
@@ -527,6 +527,30 @@ void main() {
         'open:run',
         'opened',
       ]);
+    },
+  );
+
+  testWidgets(
+    'refresh discovers newly installed skills without closing the investigation',
+    (tester) async {
+      final c = _Controller()
+        ..messages = [_mail('a')]
+        ..canOpen = true;
+      c.availableSkills.clear();
+      await _mount(tester, c);
+      await _tap(tester, find.text('Investigate in project'));
+      await _tap(tester, find.text('Choose project').first);
+      await _tap(tester, find.text('Alpha · /work/a').last);
+      expect(find.textContaining('No available skills'), findsOneWidget);
+      c.availableSkills['project:apex'] = 'Apex';
+      await _tap(tester, find.byTooltip('Refresh skills'));
+      await _tap(
+        tester,
+        find.text('No skill, use default investigation').first,
+      );
+      await _tap(tester, find.text('Apex').last);
+      await _tap(tester, find.text('Start investigation'));
+      expect(c.calls.first, 'investigate:a:same-id:/work/a:project:apex');
     },
   );
 

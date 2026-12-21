@@ -10,6 +10,14 @@ import {pathToFileURL} from 'node:url';
 const root = resolve(process.argv[2]);
 const node = process.platform === 'win32' ? resolve(root,'node.exe') : resolve(root,'../../Helpers/openskydive-node');
 const script = resolve(root,'morning-mist.mjs');
+const { windowsNames } = await import(pathToFileURL(resolve(root,'windows-apps.mjs')));
+for (const name of ['画图工具', '画图', 'Paint', 'Microsoft Paint']) {
+  assert.equal(windowsNames.resolve(name), 'mspaint');
+}
+assert.equal(windowsNames.resolve('记事本'), 'notepad');
+for (const name of ['画图 3D', 'Microsoft.Paint_8wekyb3d8bbwe!App', 'C:\\Program Files\\Paint.exe']) {
+  assert.equal(windowsNames.resolve(name), name);
+}
 let answer, seen;
 const server = createServer(async (req,res)=>{
   let text='';

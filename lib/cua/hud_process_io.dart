@@ -23,6 +23,7 @@ Future<HudProcess> start({bool http = false}) async {
           'TMPDIR',
           'APPDATA',
           'LOCALAPPDATA',
+          'PROGRAMDATA',
           'LANG',
           'PROGRAMFILES',
           'WINDIR',
@@ -50,7 +51,7 @@ class _Child implements HudProcess {
       .map((line) => jsonDecode(line) as Map<String, dynamic>);
   @override
   void write(Map<String, Object?> command) =>
-      process.stdin.writeln(jsonEncode(command));
+      process.stdin.add(utf8.encode('${jsonEncode(command)}\n'));
   @override
   void close() {
     unawaited(process.stdin.close().catchError((Object _) {}));

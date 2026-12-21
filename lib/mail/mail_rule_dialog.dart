@@ -588,17 +588,49 @@ class _ProjectFieldsState extends State<_ProjectFields> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _pick(
-                    t('指定 Skill', 'Skill'),
-                    widget.skill ?? '',
-                    options,
-                    (v) => widget.onChanged(path, v.isEmpty ? null : v),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _pick(
+                          t('指定 Skill', 'Skill'),
+                          widget.skill ?? '',
+                          options,
+                          (v) => widget.onChanged(path, v.isEmpty ? null : v),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: t('刷新 Skill', 'Refresh skills'),
+                        onPressed: () => setState(load),
+                        icon: const Icon(Icons.refresh, size: 18),
+                      ),
+                    ],
                   ),
                   if (snapshot.hasError)
-                    _button(
-                      t('无法读取 Skill，重试', 'Could not load skills. Retry'),
-                      () => setState(load),
-                      icon: Icons.refresh,
+                    Text(
+                      snapshot.error is MailException
+                          ? _failure(
+                              context,
+                              (snapshot.error as MailException).reason,
+                            )
+                          : t(
+                              '无法读取 Skill，请刷新重试。',
+                              'Could not read skills. Refresh to retry.',
+                            ),
+                      style: _muted(),
+                    )
+                  else if (widget.skill != null &&
+                      !snapshot.data!.containsKey(widget.skill))
+                    Text(
+                      _failure(context, MailFailure.skillUnavailable),
+                      style: _muted(),
+                    )
+                  else if (snapshot.data!.isEmpty)
+                    Text(
+                      t(
+                        '未找到可用 Skill。请在项目的 .claude/skills 或用户配置目录的 skills 下添加「技能名/SKILL.md」，然后刷新。也可直接使用通用调查。',
+                        'No available skills. Add <name>/SKILL.md under the project’s .claude/skills or your user configuration’s skills folder and refresh, or continue without a skill.',
+                      ),
+                      style: _muted(),
                     ),
                 ],
               );

@@ -144,6 +144,8 @@ enum MailFailure {
   credentials,
   network,
   configuration,
+  projectUnavailable,
+  skillUnavailable,
   storage,
   vault,
   cache,

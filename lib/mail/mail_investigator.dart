@@ -53,10 +53,13 @@ final class ProjectMailInvestigator implements LiveMailInvestigator {
       if (_visible(project)) project.path: project.name,
   };
 
-  static final _skillName = RegExp(
-    r'^[\p{L}\p{N}][\p{L}\p{N}_-]{0,63}$',
-    unicode: true,
-  );
+  InvestigationFiles _files(String path) {
+    final files = InvestigationFiles.instance;
+    if (files == null || !files.available(path)) {
+      throw const MailException(MailFailure.projectUnavailable);
+    }
+    return files;
+  }
 
   /// CustomizationStore.list reads file contents (including through links)
   /// before returning names. Use its local config root but open SKILL.md
@@ -68,15 +71,9 @@ final class ProjectMailInvestigator implements LiveMailInvestigator {
     String? selected,
   }) async {
     final store = _customizations;
-    final files = InvestigationFiles.instance;
-    if (store == null ||
-        !store.supported ||
-        !store.isLocal ||
-        files == null ||
-        !current() ||
-        !files.available(path)) {
-      return const {};
-    }
+    if (!current()) return const {};
+    final files = _files(path);
+    if (store == null || !store.supported || !store.isLocal) return const {};
     final result = <String, _Skill>{};
     for (final scope in ['project', 'user']) {
       if (selected != null && !selected.startsWith('$scope:')) continue;
@@ -85,15 +82,21 @@ final class ProjectMailInvestigator implements LiveMailInvestigator {
       if (!current()) return const {};
       final base = [if (!own) '.claude', 'skills'];
       final folders = selected == null
-          ? files.skillFolders(root, base).take(64)
+          ? files.skillFolders(root, base)
           : [selected.substring(scope.length + 1)];
       for (final folder in folders) {
-        if (!_skillName.hasMatch(folder) || own && folder == 'synced') continue;
+        if (!isCustomizationName(folder) ||
+            own && folder.toLowerCase() == 'synced') {
+          continue;
+        }
         if (!current()) return const {};
         final text = files.read(root, [...base, folder, 'SKILL.md'], 32 * 1024);
         if (text == null) continue;
-        final name = parseFrontMatter(text)['name'] ?? folder;
-        if (!_skillName.hasMatch(name)) continue;
+        final name = switch (parseFrontMatter(text)['name']) {
+          final value? when value.isNotEmpty => value,
+          _ => folder,
+        };
+        if (!isCustomizationName(name)) continue;
         final skill = _Skill(folder, name, own, _symptom(text), text);
         if (skill.enabled) result['$scope:$folder'] = skill;
       }
@@ -142,8 +145,7 @@ final class ProjectMailInvestigator implements LiveMailInvestigator {
             (rule.sender.isNotEmpty || rule.accountId != mail.accountId))) {
       throw denied;
     }
-    final files = InvestigationFiles.instance;
-    if (files == null || !files.available(root)) throw denied;
+    final files = _files(root);
     _Skill? skill;
     bool authorized() =>
         current() && projects.containsKey(root) && (skill?.enabled ?? true);
@@ -151,7 +153,9 @@ final class ProjectMailInvestigator implements LiveMailInvestigator {
       final found = await _skills(root, authorized, selected: selected);
       if (!authorized()) throw cancelled;
       skill = found[selected];
-      if (skill == null) throw denied;
+      if (skill == null) {
+        throw const MailException(MailFailure.skillUnavailable);
+      }
     }
     final content = '${_clip(mail.subject, 512)}\n${_clip(mail.body, 32768)}';
     final symptom = _symptom(content);

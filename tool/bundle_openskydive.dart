@@ -216,6 +216,10 @@ Future<void> bundleOpenSkydive(
       const exe = 'openskydive-native.exe';
       await File(p.join(cache.path, 'target', triple, 'release', exe))
           .copy(p.join(helpers, exe));
+      // The native helper runs from a subdirectory. Windows doesn't
+      // search the Flutter executable's directory for its runtime DLL.
+      const crt = 'vcruntime140.dll';
+      await File(p.join(bundle.path, crt)).copy(p.join(helpers, crt));
     }
     await File(p.join(stage.path, 'runtime-node'))
         .copy(p.join(helpers, mac ? 'openskydive-node' : 'node.exe'));
@@ -233,6 +237,7 @@ Future<void> bundleOpenSkydive(
     }
     for (final entry in [
       'morning-mist.mjs',
+      'windows-apps.mjs',
       'hud-agent.mjs',
       'local-mcp.mjs',
     ]) {

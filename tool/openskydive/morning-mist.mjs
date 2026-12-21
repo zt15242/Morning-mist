@@ -9,6 +9,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { Vision } from './src/vision/index.js';
 import { ACTIONS, DOMAINS } from './src/discovery/catalog.js';
+import { windowsNames } from './windows-apps.mjs';
 
 // Remove provider management before discovery builds its lookup tables.
 for (const entries of [ACTIONS, DOMAINS]) {
@@ -38,7 +39,9 @@ process.once('exit', () => {
   if (child && child.exitCode === null) child.kill();
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
-const executor = new NativeExecutor({ nativeApp, socket }, () => {}, { launchHelper });
+const executor = new NativeExecutor({ nativeApp, socket }, () => {}, {
+  launchHelper, names: win ? windowsNames : undefined,
+});
 const { MM_OSD_BASE: base, MM_OSD_MODEL: model, MM_OSD_TOKEN: apiKey } = process.env;
 for (const key of ['MM_OSD_BASE', 'MM_OSD_MODEL', 'MM_OSD_TOKEN']) delete process.env[key];
 const configured = base && /^http:\/\/127\.0\.0\.1:\d+\/p\/[^/]+$/.test(base) && model && apiKey;
@@ -52,8 +55,14 @@ const runtime = new Runtime({}, {
 
 // Keep the complete instructions inside the host's tool description limit.
 const observe = TOOLS.find(t => t.name === 'observe');
-observe.description = 'Inspect an application with OpenSkydive. Returns its accessibility tree, element indices for act, and optional screenshot or OCR text. Set screenshot:true to work by coordinates. May reopen a hidden window.';
 const act = TOOLS.find(t => t.name === 'act');
+observe.description = 'Inspect an application with OpenSkydive. Returns its accessibility tree, element indices for act, and optional screenshot or OCR text. Set screenshot:true to work by coordinates. May reopen a hidden window.';
+if (win) {
+  observe.description += ' On Windows, observe also launches installed apps. Use an executable name, Start menu name or AppUserModelID. For Paint (画图) use app:"mspaint". list_apps only lists specialized actions, so an app can be opened even if absent there.';
+  for (const tool of [observe, act]) {
+    tool.inputSchema.properties.app.description = 'Windows application name, executable or AppUserModelID. Use the same value for observe and act.';
+  }
+}
 act.description = 'Control one app with OpenSkydive, in the background where supported. Drawing, WeChat input and some Windows actions may take focus. First observe the app. Pass capture_id for indexed actions. Supply an ordered steps array of {click:index|[x,y],option?,modifiers?,hold_ms?}, {type:text}, {key:xdotool_key}, {scroll:{target,direction,pages}}, {drag:{from:[x,y],to:[x,y]}}, {strokes:polylines}, {draw:polylines}, {shift:{target,by,px_per_unit}}, {quit:true} or {wait:condition,timeout_ms?}. Waits run locally. Check the returned effect and observe again when uncertain. For app-specific actions use search_actions, get_action_guide and execute_action.';
 if (configured) {
   act.description += ' Use {locate_click:description} for visual targeting or {wait:{vision:question}} and until.vision for visual checks. static_layout:true batches visual targets on a fixed screen.';

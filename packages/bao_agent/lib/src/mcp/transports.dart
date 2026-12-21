@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+
 import '../api/sse.dart';
 import '../util/json.dart';
 import '../util/processes.dart';
@@ -56,7 +58,12 @@ class StdioTransport extends McpTransport {
       environment: environment,
       includeParentEnvironment: false,
       workingDirectory: workingDirectory,
-      runInShell: Platform.isWindows,
+      // cmd.exe can strip the quotes around an executable when its
+      // arguments also contain quoted paths (e.g. Morning Mist's Node).
+      // Keep shell lookup for bare commands and .cmd/.bat launchers.
+      runInShell:
+          Platform.isWindows &&
+          !(p.isAbsolute(command) && command.toLowerCase().endsWith('.exe')),
     );
     _process = process;
     process.stdout
@@ -102,7 +109,7 @@ class StdioTransport extends McpTransport {
   Future<void> send(Map<String, Object?> message) async {
     final process = _process;
     if (process == null) throw const JsonRpcError('Not started');
-    process.stdin.writeln(jsonEncode(message));
+    process.stdin.add(utf8.encode('${jsonEncode(message)}\n'));
   }
 
   @override

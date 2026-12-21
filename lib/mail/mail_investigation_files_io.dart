@@ -3,17 +3,28 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
+
+part 'mail_investigation_files_windows.dart';
+
+abstract interface class InvestigationFiles {
+  static final InvestigationFiles? instance = Platform.isWindows
+      ? _WindowsFiles.load()
+      : _PosixFiles.load();
+
+  bool available(String path);
+  List<String> skillFolders(String root, List<String> folder);
+  String? read(String root, List<String> relative, int limit);
+}
 
 /// Never check a path and then open it by name. An editor may have replaced
 /// any component with a link between those operations. Walk from / using
 /// directory descriptors and O_NOFOLLOW, then stat and read the *same* fd.
 /// Dart's File.open follows links and FileStat doesn't report the link count.
 /// Fail closed on ABIs for which the native stat layout isn't known.
-final class InvestigationFiles {
-  static final instance = _load();
-
-  static InvestigationFiles? _load() {
+final class _PosixFiles implements InvestigationFiles {
+  static InvestigationFiles? load() {
     if (!const {
       Abi.macosArm64,
       Abi.macosX64,
@@ -23,7 +34,7 @@ final class InvestigationFiles {
       return null;
     }
     try {
-      return InvestigationFiles._();
+      return _PosixFiles._();
     } on ArgumentError {
       return null;
     }
@@ -32,7 +43,7 @@ final class InvestigationFiles {
   static final _libc = DynamicLibrary.process();
   static final _mac = Platform.isMacOS;
   static final _legacyMac = Abi.current() == Abi.macosX64;
-  InvestigationFiles._();
+  _PosixFiles._();
 
   final _alloc = _libc
       .lookupFunction<
@@ -141,6 +152,7 @@ final class InvestigationFiles {
     }
   }
 
+  @override
   bool available(String path) {
     final fd = _open(path, const [], directory: true);
     if (fd < 0) return false;
@@ -149,6 +161,7 @@ final class InvestigationFiles {
   }
 
   /// Bounded, non-recursive name listing for the two skills directories only.
+  @override
   List<String> skillFolders(String root, List<String> folder) {
     final fd = _open(root, folder, directory: true);
     if (fd < 0) return const [];
@@ -186,6 +199,7 @@ final class InvestigationFiles {
     return names..sort();
   }
 
+  @override
   String? read(String root, List<String> relative, int limit) {
     final fd = _open(root, relative, directory: false);
     if (fd < 0) return null;
