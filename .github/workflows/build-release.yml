@@ -2,7 +2,6 @@ name: Build Morning Mist Installers
 
 on:
   push:
-    branches: ['main']
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -17,6 +16,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: morning-mist-installers-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   remote:
@@ -64,7 +67,7 @@ jobs:
   macos:
     name: Build macOS DMG
     needs: remote
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -86,7 +89,6 @@ jobs:
 
       - name: Install dependencies
         run: |
-          softwareupdate --install-rosetta --agree-to-license > /dev/null 2>&1 || true
           brew install create-dmg
           flutter pub get
 
@@ -285,6 +287,14 @@ jobs:
             tag="$GITHUB_REF_NAME"
             if [[ "$tag" != "v$version" ]]; then
               echo "Tag $tag does not match pubspec version v$version" >&2
+              exit 1
+            fi
+            # A failed version can be rebuilt at a new commit. An older run
+            # must not publish artifacts for the tag after it was moved.
+            refs=$(git ls-remote --exit-code origin "refs/tags/$tag" "refs/tags/$tag^{}")
+            tag_commit=$(awk 'END { print $1 }' <<< "$refs")
+            if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+              echo "Tag $tag now points to a different commit; rebuild the current tag." >&2
               exit 1
             fi
           else
