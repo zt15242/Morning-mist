@@ -18016,13 +18016,13 @@ abstract class AppLocalizations {
   /// No description provided for @settingsBrowserKeywords.
   ///
   /// In en, this message translates to:
-  /// **'chrome extension edge brave arc web page tab agent'**
+  /// **'chrome extension edge brave arc web page tab agent openskydive computer use'**
   String get settingsBrowserKeywords;
 
   /// No description provided for @browserSettingsDescription.
   ///
   /// In en, this message translates to:
-  /// **'Let agents use your own browser, signed in as you: open pages, read them, click and type in the tabs you share with them. You can watch every step in the side panel.'**
+  /// **'Browser actions use your signed-in session. OpenSkydive permissions apply to each browser you select. The extension works only in tabs you share.'**
   String get browserSettingsDescription;
 
   /// No description provided for @browserSettingsUnsupported.
@@ -18031,16 +18031,28 @@ abstract class AppLocalizations {
   /// **'The browser is available on macOS, Windows and Linux only.'**
   String get browserSettingsUnsupported;
 
+  /// No description provided for @osdBrowsers.
+  ///
+  /// In en, this message translates to:
+  /// **'OpenSkydive browser control'**
+  String get osdBrowsers;
+
+  /// No description provided for @osdBrowsersDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose which browsers OpenSkydive can click and type in from chat, the command bar and approved local MCP calls. No extension is required. Input may briefly bring the browser to the front. Turn off a browser to revoke access.'**
+  String get osdBrowsersDescription;
+
   /// No description provided for @browserSettingsEnabled.
   ///
   /// In en, this message translates to:
-  /// **'Let Agents Use the Browser'**
+  /// **'Let agents use the browser extension'**
   String get browserSettingsEnabled;
 
   /// No description provided for @browserSettingsEnabledDescription.
   ///
   /// In en, this message translates to:
-  /// **'When off, agents have no browser tools and the extension disconnects.'**
+  /// **'Turning this off disconnects the extension and removes its shared-tab tools. OpenSkydive has separate controls.'**
   String get browserSettingsEnabledDescription;
 
   /// No description provided for @browserSettingsStatus.
@@ -24444,6 +24456,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Computer Use engine'**
   String get generalSettingsComputerUseEngine;
+
+  /// No description provided for @generalSettingsCuaExistingProfile.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow CUA to use signed-in browsers'**
+  String get generalSettingsCuaExistingProfile;
+
+  /// No description provided for @generalSettingsCuaExistingProfileDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow CUA in local chats to use existing Chromium profiles, including Chrome and Edge, to read pages and act as the signed-in user across sites. Changes apply when you send a message while the agent is idle.'**
+  String get generalSettingsCuaExistingProfileDescription;
 
   /// No description provided for @generalSettingsComputerUseEngineDescription.
   ///

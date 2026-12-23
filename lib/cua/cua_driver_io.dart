@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'openskydive_browsers.dart';
+
 Map<String, Object?>? bundledCuaDriver() {
   final executableDir = p.dirname(Platform.resolvedExecutable);
   final command = switch (Platform.operatingSystem) {
@@ -68,6 +70,11 @@ Map<String, Object?>? openSkydiveConfig({
   return {
     'type': 'stdio',
     'command': node,
-    'args': ['--no-addons', script],
+    'args': [
+      '--no-addons',
+      script,
+      '--browser-config',
+      OpenSkydiveBrowsers.file.path,
+    ],
   };
 }

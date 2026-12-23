@@ -1101,11 +1101,18 @@ class ClaudeCodeKernel
     if (!_running) return;
     final otherModel = _providerKey != _launchedProvider || _modelRefused;
     final servers = _computerUseServers;
+    // CUA reads existing-profile consent only when its runtime starts.
+    List<Object?>? cuaArgs(Map<String, Object?>? configs) =>
+        switch (configs?[ComputerUseEngine.cua.server]) {
+          {'args': final List<Object?> args} => args,
+          _ => null,
+        };
     final computerUseChanged =
         !setEquals(
           _launched?.stdioMcpServers.keys.toSet(),
           servers.keys.toSet(),
         ) ||
+        !listEquals(cuaArgs(_launched?.stdioMcpServers), cuaArgs(servers)) ||
         (servers.containsKey(ComputerUseEngine.openskydive.server) &&
             (_custom == null ? null : _model) != _launchedModel);
     if (!otherModel && !computerUseChanged && _autocompact == _launchedWindow) {

@@ -2,6 +2,10 @@ import 'dart:io';
 
 import 'package:baocode/browser/browser_bridge.dart';
 import 'package:baocode/browser/browser_tools.dart' show BrowserHistory;
+import 'package:baocode/cua/cua_driver.dart';
+import 'package:baocode/cua/openskydive_browsers.dart';
+import 'package:baocode/platform/data_dir.dart';
+import 'package:baocode/settings/pages/settings_widgets.dart';
 import 'package:baocode/settings/pages/browser_page.dart';
 import 'package:baocode/settings/user_settings.dart';
 import 'package:flutter/material.dart';
@@ -41,6 +45,53 @@ void main() {
     fail('timed out');
   }
 
+  testWidgets('OpenSkydive grants and revokes one browser independently', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final discover = CuaDriver.discover;
+    final original = DataDirectory.current;
+    addTearDown(() {
+      CuaDriver.discover = discover;
+      DataDirectory.current = original;
+    });
+    DataDirectory.current = DataDirectory(data.path);
+    CuaDriver.discover = () => {ComputerUseEngine.openskydive: {}};
+    final file = OpenSkydiveBrowsers.file;
+    expect(OpenSkydiveBrowsers.read(file), isEmpty);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: BrowserSettingsPage(settings: settings)),
+      ),
+    );
+    await tester.tap(find.text('OpenSkydive browser control'));
+    await tester.pumpAndSettle();
+    for (final (name, selected) in [
+      ('Google Chrome', {'chrome'}),
+      ('Microsoft Edge', {'chrome', 'edge'}),
+      ('Google Chrome', {'edge'}),
+      ('Microsoft Edge', <String>{}),
+    ]) {
+      await tester.tap(find.text(name));
+      await settle(tester, () {
+        final row = tester.widget<SettingsSwitchRow>(
+          find.ancestor(
+            of: find.text(name),
+            matching: find.byType(SettingsSwitchRow),
+          ),
+        );
+        return row.enabled &&
+            row.value ==
+                selected.contains(name == 'Google Chrome' ? 'chrome' : 'edge');
+      });
+      expect(OpenSkydiveBrowsers.read(file), selected);
+      await tester.pumpAndSettle();
+    }
+    expect(file.readAsStringSync(), contains('"mcpBrowserControl":false'));
+  });
+
   testWidgets(
     'the switch is kept in settings.json, and the extension is there to get',
     (tester) async {
@@ -59,13 +110,13 @@ void main() {
       // Never connected: it says to get the extension.
       expect(find.text('No browser has connected yet'), findsOneWidget);
 
-      await tester.tap(find.text('Let Agents Use the Browser'));
+      await tester.tap(find.text('Let agents use the browser extension'));
       await settle(tester, () => settings[BrowserBridge.settingKey] == false);
       expect(BrowserBridge.instance.enabled, isFalse);
       await tester.pump();
       expect(find.text('Status'), findsNothing);
 
-      await tester.tap(find.text('Let Agents Use the Browser'));
+      await tester.tap(find.text('Let agents use the browser extension'));
       await settle(
         tester,
         () => !settings.values.containsKey(BrowserBridge.settingKey),

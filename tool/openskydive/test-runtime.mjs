@@ -10,7 +10,14 @@ import {pathToFileURL} from 'node:url';
 const root = resolve(process.argv[2]);
 const node = process.platform === 'win32' ? resolve(root,'node.exe') : resolve(root,'../../Helpers/openskydive-node');
 const script = resolve(root,'morning-mist.mjs');
-const { windowsNames } = await import(pathToFileURL(resolve(root,'windows-apps.mjs')));
+const { windowsNames, waitForWebContent } = await import(pathToFileURL(resolve(root,'windows-apps.mjs')));
+assert.equal(windowsNames.resolve('Google Chrome'), 'chrome.exe');
+assert.equal(windowsNames.resolve('Microsoft Edge'), 'msedge.exe');
+let reads = 0;
+const fixture = {ax:async () => ++reads === 1 ? '12 tab item Test' : '14 document Customer'};
+waitForWebContent(fixture, async () => {});
+assert.equal(await fixture.ax('Chrome'), '14 document Customer');
+assert.equal(reads, 2);
 for (const name of ['画图工具', '画图', 'Paint', 'Microsoft Paint']) {
   assert.equal(windowsNames.resolve(name), 'mspaint');
 }

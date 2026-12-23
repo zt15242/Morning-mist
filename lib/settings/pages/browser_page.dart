@@ -5,6 +5,8 @@ import 'package:flutter/widgets.dart';
 
 import '../../browser/browser_bridge.dart';
 import '../../browser/browser_tools.dart' show BrowserHistory;
+import '../../cua/cua_driver.dart';
+import '../../cua/openskydive_browsers.dart';
 import '../../ide/ide_button.dart';
 import '../../ide/ide_dialog.dart';
 import '../../l10n/l10n.dart';
@@ -116,6 +118,8 @@ class BrowserSettingsPage extends StatelessWidget {
             children: [SettingsRow(label: l10n.browserSettingsUnsupported)],
           )
         else ...[
+          if (CuaDriver.discover().containsKey(ComputerUseEngine.openskydive))
+            const _OpenSkydiveBrowsers(),
           SettingsCard(
             children: [
               SettingsSwitchRow(
@@ -194,7 +198,6 @@ class BrowserSettingsPage extends StatelessWidget {
               ],
             ),
         ],
-
       ],
     );
   }
@@ -360,4 +363,60 @@ class BrowserHistoryNotice extends StatelessWidget {
       },
     );
   }
+}
+
+class _OpenSkydiveBrowsers extends StatefulWidget {
+  const _OpenSkydiveBrowsers();
+
+  @override
+  State<_OpenSkydiveBrowsers> createState() => _OpenSkydiveBrowsersState();
+}
+
+class _OpenSkydiveBrowsersState extends State<_OpenSkydiveBrowsers> {
+  final file = OpenSkydiveBrowsers.file;
+  late Set<String> allowed = OpenSkydiveBrowsers.read(file);
+  bool open = false;
+  bool saving = false;
+  String? error;
+
+  Future<void> change(String id, bool on) async {
+    if (saving) return;
+    setState(() {
+      saving = true;
+      error = null;
+    });
+    try {
+      final next = OpenSkydiveBrowsers.read(file);
+      if (on) {
+        next.add(id);
+      } else {
+        next.remove(id);
+      }
+      await OpenSkydiveBrowsers.write(file, next);
+      allowed = next;
+    } on FileSystemException catch (e) {
+      if (mounted) error = context.l10n.customizeSaveFailed(e.message);
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => SettingsFolding(
+    title: context.l10n.osdBrowsers,
+    description: error ?? context.l10n.osdBrowsersDescription,
+    summary: allowed.map((id) => OpenSkydiveBrowsers.names[id]!).join(', '),
+    open: open,
+    onToggle: () => setState(() => open = !open),
+    children: [
+      for (final entry in OpenSkydiveBrowsers.names.entries)
+        if (!Platform.isWindows || entry.key != 'safari')
+          SettingsSwitchRow(
+            label: entry.value,
+            value: allowed.contains(entry.key),
+            enabled: !saving,
+            onChanged: (on) => change(entry.key, on),
+          ),
+    ],
+  );
 }

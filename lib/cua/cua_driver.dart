@@ -12,6 +12,7 @@ enum ComputerUseEngine {
 abstract final class CuaDriver {
   static const settingKey = 'chat.computerUse';
   static const engineKey = 'chat.computerUseEngine';
+  static const existingProfileKey = 'chat.cuaExistingProfile';
 
   static Map<String, Object?> Function() settings = () => const {};
   static Map<ComputerUseEngine, Map<String, Object?>> Function() discover =
@@ -43,6 +44,20 @@ abstract final class CuaDriver {
     if (values[settingKey] != true) return const {};
     final available = discover();
     final engine = selected(values, available.keys);
-    return engine == null ? const {} : {engine.server: available[engine]};
+    if (engine == null) return const {};
+    final config = available[engine]!;
+    if (engine == ComputerUseEngine.cua && values[existingProfileKey] == true) {
+      return {
+        engine.server: {
+          ...config,
+          'args': [
+            ...?config['args'] as List<String>?,
+            '--grant',
+            'existing-profile',
+          ],
+        },
+      };
+    }
+    return {engine.server: config};
   }
 }

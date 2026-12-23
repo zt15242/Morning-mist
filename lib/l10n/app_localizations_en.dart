@@ -11072,22 +11072,29 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsBrowserKeywords =>
-      'chrome extension edge brave arc web page tab agent';
+      'chrome extension edge brave arc web page tab agent openskydive computer use';
 
   @override
   String get browserSettingsDescription =>
-      'Let agents use your own browser, signed in as you: open pages, read them, click and type in the tabs you share with them. You can watch every step in the side panel.';
+      'Browser actions use your signed-in session. OpenSkydive permissions apply to each browser you select. The extension works only in tabs you share.';
 
   @override
   String get browserSettingsUnsupported =>
       'The browser is available on macOS, Windows and Linux only.';
 
   @override
-  String get browserSettingsEnabled => 'Let Agents Use the Browser';
+  String get osdBrowsers => 'OpenSkydive browser control';
+
+  @override
+  String get osdBrowsersDescription =>
+      'Choose which browsers OpenSkydive can click and type in from chat, the command bar and approved local MCP calls. No extension is required. Input may briefly bring the browser to the front. Turn off a browser to revoke access.';
+
+  @override
+  String get browserSettingsEnabled => 'Let agents use the browser extension';
 
   @override
   String get browserSettingsEnabledDescription =>
-      'When off, agents have no browser tools and the extension disconnects.';
+      'Turning this off disconnects the extension and removes its shared-tab tools. OpenSkydive has separate controls.';
 
   @override
   String get browserSettingsStatus => 'Status';
@@ -15060,6 +15067,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get generalSettingsComputerUseEngine => 'Computer Use engine';
+
+  @override
+  String get generalSettingsCuaExistingProfile =>
+      'Allow CUA to use signed-in browsers';
+
+  @override
+  String get generalSettingsCuaExistingProfileDescription =>
+      'Allow CUA in local chats to use existing Chromium profiles, including Chrome and Edge, to read pages and act as the signed-in user across sites. Changes apply when you send a message while the agent is idle.';
 
   @override
   String get generalSettingsComputerUseEngineDescription =>

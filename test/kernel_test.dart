@@ -3781,50 +3781,73 @@ void main() {
       kernel.dispose();
     });
 
-    test('Computer Use changes engines on the next idle turn', () async {
-      final originalSettings = CuaDriver.settings;
-      final originalDiscover = CuaDriver.discover;
-      addTearDown(() {
-        CuaDriver.settings = originalSettings;
-        CuaDriver.discover = originalDiscover;
-      });
-      final preferences = <String, Object?>{CuaDriver.settingKey: true};
-      CuaDriver.settings = () => preferences;
-      CuaDriver.discover = () => {
-        for (final engine in ComputerUseEngine.values)
-          engine: {'type': 'stdio', 'command': engine.name},
-      };
-      final launches = <ClaudeLaunch>[];
-      final clis = <FakeCli>[];
-      final kernel = ClaudeCodeKernel(
-        MockKernels.claudeCode,
-        const KernelContext(cwd: '/p'),
-        start: (launch) async {
-          launches.add(launch);
-          clis.add(FakeCli());
-          return clis.last;
-        },
-      );
-      addTearDown(kernel.dispose);
-      kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
-      await pumpEventQueue();
-      expect(launches.single.stdioMcpServers.keys, ['morning-mist-cua']);
-      preferences[CuaDriver.engineKey] = 'openskydive';
-      clis.single.push({
-        'type': 'system',
-        'subtype': 'init',
-        'session_id': 's1',
-        'model': 'claude-opus-4-6',
-      });
-      clis.single.push({'type': 'result', 'subtype': 'success'});
-      await pumpEventQueue();
-      expect(clis.single.closed, isFalse);
-      kernel.send(const KernelTurn(id: 'u2', text: 'continue'));
-      await pumpEventQueue();
-      expect(clis.first.closed, isTrue);
-      expect(launches.last.resume, 's1');
-      expect(launches.last.stdioMcpServers.keys, ['morning-mist-openskydive']);
-    });
+    test(
+      'Computer Use applies grants and engines on the next idle turn',
+      () async {
+        final originalSettings = CuaDriver.settings;
+        final originalDiscover = CuaDriver.discover;
+        addTearDown(() {
+          CuaDriver.settings = originalSettings;
+          CuaDriver.discover = originalDiscover;
+        });
+        final preferences = <String, Object?>{CuaDriver.settingKey: true};
+        CuaDriver.settings = () => preferences;
+        CuaDriver.discover = () => {
+          for (final engine in ComputerUseEngine.values)
+            engine: {
+              'type': 'stdio',
+              'command': engine.name,
+              if (engine == ComputerUseEngine.cua) 'args': ['mcp'],
+            },
+        };
+        final launches = <ClaudeLaunch>[];
+        final clis = <FakeCli>[];
+        final kernel = ClaudeCodeKernel(
+          MockKernels.claudeCode,
+          const KernelContext(cwd: '/p'),
+          start: (launch) async {
+            launches.add(launch);
+            clis.add(FakeCli());
+            return clis.last;
+          },
+        );
+        addTearDown(kernel.dispose);
+        kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+        await pumpEventQueue();
+        expect(launches.single.stdioMcpServers.keys, ['morning-mist-cua']);
+        Future<void> resume() async {
+          final previous = clis.last;
+          previous.push({
+            'type': 'system',
+            'subtype': 'init',
+            'session_id': 's1',
+            'model': 'claude-opus-4-6',
+          });
+          previous.push({'type': 'result', 'subtype': 'success'});
+          await pumpEventQueue();
+          expect(previous.closed, isFalse);
+          kernel.send(KernelTurn(id: 'u${clis.length + 1}', text: 'continue'));
+          await pumpEventQueue();
+          expect(previous.closed, isTrue);
+          expect(launches.last.resume, 's1');
+        }
+
+        Object? args() =>
+            (launches.last.stdioMcpServers['morning-mist-cua'] as Map)['args'];
+        expect(args(), ['mcp']);
+        preferences[CuaDriver.existingProfileKey] = true;
+        await resume();
+        expect(args(), ['mcp', '--grant', 'existing-profile']);
+        preferences.remove(CuaDriver.existingProfileKey);
+        await resume();
+        expect(args(), ['mcp']);
+        preferences[CuaDriver.engineKey] = 'openskydive';
+        await resume();
+        expect(launches.last.stdioMcpServers.keys, [
+          'morning-mist-openskydive',
+        ]);
+      },
+    );
 
     test('skills, MCP servers and tools switched off: given at start, and '
         'again whole as they change', () async {

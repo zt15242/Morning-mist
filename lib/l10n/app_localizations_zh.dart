@@ -10499,21 +10499,28 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsBrowserKeywords =>
-      '浏览器 chrome 扩展 插件 网页 标签页 edge brave arc';
+      '浏览器 chrome 扩展 插件 网页 标签页 edge brave arc openskydive 电脑操作';
 
   @override
   String get browserSettingsDescription =>
-      '让 agent 用你自己的浏览器，沿用你的登录状态：在你共享给它的标签页里打开网页、读取内容、点击和输入。它的每一步操作都能在侧边栏里看到。';
+      '浏览器操作会沿用你的登录状态。OpenSkydive 按浏览器授权，浏览器扩展仅操作你共享的标签页。';
 
   @override
   String get browserSettingsUnsupported => '浏览器功能只支持 macOS、Windows 和 Linux。';
 
   @override
-  String get browserSettingsEnabled => '允许 agent 使用浏览器';
+  String get osdBrowsers => 'OpenSkydive 浏览器控制';
+
+  @override
+  String get osdBrowsersDescription =>
+      '选择允许 OpenSkydive 点击和输入的浏览器。适用于对话、悬浮框和你批准的本机 MCP 请求。无需安装扩展，操作时可能短暂切到前台。关闭对应开关即可撤销授权。';
+
+  @override
+  String get browserSettingsEnabled => '允许 agent 使用浏览器扩展';
 
   @override
   String get browserSettingsEnabledDescription =>
-      '关闭后 agent 不再有浏览器工具，扩展也会断开连接。';
+      '关闭后扩展会断开连接，agent 将无法使用扩展的共享标签页工具。OpenSkydive 单独授权。';
 
   @override
   String get browserSettingsStatus => '状态';
@@ -14231,6 +14238,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get generalSettingsComputerUseEngine => '操作引擎';
+
+  @override
+  String get generalSettingsCuaExistingProfile => '允许 CUA 使用已登录的浏览器';
+
+  @override
+  String get generalSettingsCuaExistingProfileDescription =>
+      '允许 CUA 在本地对话中使用 Chrome、Edge 等浏览器的现有配置，读取页面并以登录账号操作。此授权不限于当前网站。更改在智能体空闲后发送下一条消息时生效。';
 
   @override
   String get generalSettingsComputerUseEngineDescription =>

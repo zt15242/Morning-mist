@@ -4,12 +4,25 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { Vision } from './src/vision/index.js';
 import { ACTIONS, DOMAINS } from './src/discovery/catalog.js';
-import { windowsNames } from './windows-apps.mjs';
+import { waitForWebContent, windowsNames } from './windows-apps.mjs';
+import { guardInputs } from './src/executor/guard.js';
+import { webRoute } from './src/executor/web-route.js';
+import { browserAllowed, browserOf } from './src/executor/browsers.js';
+import { knownHighRisk } from './src/executor/highrisk.js';
+import { activePort, envPorts } from './src/web-core/web-cdp.js';
+import { isCaptureToken } from './src/capture-token.js';
+import { mcpBrowserAllowed } from './src/executor/mcp-browser.js';
+
+// Only Morning Mist's Settings page grants browser input. Never inherit
+// the standalone OpenSkydive app's config or its connected-agent grant.
+const config = process.argv[2] === '--browser-config' ? process.argv.splice(2, 2)[1] : null;
+if (config && !isAbsolute(config)) throw new Error('Expected an absolute browser config path');
+process.env.OPENSKYDIVE_CONFIG = config ?? join(import.meta.dirname, 'no-browser-grant.json');
 
 // Remove provider management before discovery builds its lookup tables.
 for (const entries of [ACTIONS, DOMAINS]) {
@@ -39,8 +52,16 @@ process.once('exit', () => {
   if (child && child.exitCode === null) child.kill();
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
-const executor = new NativeExecutor({ nativeApp, socket }, () => {}, {
+const native = new NativeExecutor({ nativeApp, socket }, () => {}, {
   launchHelper, names: win ? windowsNames : undefined,
+});
+if (win) waitForWebContent(native);
+// Same order as OpenSkydive's native/backend.js. Keep our per-session
+// helper and apply the user's browser choices to every input, including
+// native planner calls and application names resolved by the OS.
+const executor = guardInputs(webRoute(native), {
+  allowed: hit => !!config && browserAllowed(hit) && mcpBrowserAllowed(),
+  notice: false,
 });
 const { MM_OSD_BASE: base, MM_OSD_MODEL: model, MM_OSD_TOKEN: apiKey } = process.env;
 for (const key of ['MM_OSD_BASE', 'MM_OSD_MODEL', 'MM_OSD_TOKEN']) delete process.env[key];
@@ -53,6 +74,24 @@ const runtime = new Runtime({}, {
     : { locate:unavailable, locateMany:unavailable, check:unavailable },
 });
 
+// Upstream Engine resolves string targets to accessibility indices before
+// click(), skipping webRoute.clickText. Keep index/coordinate/token handling
+// intact and only route plain labels when OpenSkydive sees a web endpoint.
+const nativeStep = runtime.engine.act.bind(runtime.engine);
+runtime.engine.act = async (app, step, located, hooks = {}) => {
+  if ('fill_password' in step) throw new Error('Enter passwords manually in Morning Mist.');
+  if (typeof step.click === 'string' && step.click.trim() &&
+      !isCaptureToken(step.click) && !hooks.captureId && Object.keys(step).length === 1) {
+    const browser = browserOf(knownHighRisk(app));
+    if (browser && (envPorts().has(browser.id) || activePort(browser.id))) {
+      await hooks.onStep?.({ app, action:'click', point:null, size:null, label:step.click });
+      hooks.signal?.throwIfAborted();
+      return executor.clickText(app, step.click);
+    }
+  }
+  return nativeStep(app, step, located, hooks);
+};
+
 // Keep the complete instructions inside the host's tool description limit.
 const observe = TOOLS.find(t => t.name === 'observe');
 const act = TOOLS.find(t => t.name === 'act');
@@ -64,6 +103,7 @@ if (win) {
   }
 }
 act.description = 'Control one app with OpenSkydive, in the background where supported. Drawing, WeChat input and some Windows actions may take focus. First observe the app. Pass capture_id for indexed actions. Supply an ordered steps array of {click:index|[x,y],option?,modifiers?,hold_ms?}, {type:text}, {key:xdotool_key}, {scroll:{target,direction,pages}}, {drag:{from:[x,y],to:[x,y]}}, {strokes:polylines}, {draw:polylines}, {shift:{target,by,px_per_unit}}, {quit:true} or {wait:condition,timeout_ms?}. Waits run locally. Check the returned effect and observe again when uncertain. For app-specific actions use search_actions, get_action_guide and execute_action.';
+act.description += ' For browsers, check the target page first. Prefer {click:"exact visible text"} for OpenSkydive web input. Access is managed in Morning Mist Settings → Browser → OpenSkydive. Never retry a submission without verifying the result.';
 if (configured) {
   act.description += ' Use {locate_click:description} for visual targeting or {wait:{vision:question}} and until.vision for visual checks. static_layout:true batches visual targets on a fixed screen.';
 } else {

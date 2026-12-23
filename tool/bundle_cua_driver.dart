@@ -5,16 +5,16 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
-const _version = '0.73.3';
+const _version = '0.84.1';
 const _checksums = {
   'darwin-arm64.tar.gz':
-      'fdc79ec65300b25a3ea0d15e907ff081d717e5ed5738edeaedc0110f039c5983',
+      '7e5dafe638814366f8d97bdb59eafbe06a5791503e05972e62941b68f13270a2',
   'darwin-x86_64.tar.gz':
-      '80cd55a6d228ef4bf39660b748fdcf7df6d79770d257bbb588997da1220df4d3',
+      '5c71fc771ea2ab9b7928ca2807438fc9b4dbb152ab836f5d2a3c6eb5015951f1',
   'windows-arm64.zip':
-      '7f2ba29924dcd86bddda1c112f58951a855cfd7cea9a6bab18c70fc00c8259cf',
+      '141d96162da4caff4860d029545619b81db9a57f7efcb45784cae5d47ee462f3',
   'windows-x86_64.zip':
-      'c0ee69bde9d6c28b269b75863539708b2fed0dcefd8e3ce88e35bf06aae9c183',
+      '73c012fa4b560ea4a7da4e506af82f18ed4fe64614b4f92f47a961cd9a749b3c',
 };
 
 Future<void> main(List<String> arguments) async {

@@ -475,7 +475,12 @@ class HudController extends ChangeNotifier {
       notes: const [
         '<system-reminder>This request comes from the OpenSkydive command bar. '
             'For desktop actions use morning-mist-openskydive observe and act or its '
-            'app-specific actions. Prefer background interaction. Do not substitute '
+            'app-specific actions. Use only OpenSkydive on web pages, never the '
+            'browser extension or browser_* tools. Verify the '
+            'browser and target page before input. If browser control is off, '
+            'direct the user to Settings → Browser → OpenSkydive. A driver refusal '
+            'does not establish site permissions. Respect existing data-entry rules. '
+            'Prefer background interaction. Do not substitute '
             'shell commands, scripts or other computer drivers. Verify the result, '
             'then reply briefly in the user’s language. If blocked, explain why.</system-reminder>',
       ],

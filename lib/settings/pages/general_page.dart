@@ -494,6 +494,17 @@ class GeneralSettingsPage extends StatelessWidget {
                           _write(CuaDriver.engineKey, value?.name),
                     ),
                   ),
+                  if (engine == ComputerUseEngine.cua)
+                    SettingsSwitchRow(
+                      label: l10n.generalSettingsCuaExistingProfile,
+                      description:
+                          l10n.generalSettingsCuaExistingProfileDescription,
+                      value: settings?[CuaDriver.existingProfileKey] == true,
+                      onChanged: (on) => _write(
+                        CuaDriver.existingProfileKey,
+                        on ? true : null,
+                      ),
+                    ),
                   if (HudController.current case final hud?
                       when hud.enabled) ...[
                     ListenableBuilder(
