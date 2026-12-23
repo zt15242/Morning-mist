@@ -985,6 +985,7 @@ const reader = Bun.stdin.stream().getReader();
 const dec = new TextDecoder();
 let buf = "";
 let turnCount = 0;
+const approvalResponses = new Set<number>();
 while (true) {
   const { value, done } = await reader.read();
   if (done) break;
@@ -1098,8 +1099,11 @@ while (true) {
           _meta: null,
         },
       });
-    } else if (!msg.method && msg.id === 7002) {
-      send({ method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
+    } else if (!msg.method && [7001, 7002, 7003].includes(msg.id)) {
+      approvalResponses.add(msg.id);
+      if (approvalResponses.size === 3) {
+        send({ method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
+      }
     }
   }
 }

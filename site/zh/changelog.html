@@ -30,6 +30,76 @@
   <h1>更新日志</h1>
   <p class="subtitle">BaoCode 每个版本的变化。</p>
 
+  <section class="release" id="v2.0.16">
+    <h2 class="plain"><a href="#v2.0.16">2.0.16</a></h2>
+    <p>这一版带来 Antigravity 与 Codex 多账号管理与均衡调度、升级至 API v2 的官方 Codex 插件（新增上下文窗口选择与按模型 Fast 模式）、Antigravity 的 Gemini API Key 与自定义网关鉴权、IDE 源代码管理重扫仓库，以及插件、Windows 兼容性、macOS 屏幕采集与流式渲染的多项稳定性修复。</p>
+    <p>新功能</p>
+    <ul>
+    <li>多账号管理与均衡：为 Antigravity 与 Codex 新增多账号支持与负载均衡调度，提供插件详情页多账号管理、输入框快捷切换账号与策略，以及用量页和对话配额栏的多账号聚合配额展示。</li>
+    <li>官方 Codex 插件升级：内置 Codex 插件升级至 API v2，带来原生流式输出、审批确认、结构化提问、MCP 状态/重连/OAuth 控制、子代理卡片、后台终端、账号配额查询与托管 CLI 安装，并新增上下文窗口选择与按模型独立的 Fast 模式开关。</li>
+    <li>Antigravity API Key 与自定义网关：Antigravity 插件支持切换为 Gemini API Key 鉴权与可选自定义网关地址，按网关模型列表过滤可用模型，不影响已保存的 Google OAuth 账号与缓存。</li>
+    <li>源代码管理重扫仓库：支持在 IDE 源代码管理中手动重新扫描项目内的 Git 仓库，无需重新打开工作区，并在原仓库仍可用时保持选中状态。</li>
+    </ul>
+    <p>修复</p>
+    <ul>
+    <li>Antigravity 与技能发现：将 xhigh 思考档位折叠归入对应模型；支持 disable-model-invocation 技能与斜杠命令；修复斜杠命令展开、命名与旧版远程回退问题；修复插件路径直接指向 SKILL.md 时无法发现技能的问题。</li>
+    <li>插件与 Windows 兼容性：按 PATHEXT 解析 Windows 可执行文件并解包 .cmd 垫片，保留 Codex 并发流式输出块顺序；启动插件进程前等待内置插件同步完成以消除启动竞态；使用固定版本 Bun 1.4.2 重新打包内置内核宿主。</li>
+    <li>macOS 屏幕采集：在 ScreenCaptureKit 采集前先唤醒休眠显示器，并加固采集生命周期管理、异常恢复与唤醒节流。</li>
+    <li>界面与渲染：失焦窗口下保持计时器 30 Hz 与流式对话 66 ms 刷新节奏；修复源代码管理初次加载完成前短暂闪现空态重扫按钮的问题。</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.15">
+    <h2 class="plain"><a href="#v2.0.15">2.0.15</a></h2>
+    <p>这一版带来多内核代理插件体系与签名热更新（官方内置 Antigravity 与 Codex 两个插件）、重构后的双栏模型选择器与插件/技能/Stash 视图、免额外权限的多配置浏览器路由，以及 Codex、Antigravity、Claude Code 与界面渲染的多项修复。</p>
+    <p>新功能</p>
+    <ul>
+    <li>代理插件与热更新：推出多内核代理插件系统，官方内置 Antigravity 与 Codex 插件，在各插件间统一桥接 MCP 服务器、技能、规则与用量统计，支持签名后台热更新及全新插件管理页。</li>
+    <li>远程主机插件执行：连接 SSH 远程主机时，支持在本地通过内部远程 MCP 桥接运行非 Claude Code 插件。</li>
+    <li>模型选择器：重构为固定高度双栏布局，支持顶部搜索、点击切换来源栏、拖拽自定义来源排序，并精简了模型标签显示。</li>
+    <li>工作区视图：重新设计技能（Skills）与 Stash 视图，并在自定义、Stash 与插件页提供贯通双栏的统一搜索顶栏及稳定列表宽度。</li>
+    <li>浏览器多配置路由：无需额外权限即可识别浏览器配置文件，支持跨多个浏览器配置与标签页并行路由工具调用。</li>
+    </ul>
+    <p>改进</p>
+    <ul>
+    <li>对话性能：缓存模型列表、插件图标与品牌图标查找结果，并降低空闲计时器刷新频率，减少界面重绘开销。</li>
+    </ul>
+    <p>修复</p>
+    <ul>
+    <li>Antigravity 与 Codex：修复 macOS 上查询 Antigravity 配额时重定向 HOME 及触发意外浏览器弹窗的问题；修复 Codex 在 ChatGPT 请求中的 Persistent 模式转换，移除多余持久化指令并支持 ultra 推理强度。</li>
+    <li>插件与 MCP：主动停止插件时通知活跃会话；启用用户 MCP 工具时在内置核心中正确提供。</li>
+    <li>Claude Code 与对话：同步模型缓存与 ~/.claude/settings.json 并检测系统环境变量覆盖；修复长回复复制为图片时发糊的问题；仅保存输入框中当前有效的图片附件。</li>
+    <li>浏览器与界面：加固多配置探测、去重与回退切换；保留半透明主题色原有的透明度；修复搜索框聚焦/输入抖动、对话宽度与选择器/Stash 样式问题。</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.14">
+    <h2 class="plain"><a href="#v2.0.14">2.0.14</a></h2>
+    <p>这一版修复了 Antigravity CLI 1.5.32+ 登录页黑屏报错的问题，带来 Obsidian Indigo 主题与光学质感表面、Stash 与自定义页常驻分栏及浮窗快速打开、完整越南语本地化、Antigravity ACP 配额与 Claude Plan 重置时间展示，以及多项对话、编辑器、Windows 与 SSH 稳定性修复。</p>
+    <p>新功能</p>
+    <ul>
+    <li>主题与光学表面：新增 Obsidian Indigo (Alpha) 深色主题，配套全出血光学背景与无缝岛式标签页；自动主题模式支持自定义偏好的浅色/深色主题，并新增主题定制覆盖层。</li>
+    <li>Stash 与自定义：宽屏下 Stash 和自定义页面升级为常驻双栏布局；Stash 浮窗新增可拖拽分组侧边栏、键盘驱动的快速打开，并打磨了动画与附件条布局。</li>
+    <li>对话与移动端：上下文面板新增「压缩上下文」按钮；复制按钮右键菜单支持将回复复制为渲染后的 Markdown 图片；消息自动换行改为全局持久化并带滚动锚定；支持通过 /mcp 打开 MCP 服务器面板；移动端接入桌面端提示词润色能力。</li>
+    <li>Antigravity 与用量：在桌面端输入框栏与手机端模型选择器中展示 Antigravity ACP 配额；Plan 用量标题旁展示脱敏后的 Antigravity 账号；自动检测本地 Antigravity 账号切换并同步设置缓存；用量页新增 Claude Plan 下次重置时间。</li>
+    <li>编辑器、文件树与浏览器工具：只读日志标签页支持实时追踪（tail -f）；新增 TOML 语法支持；资源管理器右键菜单新增「添加到对话」；跳转文件链接行时平滑滚动并脉冲高亮；浏览器工具截图支持落盘并返回文件元数据。</li>
+    <li>本地化与 macOS：新增完整越南语界面本地化；macOS 通知中心按分组聚合代理通知。</li>
+    </ul>
+    <p>改进</p>
+    <ul>
+    <li>工作区与终端界面：统一弹窗组件与过渡动效，对齐 macOS 对话标题栏与 IDE 布局并居中命令中心；远程 SSH 主机弹窗重构为双栏视图，支持 ~/.ssh/config 摘要与就地编辑；Markdown 预览隐藏 YAML front matter 与 HTML 注释；集成终端支持亚行平滑滚动；优化搜索防抖、侧边栏滚动与设置行悬停效果。</li>
+    <li>模型、内置代理与上游：内置代理默认最大输出 Token 提升至 64k；内置 Codex CLI 版本升级至 0.177.3；精选上游新增 Bbchat API。</li>
+    </ul>
+    <p>修复</p>
+    <ul>
+    <li>Antigravity ACP 登录：修复 Antigravity CLI 1.5.32+ 内嵌登录页默认走 /connect-websocket（本地登录服务未注册该接口）导致网页黑屏报错的问题，自动为本地 ACP 登录地址追加 useWebSocket=false。macOS 与 Linux 在登录期间通过临时浏览器启动器垫片透明改写 URL；Windows 通过监听 ACP 登录日志并在确认缺少 /connect-websocket 后于前台打开追加参数后的地址（避免在系统目录外放置未签名 rundll32.exe 或因 cmd.exe 未转义 &amp; 截断链接）。</li>
+    <li>Antigravity 运行时与 SSH：SSH 文件令牌同步在主令牌缺失时回退读取 jetski-standalone-oauth-token；Plan 模式改为按会话隔离并在执行 /swarm 时自动退出；Plan 模式下的工作区编辑转发至权限检查并展示失败/拒绝状态；卡顿看门狗计入后台子代理、命令与 Swarm 成员；计入 Antigravity Swarm 与子代理的 Token 用量；修复 SSH 会话删除静默失败的问题。</li>
+    <li>Windows：修复 rawKeyData 启动竞态、Win 扫描码归一化及合成 Meta 按下事件；避免 SwapChain 缩放时主窗口重入恢复与漏同步；重启后保留虚拟显示器禁用状态；更新后保留桌面快捷方式。</li>
+    <li>对话、Claude Code 与 MCP：修复 Streamable HTTP 网关后的 MCP 工具发现；保护 ~/.claude/settings.json 覆盖配置并强制生效所选上下文窗口；不再将 HTTP 403 组织禁用 Claude 订阅误判为未登录；从 Claude 会话列表中排除 Magpie 桥接会话；内置代理透出拒绝回复与超出上下文窗口的停止原因；修复回复建议按钮中嵌套方括号的解析；刷新过期图片缓存以保持复制图片同步。</li>
+    <li>编辑器、Git 与终端：Git 拒绝读取仓库时展示原因并支持就地标记为安全；页内搜索跳转时将匹配项垂直居中；Java 库定义以只读源码打开；编码与语言模式操作移至侧边栏右键菜单；遵循 task.stoppable 并为不可停止任务提供悬停提示。</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.0.13">
     <h2 class="plain"><a href="#v2.0.13">2.0.13</a></h2>
     <p>这一版带来了输入框顶部实时待办进度条、统一规范且切对话不丢状态的顶部面板体系、文件变更「始终接受」设置、CLI 重新打开已保存 SSH 项目，以及多项 Windows、编辑器、Git 与对话稳定性修复。</p>
@@ -432,6 +502,21 @@
     <li>启动时侧边栏不再短暂列出所有 Bot 的文件夹。</li>
     <li>清空 Bot 的对话或记忆后，它真的会忘掉。</li>
     <li>通过链接（Windows 目录联接、符号链接）安装的技能能正常加载，链接失效时会说明原因。</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v1.23.3">
+    <h2 class="plain"><a href="#v1.23.3">1.23.3</a></h2>
+    <p>代理内核</p>
+    <ul>
+    <li>同步 BaoCode 2.0.16 及后续修复。Morning Mist 现在通过插件宿主运行 Codex 和 Antigravity 内核。</li>
+    <li>Codex 0.2.5 改善账号和额度刷新，并为支持的模型提供 Fast 和上下文窗口选项。</li>
+    <li>Antigravity 0.1.2 支持切换账号，并按需隔离插件使用的凭据。</li>
+    <li>打开 SSH 或 WSL 工作区时，代理插件在桌面端运行，通过 MCP 桥接访问工作区。</li>
+    </ul>
+    <p>编辑器</p>
+    <ul>
+    <li>改善 Vue 文件的语法高亮和内嵌语言的注释快捷键。</li>
     </ul>
   </section>
 
