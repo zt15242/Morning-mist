@@ -1431,6 +1431,12 @@
   "toolSearched": "Searched",
   "toolEditing": "Editing",
   "toolEdited": "Edited",
+  "toolEditFailed": "Edit failed",
+  "toolEditDenied": "Edit denied",
+  "toolWriting": "Writing",
+  "toolWrote": "Wrote",
+  "toolWriteFailed": "Write failed",
+  "toolWriteDenied": "Write denied",
   "toolRunning": "Running",
   "toolRan": "Ran",
   "toolFetching": "Fetching",
@@ -1697,6 +1703,10 @@
   "turnCopy": "Copy reply",
   "@turnCopy": {
     "description": "Hint of the button at the end of a finished turn that copies its answer."
+  },
+  "turnCopyAsImage": "Copy as Image",
+  "@turnCopyAsImage": {
+    "description": "Context menu item on the copy reply button that copies the rendered markdown reply as an image."
   },
   "turnFork": "Fork from here",
   "turnRetry": "Run this turn again",
@@ -2090,6 +2100,7 @@
     }
   },
   "usageReservedForCompaction": "Reserved for compaction",
+  "usageCompactContext": "Compact context",
   "usagePromptCache": "Prompt cache",
   "usageCacheLast": "Last request: {read} read · {written} written · {uncached} uncached",
   "@usageCacheLast": {
@@ -2920,6 +2931,10 @@
   "themeAuto": "Auto",
   "themeFollowSystem": "Follow system",
   "themeSelectPlaceholder": "Select Color Theme",
+  "themeObsidianIndigo": "Obsidian Indigo (Alpha)",
+  "@themeObsidianIndigo": {
+    "description": "Display name of the built-in Obsidian Indigo dark theme."
+  },
   "dateNow": "now",
   "@dateNow": {
     "description": "A time within half a minute of now."
@@ -3027,6 +3042,17 @@
     }
   },
   "commonRefresh": "Refresh",
+  "scmRefreshCurrentRepository": "Refresh Current Repository Status",
+  "scmRescanProjectRepositories": "Rescan Project Repositories",
+  "scmRescanningProjectRepositories": "Scanning project repositories…",
+  "scmRescanProjectRepositoriesTooltip": "Find Git repositories in the open project folders and update the repository list.",
+  "scmRescanRepositoriesFound": "{count, plural, =1{Found 1 new repository.} other{Found {count} new repositories.}}",
+  "@scmRescanRepositoriesFound": {"placeholders": {"count": {"type": "int"}}},
+  "scmRescanRepositoriesUpToDate": "Repository list is up to date.",
+  "scmRescanRepositoriesUpdated": "Repository list updated.",
+  "scmRescanRepositoriesNone": "No Git repositories found.",
+  "scmRescanRepositoriesFailed": "Could not rescan project repositories: {error}",
+  "@scmRescanRepositoriesFailed": {"placeholders": {"error": {"type": "String"}}},
   "commonMoreActions": "More Actions...",
   "commonCollapseAll": "Collapse All",
   "commonYes": "Yes",
@@ -3068,6 +3094,19 @@
   "scmInstallGit": "Install Git, a popular source control system, to track code changes and collaborate with others.",
   "scmNoRepository": "The folder currently open doesn't have a Git repository. You can initialize a repository which will enable source control features powered by Git.",
   "scmInitializeRepository": "Initialize Repository",
+  "scmRefusedOwnership": "The folder currently open has a Git repository that Git refuses to read: its .git folder is owned by another user. This happens after reinstalling the system, switching accounts, or restoring from a backup. Git refuses such repositories for security (CVE-2022-24765).",
+  "scmMarkSafe": "Mark Repository as Safe",
+  "scmMarkSafeConfirmTitle": "Mark this repository as safe?",
+  "scmMarkSafeConfirmAction": "Mark as Safe",
+  "scmMarkSafeConfirmDetail": "Git will add this exact folder to its safe.directory list:\n\n{path}\n\nGit will then trust this repository's configuration and hooks. Only mark a folder you trust.",
+  "@scmMarkSafeConfirmDetail": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "scmGitUnavailable": "Source Control needs Git, and Git could not be run.",
   "scmChanges": "Changes",
   "scmTooManyChanges": "This repository has too many changes: only the first {count} are shown, and file changes no longer refresh them. Use Refresh to read them again.",
   "@scmTooManyChanges": {
@@ -3746,6 +3785,13 @@
       }
     }
   },
+  "langSourceReadFailed": "Cannot read library source '{name}'.",
+  "@langSourceReadFailed": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "langSourceUnavailable": "No source or decompiled content is available.",
   "langNavigationUnavailable": "No language server is available for code navigation in this file.",
   "langNavigationInstall": "Install the '{id}' language server to enable code navigation in this file.",
   "@langNavigationInstall": {
@@ -3857,6 +3903,7 @@
   "termKillOtherTerminals": "Kill Other Terminals",
   "termKillAllTerminals": "Kill All Terminals",
   "termStopAllTasks": "Stop All Running Tasks",
+  "termStopTaskUnsupported": "Cannot stop directly; ask the agent to stop it",
   "termRunInNewTerminal": "Run in New Terminal",
   "termNoTerminals": "No terminals",
   "termNewTerminal": "New Terminal",
@@ -4795,6 +4842,7 @@
   "generalSettingsShellCommandInstall": "Install",
   "generalSettingsShellCommandUninstall": "Uninstall",
   "menuMore": "More…",
+  "sidebarPlugins": "Plugins",
   "sidebarSearch": "Search",
   "sidebarCustomize": "Skills",
   "sidebarOpenProject": "Open Project",
@@ -5272,73 +5320,6 @@
       }
     }
   },
-  "agyCli": "Antigravity ACP",
-  "agyProtocolDescription": "BaoCode drives the Antigravity CLI on this machine over ACP, the Agent Client Protocol: not through the local proxy.",
-  "agyCliDescription": "Google's own Antigravity CLI, which BaoCode installs and keeps up to date. BaoCode talks to it only over its official ACP, entirely within Google's ACP policy: no risk of an account ban.",
-  "agyVersion": "Version {version}",
-  "@agyVersion": {"placeholders": {"version": {"type": "String"}}},
-  "agyNotInstalled": "Not installed",
-  "agyUpdateAvailable": "Version {version} is out",
-  "@agyUpdateAvailable": {"placeholders": {"version": {"type": "String"}}},
-  "agyInstall": "Install",
-  "agyUpdate": "Update",
-  "agyInstalling": "Installing… {percent}%",
-  "@agyInstalling": {"placeholders": {"percent": {"type": "int"}}},
-  "agyAccount": "Google Account",
-  "agyAccountDescription": "Signing in opens the browser. The sign-in is the terminal's agy's too: signing out signs it out as well.",
-  "agySignIn": "Sign In",
-  "agySignOut": "Sign Out",
-  "agySigningIn": "Waiting for the browser…",
-  "agyCheckingAccount": "Checking account…",
-  "agySignedIn": "Signed in: {count} models",
-  "@agySignedIn": {"placeholders": {"count": {"type": "int"}}},
-  "agySignedInAs": "Signed in as {account} · {count} models",
-  "@agySignedInAs": {
-    "placeholders": {
-      "account": {"type": "String"},
-      "count": {"type": "int"}
-    }
-  },
-  "agyNotSignedIn": "Not signed in",
-  "agyQuotaTitle": "Plan usage",
-  "agyQuotaHowWeCheck": "How do we check usage?",
-  "agyQuotaHowWeCheckDetail": "BaoCode runs the official unmodified Antigravity CLI command to fetch your quota. It executes the CLI's built-in local /usage command with zero model calls or token cost, never reads your keychain or extracts OAuth tokens, and never calls undocumented internal APIs. Results are cached locally and refreshed only on demand when you click Refresh or open the context panel—no background polling.",
-  "agyQuotaNotChecked": "Quota has not been checked yet. Click Refresh to fetch.",
-  "agyQuotaChecking": "Checking quota…",
-  "agyRemoteInstallTitle": "Install Antigravity CLI on {host}",
-  "@agyRemoteInstallTitle": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallHint": "Antigravity CLI was not found on {host} (~103 MB). It tries a direct download on the host first, and falls back to downloading here (cached per platform) and uploading if unreachable.",
-  "@agyRemoteInstallHint": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallingTitle": "Installing Antigravity CLI on {host}",
-  "@agyRemoteInstallingTitle": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallProbing": "Checking direct connection from {host}…",
-  "@agyRemoteInstallProbing": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallDirect": "Downloading directly on {host}…",
-  "@agyRemoteInstallDirect": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallDirectProgress": "Downloading directly on {host}… {percent}%",
-  "@agyRemoteInstallDirectProgress": {"placeholders": {"host": {"type": "String"}, "percent": {"type": "int"}}},
-  "agyRemoteInstallLocal": "{host} could not reach Google directly. Downloading on this machine…",
-  "@agyRemoteInstallLocal": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallLocalProgress": "{host} could not reach Google directly. Downloading on this machine… {percent}%",
-  "@agyRemoteInstallLocalProgress": {"placeholders": {"host": {"type": "String"}, "percent": {"type": "int"}}},
-  "agyRemoteInstallUploading": "Transferring Antigravity CLI to {host}… {percent}%",
-  "@agyRemoteInstallUploading": {"placeholders": {"host": {"type": "String"}, "percent": {"type": "int"}}},
-  "agyRemoteSignInTitle": "Sign in to Antigravity on {host}",
-  "@agyRemoteSignInTitle": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteSignInPrompt": "Antigravity CLI on {host} is not signed in yet. Open Google sign-in in your browser to continue.",
-  "@agyRemoteSignInPrompt": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteSignInPreparing": "Preparing Google sign-in link…",
-  "agyRemoteSignInWaitingBrowser": "Google sign-in has been opened in your browser. Waiting for authorization to finish…",
-  "agyRemoteSignInPasteHint": "Google sign-in has been opened in your browser. Complete authorization, then paste the authorization code or full callback URL below.",
-  "agyRemoteSignInStart": "Sign In in Browser",
-  "agyRemoteOpenLink": "Open Link",
-  "agyRemoteCopyLink": "Copy Link",
-  "agyRemoteLinkCopied": "Copied",
-  "agyRemoteCodePlaceholder": "Paste authorization code or callback URL",
-  "agyRemoteCodeSubmit": "Finish Sign In",
-  "agyRemoteErrorTitle": "Antigravity on {host} is unavailable",
-  "@agyRemoteErrorTitle": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteRetry": "Retry",
   "modelsTest": "Test Connection",
   "modelsTesting": "Connecting…",
   "modelsTestOk": "Connected: the upstream lists {count} models.",
@@ -5822,6 +5803,26 @@
       }
     }
   },
+  "appearanceSettingsPreferredLightTheme": "Preferred Light Theme",
+  "appearanceSettingsPreferredLightThemeDescription": "Used in Auto mode when your system is in light appearance.",
+  "appearanceSettingsPreferredLightThemeLabel": "Preferred light theme: {theme}",
+  "@appearanceSettingsPreferredLightThemeLabel": {
+    "placeholders": {
+      "theme": {
+        "type": "String"
+      }
+    }
+  },
+  "appearanceSettingsPreferredDarkTheme": "Preferred Dark Theme",
+  "appearanceSettingsPreferredDarkThemeDescription": "Used in Auto mode when your system is in dark appearance.",
+  "appearanceSettingsPreferredDarkThemeLabel": "Preferred dark theme: {theme}",
+  "@appearanceSettingsPreferredDarkThemeLabel": {
+    "placeholders": {
+      "theme": {
+        "type": "String"
+      }
+    }
+  },
   "appearanceSettingsChatWidth": "Conversation Width",
   "appearanceSettingsChatWidthDescription": "How wide the conversation, the message box and the settings grow in a wide window.",
   "appearanceSettingsChatWidthDefault": "Default",
@@ -5924,6 +5925,8 @@
   "appearanceSettingsSidebarTimesDescription": "Each agent in the sidebar ends with when it last did something. Off: only its hover tells it.",
   "appearanceSettingsMessageTimes": "Message Times",
   "appearanceSettingsMessageTimesDescription": "Show when each message and reply was sent, and date dividers across days. Hover or click a time for the full date and time.",
+  "appearanceSettingsReplyImageBranding": "Reply Image Branding",
+  "appearanceSettingsReplyImageBrandingDescription": "Show the BaoCode mark in the bottom-right corner when copying a reply as an image.",
   "chatDateYearMonthDay": "{month, select, 1{Jan {day}, {year}} 2{Feb {day}, {year}} 3{Mar {day}, {year}} 4{Apr {day}, {year}} 5{May {day}, {year}} 6{Jun {day}, {year}} 7{Jul {day}, {year}} 8{Aug {day}, {year}} 9{Sep {day}, {year}} 10{Oct {day}, {year}} 11{Nov {day}, {year}} 12{Dec {day}, {year}} other{{year}-{month}-{day}}}",
   "@chatDateYearMonthDay": {
     "description": "A full date with year for a chat date divider: month is 1 to 12.",
@@ -6256,66 +6259,6 @@
   "remoteUploadingClaude": "Sending Claude Code to {host}… {percent}%",
   "@remoteUploadingClaude": {
     "description": "The host cannot download Claude Code itself: this machine downloaded it and sends it over the SSH connection.",
-    "placeholders": {
-      "host": {
-        "type": "String"
-      },
-      "percent": {
-        "type": "int"
-      }
-    }
-  },
-  "remoteStatusInstallingAgy": "{kind}: {host} (installing Antigravity CLI {percent}%)",
-  "@remoteStatusInstallingAgy": {
-    "placeholders": {
-      "kind": {
-        "type": "String",
-        "description": "How the host is reached: SSH, or WSL for a WSL distribution."
-      },
-      "host": {
-        "type": "String"
-      },
-      "percent": {
-        "type": "int"
-      }
-    }
-  },
-  "remoteStatusInstallingAgyUnsized": "{kind}: {host} (installing Antigravity CLI...)",
-  "@remoteStatusInstallingAgyUnsized": {
-    "description": "The status bar while Antigravity CLI is installed on a host, its size not known yet (no percentage).",
-    "placeholders": {
-      "kind": {
-        "type": "String",
-        "description": "How the host is reached: SSH, or WSL for a WSL distribution."
-      },
-      "host": {
-        "type": "String"
-      }
-    }
-  },
-  "remoteInstallingAgy": "Installing Antigravity CLI on {host}…",
-  "@remoteInstallingAgy": {
-    "description": "Shown while Antigravity CLI is installed on a remote host, size not known yet.",
-    "placeholders": {
-      "host": {
-        "type": "String"
-      }
-    }
-  },
-  "remoteInstallingAgyProgress": "Installing Antigravity CLI on {host}… {percent}%",
-  "@remoteInstallingAgyProgress": {
-    "placeholders": {
-      "host": {
-        "type": "String"
-      },
-      "percent": {
-        "type": "int"
-      }
-    }
-  },
-  "remoteUploadingAgy": "Sending Antigravity CLI to {host}… {percent}%",
-  "@remoteUploadingAgy": {
-    "description": "The host cannot download Antigravity CLI itself: this machine downloaded it and sends it over the SSH connection.",
     "placeholders": {
       "host": {
         "type": "String"
@@ -7499,6 +7442,10 @@
   "@stashSortManual": {
     "description": "Sort option: the order the user dragged the stashes in."
   },
+  "stashGroupingDefault": "Default",
+  "@stashGroupingDefault": {
+    "description": "Grouping option in the stash panel sidebar: flat default list with drag ordering."
+  },
   "stashSortUpdated": "Last edited",
   "@stashSortUpdated": {
     "description": "Sort option: the last edited stash first."
@@ -8139,7 +8086,7 @@
   "aboutCopy": "Copy",
   "stashSettingsIssueSync": "Issues as stashes",
   "stashSettingsIssueSyncDescription": "A project that is a Git repository on GitHub, GitLab or Gitee (signed in under Accounts): its open issues are stashes, each once, kept in step both ways. A stash deleted, or unlinked from its issue, does not come back.",
-    "stashIssueSyncMine": "Only those assigned to or opened by me",
+  "stashIssueSyncMine": "Only those assigned to or opened by me",
   "stashIssueSyncOff": "Off: imported or published ones only",
   "stashIssueLocal": "Local only",
   "stashIssueAllow": "Allow publishing as an issue",
@@ -8374,14 +8321,6 @@
   "stashNewsChangesRequested": "Changes requested",
   "stashNewsChecksFailed": "Checks failed",
   "stashNewsMarked": "Marked as unread",
-  "stashNewsOther": "{news} (not about you)",
-  "@stashNewsOther": {
-    "placeholders": {
-      "news": {
-        "type": "String"
-      }
-    }
-  },
   "stashNewsSidebar": "{count, plural, =1{1 update about you} other{{count} updates about you}}",
   "@stashNewsSidebar": {
     "placeholders": {
@@ -8390,7 +8329,6 @@
       }
     }
   },
-  "stashFilterAllNews": "Any updates",
   "stashMarkSeen": "Mark as Read",
   "stashMarkUnseen": "Mark as Unread",
   "stashPullChecksFailedBanner": "The checks of {pull} failed.",
@@ -9257,6 +9195,8 @@
   "modelsAutoResetCreditsAnyDescription": "An account out of any window, five hours too, uses a reset credit at once and goes on. Credits go faster.",
   "ustatQuota": "Claude Plan",
   "ustatQuotaDetail": "How much of the plan's limits Claude Code's own models took in this time, from the limits as they stood after each call.",
+  "ustatNextResetAt": "Next reset: {value}",
+  "@ustatNextResetAt": {"placeholders": {"value": {"type": "String"}}},
   "ustatQuotaFiveHour": "5-hour limit",
   "ustatQuotaWeek": "Weekly limit",
   "ustatQuotaWeekOf": "Weekly {model} limit",
@@ -11058,5 +10998,417 @@
     }
   },
   "generalSettingsAutoGuessEncoding": "Auto Guess Encoding",
-  "generalSettingsAutoGuessEncodingDescription": "Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.)."
+  "generalSettingsAutoGuessEncodingDescription": "Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).",
+  "claudeSettingsGuardTitle": "Claude Code Settings Were Modified",
+  "claudeSettingsGuardLead": "External takeover or override entries were found in your Claude Code settings file. Modifying this file directly (or letting third-party tools take it over) can cause context size, model, or reasoning options to stop working.",
+  "claudeSettingsGuardSourceNote": "Likely written by {source}. Manage upstreams in BaoCode's Settings → Models instead of modifying Claude Code's configuration file.",
+  "@claudeSettingsGuardSourceNote": {
+    "placeholders": {
+      "source": {
+        "type": "String"
+      }
+    }
+  },
+  "claudeSettingsGuardGuidance": "Avoid modifying Claude Code's configuration file directly. Add and switch custom upstreams in BaoCode's Settings → Models instead.",
+  "claudeSettingsGuardBackupNote": "Restoring defaults backs up the current file to settings.json.bak first and removes only the takeover and override entries above, keeping your plugins, permissions, hooks, and other settings intact.",
+  "claudeSettingsGuardKindGateway": "Gateway & auth takeover",
+  "claudeSettingsGuardKindModel": "Model & picker takeover",
+  "claudeSettingsGuardKindBehavior": "Context & reasoning override",
+  "claudeSettingsGuardRestore": "Restore Defaults",
+  "claudeSettingsGuardOpenModels": "Open Model Settings",
+  "claudeSettingsGuardIgnore": "Ignore",
+  "claudeSettingsGuardRestoreFailed": "Could not restore defaults: {error}",
+  "@claudeSettingsGuardRestoreFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "claudeSettingsGuardBanner": "{count, plural, =1{1 external override found in ~/.claude/settings.json, which may interfere with model or context choices.} other{{count} external overrides found in ~/.claude/settings.json, which may interfere with model or context choices.}}",
+  "@claudeSettingsGuardBanner": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "claudeSettingsGuardReview": "Review & Restore",
+  "claudeSettingsGuardReviewEnv": "View",
+  "claudeSettingsGuardEnvTitle": "System / shell environment variables",
+  "claudeSettingsGuardEnvNote": "The entries above come from your OS or shell environment (such as Windows user/system environment variables or shell profiles). BaoCode cannot remove them automatically—remove them manually and restart BaoCode.",
+  "claudeSettingsGuardEnvBanner": "{count, plural, =1{1 external override found in system/shell environment variables, which may interfere with Claude Code.} other{{count} external overrides found in system/shell environment variables, which may interfere with Claude Code.}}",
+  "@claudeSettingsGuardEnvBanner": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "claudeSettingsGuardBannerBoth": "{fileCount} in ~/.claude/settings.json and {envCount} in system environment variables may interfere with model or context choices.",
+  "@claudeSettingsGuardBannerBoth": {
+    "placeholders": {
+      "fileCount": {
+        "type": "int"
+      },
+      "envCount": {
+        "type": "int"
+      }
+    }
+  },
+  "remoteFilterConfig": "Config",
+  "remoteGitHostsCollapsed": "{count, plural, =1{1 Git host hidden} other{{count} Git hosts hidden}}",
+  "@remoteGitHostsCollapsed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "remoteSourceConfig": "From ~/.ssh/config",
+  "remoteSourceWsl": "WSL Distribution",
+  "remoteConfigManagedHint": "Connection address and credentials are managed in ~/.ssh/config.",
+  "remoteWslHint": "Connects directly to this local WSL distribution without SSH credentials.",
+  "remoteOpenSshConfig": "Open ~/.ssh/config",
+  "remoteDialogShortcutHint": "↑↓ Switch · ↵ Connect",
+  "modelPickerBuiltin": "Built-in",
+  "modelPickerManagePlugins": "Manage Plugins…",
+  "modelPickerDefaultModel": "Default",
+  "modelPickerLoadingModels": "Loading models…",
+  "modelPickerConfigurePlugin": "Configure plugin…",
+  "pluginsInstallButton": "Install plugin",
+  "pluginsUnsupported": "Plugins are only available on the desktop app.",
+  "pluginsSectionInstalled": "Installed",
+  "pluginsSectionExtensions": "Claude Code Extensions",
+  "pluginsSectionAvailable": "Available",
+  "pluginsEmptyInstalled": "No plugins installed yet.",
+  "pluginsEmptyDetailTitle": "Select a plugin",
+  "pluginsEmptyDetailHint": "Pick a plugin from the list to inspect or configure it, or install one from GitHub, npm, or a local folder.",
+  "pluginsCatalogLoading": "Loading available plugins…",
+  "pluginsCatalogEmpty": "No plugins available right now.",
+  "pluginsNoMatches": "No plugins match your search.",
+  "pluginsSourceOfficial": "Official",
+  "pluginsSourceGitHub": "GitHub",
+  "pluginsSourceNpm": "npm",
+  "pluginsSourceLocalLink": "Local link",
+  "pluginsSourceLocal": "Local",
+  "pluginsCliReady": "Ready",
+  "pluginsCliNotFound": "CLI not found",
+  "pluginsCliSectionHeading": "CLI Status & Setup",
+  "pluginsCliInstallLabel": "Install command",
+  "pluginsCliExecutable": "Executable: {path}",
+  "@pluginsCliExecutable": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsCliOpenHomepage": "Open homepage",
+  "pluginsCliLoginHintLabel": "Sign in",
+  "pluginsHealthReady": "Healthy",
+  "pluginsHealthStarting": "Starting",
+  "pluginsHealthIdle": "Idle",
+  "pluginsHealthFailed": "Error",
+  "pluginsToggleSemantic": "Enable {name}",
+  "@pluginsToggleSemantic": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsConfigHeading": "Configuration",
+  "pluginsConfigSaved": "Saved",
+  "pluginsConfigInvalidNumber": "{field} must be a valid number.",
+  "@pluginsConfigInvalidNumber": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsConfigSelectPlaceholder": "Select…",
+  "pluginsSecretSavedPlaceholder": "Saved — leave blank to keep",
+  "pluginsSecretClearedHint": "Will be removed on save",
+  "pluginsSecretClear": "Clear",
+  "pluginsActionCheckStatus": "Check status",
+  "pluginsActionCheckingStatus": "Checking status…",
+  "pluginsActionReload": "Reload",
+  "pluginsActionReloading": "Reloading…",
+  "pluginsActionUpdate": "Update",
+  "pluginsActionUpdating": "Updating…",
+  "pluginsActionLogs": "Logs",
+  "pluginsActionUninstall": "Uninstall",
+  "pluginsActionUninstalling": "Uninstalling…",
+  "pluginsCopied": "Copied",
+  "pluginsProtocolAcp": "ACP",
+  "pluginsProtocolNative": "Native",
+  "pluginsCapabilitiesHeading": "Capabilities",
+  "pluginsInstall": "Install",
+  "pluginsInstalling": "Installing…",
+  "pluginsStageRuntime": "Preparing runtime…",
+  "pluginsStageFetching": "Downloading plugin…",
+  "pluginsStageExtracting": "Extracting files…",
+  "pluginsStageDependencies": "Installing dependencies…",
+  "pluginsStageInstalling": "Finalizing installation…",
+  "pluginsStageDone": "Done",
+  "pluginsRuntimeError": "Plugin runtime could not be prepared.",
+  "pluginsErrorGeneric": "Something went wrong. Please try again.",
+  "pluginsInstallDialogTitle": "Install Plugin",
+  "pluginsInstallSourceLabel": "Plugin source",
+  "pluginsInstallSourcePlaceholder": "github:owner/repo, npm:pkg, or /path/to/plugin",
+  "pluginsInstallSourceHint": "Supports GitHub URLs (including /tree/<ref>/<subdir>), github:owner/repo[/subdir][#ref], npm:package, and local folders.",
+  "pluginsInstallBrowseFolder": "Choose folder…",
+  "pluginsConfigBrowseFile": "Choose file…",
+  "pluginsInstallSourceSummary": "Source: {source}",
+  "@pluginsInstallSourceSummary": {
+    "placeholders": {
+      "source": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsInstallLinkLocal": "Link local folder (for development)",
+  "pluginsInstallUntrustedWarning": "This plugin will run on your computer with your current user permissions. Automatic install scripts are disabled. Only install plugins from sources you trust.",
+  "pluginsInstallTrustCheckbox": "I trust this source",
+  "pluginsInstallTrustAndInstall": "Trust & Install",
+  "pluginsLogsTitle": "{name} Logs",
+  "@pluginsLogsTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsLogsEmpty": "No logs have been recorded for this plugin yet.",
+  "pluginsUninstallTitle": "Uninstall {name}?",
+  "@pluginsUninstallTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsUninstallBody": "Removes {name} and stops its running process if active.",
+  "@pluginsUninstallBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsUninstallLinkedBody": "Unlinks {name} and stops its running process if active. Your source folder on disk will not be deleted.",
+  "@pluginsUninstallLinkedBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsUninstallDeleteData": "Also remove plugin data and saved settings",
+  "pluginsClose": "Close Plugins",
+  "pluginsCreateWithChat": "Build with Chat",
+  "pluginsCreatePrompt": "Help me build and connect a new BaoCode plugin for ",
+  "pluginsSearchPlaceholder": "Search plugins…",
+  "pluginsRemoteOnlyNote": "Showing Claude Code extensions on this remote host. Agent plugins are managed on this computer.",
+  "pluginsEmptyWelcomeTitle": "Extend BaoCode with plugins",
+  "pluginsEmptyWelcomeBody": "Pick a plugin from the list to inspect or install it, add one from GitHub, npm, or a local folder, or build your own in chat.",
+  "pluginsSignIn": "Sign in",
+  "pluginsPromptConfirm": "Confirm",
+  "pluginsPromptShowSecret": "Show",
+  "pluginsPromptHideSecret": "Hide",
+  "pluginsStatusHeading": "Status",
+  "pluginsStatusLoading": "Loading status…",
+  "pluginsStatusEmpty": "No status reported yet.",
+  "pluginsStatusUpdatedAt": "Updated {time}",
+  "@pluginsStatusUpdatedAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsQuotaEmpty": "No usage data yet.",
+  "pluginsQuotaRemaining": "{percent}% left",
+  "@pluginsQuotaRemaining": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsQuotaResets": "Resets {time}",
+  "@pluginsQuotaResets": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsActionsHeading": "Actions",
+  "pluginsActionRunning": "Running…",
+  "pluginsActionConfirmTitle": "Confirm {action}",
+  "@pluginsActionConfirmTitle": {
+    "placeholders": {
+      "action": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsActionCancelled": "Action cancelled.",
+  "pluginsActionFailed": "Action failed.",
+  "pluginsBundledHeading": "Included",
+  "pluginsBundledSkills": "Skills",
+  "pluginsBundledMcpServers": "{count, plural, =1{1 MCP server} other{{count} MCP servers}}",
+  "@pluginsBundledMcpServers": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsConfigOtherGroup": "General",
+  "pluginsRemoteSupported": "Remote",
+  "pluginsCapSwarm": "Multi-agent swarm",
+  "pluginsCapSubagents": "Subagents",
+  "pluginsCapQuota": "Quota",
+  "pluginsCapAccounts": "Multi-account",
+  "pluginsAccountUse": "Use",
+  "pluginsAccountActive": "Active",
+  "pluginsAccountRenameTitle": "Rename account",
+  "pluginsAccountRenamePlaceholder": "Account label",
+  "pluginsAccountMoveUp": "Move up",
+  "pluginsAccountMoveDown": "Move down",
+  "pluginsAccountRemoveConfirm": "Remove account \"{label}\"? Its stored credentials in BaoCode will be deleted.",
+  "@pluginsAccountRemoveConfirm": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsCapAuxiliary": "Auxiliary prompts",
+  "pluginsCapRemote": "Remote hosts",
+  "pluginsCapAuth": "Authentication",
+  "pluginsCapActions": "Actions",
+  "pluginsCapStatusPanel": "Status panel",
+  "pluginsCapSkills": "Included skills",
+  "pluginsCapMcpServers": "Included MCP servers",
+  "pluginsCapClaudeStream": "Stream passthrough",
+  "pluginsCapModel": "Models",
+  "pluginsCapMode": "Modes",
+  "pluginsCapPermission": "Permissions",
+  "pluginsCapEffort": "Reasoning effort",
+  "pluginsCapContextSize": "Context size",
+  "pluginsCapFast": "Fast mode",
+  "pluginsCapCommands": "Slash commands",
+  "pluginsCapSuggestFiles": "File mentions",
+  "pluginsCapContext": "Context usage",
+  "pluginsCapUsage": "Usage",
+  "pluginsCapUsageLimit": "Usage limits",
+  "pluginsCapBackgroundTasks": "Background tasks",
+  "pluginsCapQueue": "Message queue",
+  "pluginsCapRevertChanges": "Revert changes",
+  "pluginsCapWatchEdits": "File edits",
+  "pluginsCapRewind": "Rewind",
+  "pluginsCapFork": "Fork session",
+  "pluginsCapRename": "Rename session",
+  "pluginsCapImages": "Images",
+  "pluginsCapLoadHistory": "Session history",
+  "pluginsCapMcp": "MCP servers",
+  "pluginsCapConfirmModelSwitch": "Model switch prompt",
+  "pluginsCapModelFallback": "Model fallback",
+  "pluginsCapStartPlans": "Plan mode",
+  "pluginsCapCatalog": "Sessions",
+  "pluginsFilterAll": "All",
+  "pluginsFilterEnabled": "Enabled",
+  "pluginsFilterAvailable": "Available",
+  "pluginsSectionEnabled": "Enabled",
+  "pluginsEmptyEnabled": "No plugins enabled yet.",
+  "pluginsClearSearch": "Clear search",
+  "pluginsCliPrerequisites": "Prerequisites",
+  "pluginsCliToolHeading": "Command-line tool",
+  "pluginsCliMissingTitle": "{binary} not found",
+  "@pluginsCliMissingTitle": {
+    "placeholders": {
+      "binary": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsCliRecheck": "Recheck",
+  "pluginsCliSetupGuide": "Install & sign-in guide",
+  "pluginsAdvancedHeading": "Advanced options",
+  "pluginsAdvancedCount": "{count, plural, =1{1 option} other{{count} options}}",
+  "@pluginsAdvancedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsMoreInfoHeading": "More info",
+  "pluginsInfoVersion": "Version",
+  "pluginsInfoSource": "Source",
+  "pluginsInfoHomepage": "Homepage",
+  "pluginsDefaultPathHint": "Defaults to searching PATH",
+  "pluginsInstallSemantic": "Install {name}",
+  "@pluginsInstallSemantic": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsEnabledMissingCliToast": "Enabled {name}, {binary} not found",
+  "@pluginsEnabledMissingCliToast": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "binary": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsToastConfigure": "Configure",
+  "pluginsToastInstalled": "Installed {name}",
+  "@pluginsToastInstalled": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsToastUninstalled": "Uninstalled {name}",
+  "@pluginsToastUninstalled": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsSandboxDangerHint": "Allows reading or writing outside the workspace and running commands without restrictions.",
+  "customizeSearchKind": "Search {kind}…",
+  "@customizeSearchKind": {
+    "placeholders": {
+      "kind": {
+        "type": "String"
+      }
+    }
+  },
+  "customizeSaveIn": "Save in",
+  "customizeReadOnlyShort": "Read only",
+  "mcpConnectionHeading": "Connection",
+  "mcpToolsHeading": "Tools",
+  "stashResetFilters": "Reset",
+  "stashListHint": "{modifier}-click to select multiple · Click status to mark done · Drag to reference",
+  "@stashListHint": {
+    "placeholders": {
+      "modifier": {
+        "type": "String"
+      }
+    }
+  }
 }

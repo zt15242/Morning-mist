@@ -14,35 +14,31 @@ import '../../chat/chat_models.dart';
 import '../../chat/composer/paste_store.dart';
 import '../../chat/composer/remote_drops.dart';
 import '../../models/codex/codex_service.dart';
+import '../../icons/brand_logos.dart' show BrandLogo;
 import '../../models/launch_environment.dart';
+import '../../models/model_brand.dart';
 import '../../models/model_icons.dart';
 import '../../models/model_provider.dart';
 import '../../models/model_providers.dart';
 import '../../models/model_runtime.dart';
+import '../../models/plugin_quota_windows.dart'
+    show isPluginQuotaEmpty, maskPluginAccount, pluginQuotaToLimits;
 import '../../remote/port_forwards.dart';
-import '../../remote/remote_agy.dart' show RemoteAgySetups;
 import '../../remote/remote_claude.dart' show remoteCoreOf;
 import '../../remote/remote_location.dart';
-import '../../remote/ssh_host.dart' show SshHosts;
 import '../../settings/user_settings.dart';
 import '../../swarm/swarm_model.dart';
-import '../../swarm/swarm_watcher.dart';
 import '../../usage/agy_usage_meter.dart';
 import '../../usage/claude_usage_meter.dart';
 import '../../usage/usage_ledger.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../agent_kernel.dart';
-import '../antigravity/agy_runtime.dart'
-    show
-        AgyQuota,
-        AgyRuntime,
-        agyLocalBrainDir,
-        agyLocalQuotaUpdates,
-        isAgySignInRequired;
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
+import '../plugins/kernel_plugin_manager.dart';
+import '../plugins/plugin_icon.dart';
 import '../transcript.dart';
 import '../queued_messages.dart';
 import 'claude_code_transport.dart';
@@ -187,8 +183,13 @@ class ClaudeCodeKernel
           ..onForkedCommand = _followForked
           ..onForkedCommandEnded = _forkedEnded;
     _providers.addListener(_providersChanged);
+    _bindPluginManager();
+    KernelPluginManager.currentChanges.addListener(_pluginManagerChanged);
     ExtensionSwitches.changes?.addListener(_applySwitches);
     _live.add(this);
+    if (_modelRefreshWanted && _remoteHost == null && _builtinOffered) {
+      scheduleMicrotask(() => unawaited(refreshBuiltinModels()));
+    }
     _sessionId = _context.resume?.id;
     final settings = _context.settings;
     _work = _pick(settings[KernelChoiceKind.mode.name], _works, 'agent');
@@ -197,11 +198,12 @@ class ClaudeCodeKernel
       _approvals,
       'default',
     );
-    _model = settings[KernelChoiceKind.model.name];
+    _model = _providers.remapLegacyModelRef(
+      settings[KernelChoiceKind.model.name],
+    );
     _effort = settings[KernelChoiceKind.effort.name];
-    _window = switch (parseTokens(
-      settings[KernelChoiceKind.context.name] ?? '',
-    )) {
+    final rawContext = settings[KernelChoiceKind.context.name];
+    _window = switch (parseTokens(rawContext ?? '')) {
       final tokens? when tokens > 0 => tokens,
       _ => null,
     };
@@ -211,19 +213,43 @@ class ClaudeCodeKernel
     final ultraSpeeds = '${KernelChoiceKind.ultra.name}@';
     for (final MapEntry(:key, :value) in settings.entries) {
       if (key.startsWith(efforts)) {
-        _pickedEfforts[key.substring(efforts.length)] = value;
+        final target =
+            _providers.remapLegacyModelRef(key.substring(efforts.length)) ??
+            key.substring(efforts.length);
+        _pickedEfforts[target] = value;
       } else if (key.startsWith(contexts)) {
-        if (parseTokens(value) case final tokens? when tokens > 0) {
-          _pickedWindows[key.substring(contexts.length)] = tokens;
+        final target =
+            _providers.remapLegacyModelRef(key.substring(contexts.length)) ??
+            key.substring(contexts.length);
+        if (parsePluginModelRef(target) != null) {
+          if (value.isNotEmpty) _pickedPluginContexts[target] = value;
+        } else if (parseTokens(value) case final tokens? when tokens > 0) {
+          _pickedWindows[target] = tokens;
         }
       } else if (key.startsWith(speeds)) {
-        _pickedFast[key.substring(speeds.length)] = value == 'fast';
+        final target =
+            _providers.remapLegacyModelRef(key.substring(speeds.length)) ??
+            key.substring(speeds.length);
+        if (parsePluginModelRef(target) != null) {
+          if (value.isNotEmpty) _pickedPluginFast[target] = value;
+        } else {
+          _pickedFast[target] = value == 'fast';
+        }
       } else if (key.startsWith(ultraSpeeds)) {
         _pickedUltra[key.substring(ultraSpeeds.length)] = value == 'ultra';
       }
     }
-    if (_model case final model? when !_pickedFast.containsKey(model)) {
-      _pickedFast[model] = settings[KernelChoiceKind.fast.name] == 'fast';
+    if (_model case final model?) {
+      if (parsePluginModelRef(model) != null) {
+        if (!_pickedPluginFast.containsKey(model)) {
+          if (settings[KernelChoiceKind.fast.name] case final value?
+              when value.isNotEmpty) {
+            _pickedPluginFast[model] = value;
+          }
+        }
+      } else if (!_pickedFast.containsKey(model)) {
+        _pickedFast[model] = settings[KernelChoiceKind.fast.name] == 'fast';
+      }
     }
     if (_model case final model? when !_pickedUltra.containsKey(model)) {
       _pickedUltra[model] = settings[KernelChoiceKind.ultra.name] == 'ultra';
@@ -235,16 +261,20 @@ class ClaudeCodeKernel
     }
     // A provider's model goes by what was picked for it, else its own
     // (#914): a session resumed on one, on the context it had; a new one
-    // not on the context another model was last on. Antigravity ACP manages
-    // its own context window and ignores picked values.
+    // not on the context another model was last on.
     if ((_context.resume, _model, _window) case (
       _?,
       final model?,
       final window?,
     )) {
-      if (_providers.resolve(model) case (final provider, final info)
-          when provider.protocolOf(info) != ProviderProtocol.agy) {
+      if (_providers.resolve(model) != null) {
         _pickedWindows[model] = window;
+      }
+    }
+    if ((_context.resume, _model, rawContext)
+        case (_?, final model?, final value?) when value.isNotEmpty) {
+      if (parsePluginModelRef(model) != null) {
+        _pickedPluginContexts[model] = value;
       }
     }
     Future<ClaudeHistoryPage> wholePage(
@@ -415,10 +445,21 @@ class ClaudeCodeKernel
   static set modelCache(GlobalStorage? storage) {
     _modelCache = storage;
     _last = null;
+    _modelCacheFingerprint = null;
+    _modelsFreshThisRun = false;
+    _modelRefreshWanted = false;
+    _modelCacheEpoch++;
+    _modelProbe = null;
   }
 
   static GlobalStorage? _modelCache;
   static const modelCacheKey = 'claudeCode.models';
+  static const modelCacheFingerprintKey = 'claudeCode.modelsFingerprint';
+  static String? _modelCacheFingerprint;
+  static bool _modelsFreshThisRun = false;
+  static bool _modelRefreshWanted = false;
+  static int _modelCacheEpoch = 0;
+  static Future<void>? _modelProbe;
 
   /// Where what each turn took and spent is kept (main.dart sets it), for
   /// its footer to show again when the session is opened later; none
@@ -513,19 +554,159 @@ class ClaudeCodeKernel
   }
 
   /// Keeps [models] (the CLI's own, as listed) in [modelCache], when they
-  /// changed.
-  static void _keepModels(List<Map<Object?, Object?>> models) {
+  /// changed, recording the latest settings fingerprint alongside them.
+  static Future<void> _keepModels(List<Map<Object?, Object?>> models) async {
+    _modelsFreshThisRun = true;
     final storage = _modelCache;
     if (storage == null) return;
     final kept = storage.get<List<Object?>>(modelCacheKey);
-    if (kept != null && jsonEncode(kept) == jsonEncode(models)) return;
-    unawaited(
-      storage
-          .set(modelCacheKey, models)
-          .catchError(
-            (Object error) => debugPrint('$modelCacheKey not kept: $error'),
-          ),
-    );
+    if (kept == null || jsonEncode(kept) != jsonEncode(models)) {
+      try {
+        await storage.set(modelCacheKey, models);
+      } on Object catch (error) {
+        debugPrint('$modelCacheKey not kept: $error');
+      }
+    }
+    final fingerprint = _modelCacheFingerprint;
+    if (fingerprint != null &&
+        storage.get<String>(modelCacheFingerprintKey) != fingerprint) {
+      try {
+        await storage.set(modelCacheFingerprintKey, fingerprint);
+      } on Object catch (error) {
+        debugPrint('$modelCacheFingerprintKey not kept: $error');
+      }
+    }
+  }
+
+  /// Synchronizes the cached Claude Code model list with [fingerprint] (from
+  /// `~/.claude/settings.json` and the process environment).
+  ///
+  /// When the fingerprint changed, or [forceInvalidate] is true (e.g. after
+  /// Restore Defaults), drops the stale `claudeCode.models` cache, clears the
+  /// in-memory catalog on local sessions, releases idle local builtin CLI
+  /// processes so they pick up the updated settings, and optionally triggers a
+  /// lightweight background `initialize` probe to repopulate the picker.
+  static Future<void> syncModelCache({
+    required String fingerprint,
+    bool forceInvalidate = false,
+    bool refresh = true,
+  }) async {
+    _modelCacheFingerprint = fingerprint;
+    final storage = _modelCache;
+    final keptFingerprint = storage?.get<String>(modelCacheFingerprintKey);
+    final keptModels = storage?.get<List<Object?>>(modelCacheKey);
+    final hasKeptModels = keptModels != null && keptModels.isNotEmpty;
+
+    final mismatch = keptFingerprint != fingerprint;
+    final legacyAlreadyFresh = keptFingerprint == null && _modelsFreshThisRun;
+    final shouldInvalidate =
+        forceInvalidate || (mismatch && !legacyAlreadyFresh);
+
+    if (shouldInvalidate) {
+      _modelCacheEpoch++;
+      _modelsFreshThisRun = false;
+      _last = null;
+      if (storage != null) {
+        try {
+          await storage.set(modelCacheKey, null);
+          await storage.set(modelCacheFingerprintKey, fingerprint);
+        } on Object catch (error) {
+          debugPrint('$modelCacheKey not cleared: $error');
+        }
+      }
+      for (final kernel in List.of(_live)) {
+        if (kernel._disposed || kernel._remoteHost != null) continue;
+        kernel._catalog = kernel._catalog.copyWith(models: const []);
+        kernel._fallback = null;
+        if (kernel._transport != null && kernel._launchedProvider.isEmpty) {
+          kernel.release();
+        }
+        kernel.emitInfoChanged();
+      }
+      if (refresh) {
+        _modelRefreshWanted = true;
+        unawaited(refreshBuiltinModels());
+      }
+      return;
+    }
+
+    if (storage != null && keptFingerprint != fingerprint) {
+      try {
+        await storage.set(modelCacheFingerprintKey, fingerprint);
+      } on Object catch (error) {
+        debugPrint('$modelCacheFingerprintKey not kept: $error');
+      }
+    }
+    if (!hasKeptModels && !_modelsFreshThisRun && refresh) {
+      _modelRefreshWanted = true;
+      unawaited(refreshBuiltinModels());
+    }
+  }
+
+  /// Probes Claude Code's `initialize` once with `persist: false` to refresh
+  /// its own model catalog without starting a conversation or sending a model
+  /// call. No-op when no local session offers the builtin Claude Code upstream.
+  static Future<void> refreshBuiltinModels() {
+    if (_modelProbe case final active?) return active;
+    final host = _live
+        .where(
+          (kernel) =>
+              !kernel._disposed &&
+              kernel._remoteHost == null &&
+              kernel._builtinOffered,
+        )
+        .firstOrNull;
+    if (host == null) return Future<void>.value();
+    _modelRefreshWanted = false;
+    final epoch = _modelCacheEpoch;
+    final probe = _probeBuiltinModels(host, epoch);
+    _modelProbe = probe;
+    return probe.whenComplete(() {
+      if (identical(_modelProbe, probe)) _modelProbe = null;
+    });
+  }
+
+  static Future<void> _probeBuiltinModels(
+    ClaudeCodeKernel host,
+    int epoch,
+  ) async {
+    ClaudeCodeTransport? transport;
+    StreamSubscription<Map<String, Object?>>? subscription;
+    try {
+      transport = await host._start(
+        ClaudeLaunch(cwd: host._cwd, permissionMode: 'default', persist: false),
+      );
+      final control = ControlChannel(transport.write);
+      subscription = transport.messages.listen((message) {
+        if (message['type'] == ClaudeExit.type) control.failAll('exited');
+        control.receive(message);
+      });
+      final response = await control.request('initialize', {
+        'promptSuggestions': false,
+      }, const Duration(seconds: 30));
+      if (epoch != _modelCacheEpoch) return;
+      final listed = _withoutDuplicateCustomModels([
+        for (final raw in response['models'] as List? ?? const [])
+          if (raw is Map) raw.cast<Object?, Object?>(),
+      ]);
+      if (listed.isEmpty) return;
+      await _keepModels(listed);
+      final models = [
+        for (final raw in listed) _ModelInfo.from(raw.cast<String, Object?>()),
+      ];
+      _lastCatalog = _lastCatalog.copyWith(models: models);
+      for (final kernel in List.of(_live)) {
+        if (kernel._disposed || kernel._remoteHost != null) continue;
+        kernel._catalog = kernel._catalog.copyWith(models: models);
+        kernel.emitInfoChanged();
+      }
+    } on Object {
+      // Unreachable or unauthenticated CLI: leave the picker on its Default
+      // fallback until a session starts on it.
+    } finally {
+      if (subscription != null) unawaited(subscription.cancel());
+      transport?.close();
+    }
   }
 
   /// The model asked for, as the CLI names it (e.g. `opus[1m]`), or a
@@ -536,8 +717,14 @@ class ClaudeCodeKernel
   String? get _model {
     final picked = _pickedModel;
     if (_resolveCustom(picked) != null) return picked;
+    if (_resolvePlugin(picked) != null) return picked;
+    if (parsePluginModelRef(picked) != null) {
+      return _builtinOffered ? null : _firstModel ?? _firstPluginModel;
+    }
     if (_builtinOffered) return picked;
-    return _firstModel ?? (_builtinAvailable ? picked : null);
+    return _firstModel ??
+        _firstPluginModel ??
+        (_builtinAvailable ? picked : null);
   }
 
   set _model(String? model) => _pickedModel = model;
@@ -603,8 +790,10 @@ class ClaudeCodeKernel
   /// Each model's last choices, restored when switching back to it.
   final Map<String, String> _pickedEfforts = {};
   final Map<String, int> _pickedWindows = {};
+  final Map<String, String> _pickedPluginContexts = {};
   final Map<String, bool> _pickedFast = {};
   final Map<String, bool> _pickedUltra = {};
+  final Map<String, String> _pickedPluginFast = {};
 
   /// The [_window] the process was started with: the CLI takes it only
   /// at start, so another is taken up by a restart (see [_applyWindow]).
@@ -726,6 +915,14 @@ class ClaudeCodeKernel
   /// gone falls back to the CLI's.
   ({String provider, String? model, String? effort, int? window})
   get _launchTarget {
+    if (_plugin case (:final record, :final modelId)) {
+      return (
+        provider: _providerKey,
+        model: modelId == pluginDefaultModelId ? null : modelId,
+        effort: _pluginEffortFor(record.id, modelId),
+        window: _pluginAutocompactFor(record.id, modelId),
+      );
+    }
     final custom = _custom;
     final effort = switch (custom) {
       (_, final info) => _effortFor(info),
@@ -755,21 +952,32 @@ class ClaudeCodeKernel
     await _stopped;
     _setHealth(const KernelHealth(KernelHealthStatus.starting));
     try {
+      final pluginManager = KernelPluginManager.current;
+      if (pluginManager != null && !pluginManager.initialized) {
+        final picked = _providers.remapLegacyModelRef(_pickedModel);
+        final wantsPlugin =
+            parsePluginModelRef(picked) != null ||
+            (!_builtinOffered && _firstModel == null && _pickedModel == null);
+        if (wantsPlugin) {
+          await pluginManager.ready;
+          if (_disposed) return;
+        }
+      }
       // On a provider of the user's: its model as it is asked for, the
       // environment that points Claude Code at it, and compaction within
       // the model's window.
       final custom = _custom;
+      final plugin = _plugin;
       final target = _launchTarget;
       final (:model, :effort, provider: _, window: _) = target;
       // Through the proxy, the effort goes with the model's name; to
       // Anthropic's API, as Claude Code's own, if it is one of its.
-      final direct = custom == null || !custom.$1.protocolOf(custom.$2).proxied;
-      // Antigravity's: on its CLI, which needs no environment of ours.
-      final agy =
-          custom != null &&
-          custom.$1.protocolOf(custom.$2) == ProviderProtocol.agy;
+      final direct =
+          plugin == null &&
+          (custom == null || !custom.$1.protocolOf(custom.$2).proxied);
       Map<String, String>? env;
-      if ((custom, model) case ((final provider, _), final model?) when !agy) {
+      if ((custom, model) case ((final provider, _), final model?)
+          when plugin == null) {
         try {
           env = {
             // The window picked, as the model's own: else the CLI holds
@@ -805,19 +1013,30 @@ class ClaudeCodeKernel
           permissionMode: _cliMode = _cliApproval,
           autoModeDuringPlan: _planReviewed = _reviewsPlan,
           effort:
-              agy ||
+              plugin != null ||
                   (direct && (custom == null || _cliEfforts.contains(effort)))
               ? effort
               : null,
-          thinking: custom != null && direct && effort == 'none' ? false : null,
-          autocompact: _autocompact,
+          fast: plugin != null
+              ? _pluginLaunchFastFor(plugin.record.id, plugin.modelId)
+              : null,
+          thinking:
+              plugin == null && custom != null && direct && effort == 'none'
+              ? false
+              : null,
+          autocompact: plugin != null
+              ? _pluginAutocompactFor(plugin.record.id, plugin.modelId)
+              : _autocompact,
           switches: _appliedSwitches,
           attribution: CommitAttribution.current(),
-          env: env,
+          env: plugin != null ? null : env,
           // Antigravity's models on BaoCode's own core alone: the session's,
           // or those its roles pick (a subagent's).
-          builtinCore: custom != null && _providers.builtinCoreOnly(custom.$1),
-          agy: agy,
+          builtinCore:
+              plugin == null &&
+              custom != null &&
+              _providers.builtinCoreOnly(custom.$1),
+          pluginId: plugin?.record.id,
           directories: [...?workspace?.folders, ...?workspace?.reaches],
           folderInstructions: workspace?.folders.isNotEmpty ?? false,
           // Long pastes are kept on this machine: only its agent reads them.
@@ -852,16 +1071,45 @@ class ClaudeCodeKernel
       }
       _transport = transport;
       // Share the request merger; custom providers record their calls already.
-      _usage = switch (custom) {
-        // The CLI's calls are not through the proxy: kept a turn each.
-        (final provider, _) when agy => AgyUsageMeter(
+      _usage = switch (plugin) {
+        // Claude-stream plugins (such as Antigravity) bypass the local proxy:
+        // record turn, subagent, and swarm worker calls directly.
+        (:final record, modelId: final selectedModel)
+            when record.id == 'antigravity' ||
+                record.manifest.protocolMode ==
+                    KernelPluginManifest.claudeStreamProtocolMode =>
+          AgyUsageMeter(
+            record: (call, {trace}) => UsageLedger.current.record(call),
+            session: () => _sessionId,
+            provider: record.id,
+            providerName: record.manifest.label,
+            protocol: record.id == 'antigravity' ? 'agy' : 'claude-stream',
+            initialModel: selectedModel == pluginDefaultModelId
+                ? null
+                : selectedModel,
+            fallbackModel: record.id == 'antigravity'
+                ? 'antigravity'
+                : record.id,
+            recordEmptyFailures: record.id == 'antigravity',
+            effort: effort,
+          ),
+        // Events-mode plugins (native ACP and custom CLI plugins) also bypass
+        // the local proxy: record one call per turn from `result` without
+        // double-counting `assistant` / `stream_event` messages.
+        (:final record, modelId: final selectedModel) => AgyUsageMeter(
           record: (call, {trace}) => UsageLedger.current.record(call),
           session: () => _sessionId,
-          provider: provider.id,
-          providerName: provider.name,
+          provider: record.id,
+          providerName: record.manifest.label,
+          protocol: 'plugin',
+          initialModel: selectedModel == pluginDefaultModelId
+              ? null
+              : selectedModel,
+          fallbackModel: record.id,
+          recordEmptyFailures: false,
           effort: effort,
         ),
-        null => ClaudeUsageMeter(
+        null when custom == null => ClaudeUsageMeter(
           record: (call, {trace}) =>
               UsageLedger.current.record(call, trace: trace),
           tracing: () => UsageLedger.current.trace,
@@ -879,6 +1127,9 @@ class ClaudeCodeKernel
           session: () => _sessionId,
         ),
       };
+      // If a turn already began before launch finished (cold start or switch),
+      // arm the freshly created meter so the first turn's result is recorded.
+      if (_turn != null) _usage?.requested();
       final control = _control = ControlChannel(transport.write);
       _subscription = transport.messages.listen(_receive);
       _applyInitialize(
@@ -907,10 +1158,8 @@ class ClaudeCodeKernel
       final window = _window;
       _change([
         // A 1M variant, if its model has one, to fill past 200K.
-        if ((window, _custom == null ? _currentModel : null) case (
-          final window?,
-          final current?,
-        ))
+        if ((window, custom == null && plugin == null ? _currentModel : null)
+            case (final window?, final current?))
           ?_modelChange(
             (_models[_baseOf(current.value)] ?? const [])
                 .where((v) => v.long == window > _windows['200k']!)
@@ -920,7 +1169,7 @@ class ClaudeCodeKernel
       ]);
       // The CLI builds its file index on the first lookup: start it now,
       // so `@` finds files by the time the user types it.
-      _tell('file_suggestions', {'query': ''});
+      if (plugin == null) _tell('file_suggestions', {'query': ''});
       if (_pendingTitle case final title?) {
         _pendingTitle = null;
         _sentTitles.add(title);
@@ -951,9 +1200,14 @@ class ClaudeCodeKernel
         }
         _failExit(stderr, executable);
       }
+      final pluginId = _launched?.pluginId;
       // Exited while starting: what it said is kept (see _exited).
       if (_health.status != KernelHealthStatus.failed) {
-        _fail('Claude Code did not start', '$error');
+        final name = switch (pluginId) {
+          final pid? => _pluginLabel(pid),
+          null => 'Claude Code',
+        };
+        _fail('$name did not start', '$error');
       }
       rethrow;
     }
@@ -1144,6 +1398,10 @@ class ClaudeCodeKernel
     _disposed = true;
     _goalRetry?.cancel();
     _providers.removeListener(_providersChanged);
+    KernelPluginManager.currentChanges.removeListener(_pluginManagerChanged);
+    _pluginManager?.removeListener(_pluginsChanged);
+    _pluginManager?.quotaChanges.removeListener(_pluginQuotaChanged);
+    _pluginManager = null;
     ExtensionSwitches.changes?.removeListener(_applySwitches);
     _live.remove(this);
     _cancelSdkCalls();
@@ -1164,9 +1422,14 @@ class ClaudeCodeKernel
     _applyMode();
   }
 
+  static final _swarmSlashPattern = RegExp(r'^/swarm(?:\s|$)');
+
   @override
   void send(KernelTurn sent) {
     if (_sent.containsKey(sent.id)) return;
+    if (_work == 'plan' && _swarmSlashPattern.hasMatch(sent.text.trimLeft())) {
+      startBuilding();
+    }
     var turn = sent;
     if (_startsPlan) {
       _startsPlan = false;
@@ -1217,7 +1480,8 @@ class ClaudeCodeKernel
       _applyWindow();
       final nextKernel = _activeKernelId;
       final prevKernel = _turnKernels.lastOrNull?.kernelId ?? _initialKernel;
-      if (prevKernel != null && prevKernel != nextKernel) {
+      if (prevKernel != null &&
+          !ClaudeTranslator.sameKernel(prevKernel, nextKernel)) {
         emit(
           ItemUpserted(
             nextSeq,
@@ -1403,11 +1667,21 @@ class ClaudeCodeKernel
       );
     } else if (usage != null && usage.tokensPerSecond == null) {
       // Counted by the result alone: timed as it streamed all the same.
+      final hasBreakdown =
+          usage.inputTokens != null ||
+          usage.outputTokens != null ||
+          usage.cacheReadTokens != null ||
+          usage.cacheCreationTokens != null;
       usage = TurnUsage(
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
+        cacheReadTokens: usage.cacheReadTokens,
+        cacheCreationTokens: usage.cacheCreationTokens,
+        reasoningTokens: usage.reasoningTokens,
+        totalTokens: hasBreakdown ? null : usage.totalTokens,
         tokensPerSecond: _translator.averageSpeed ?? _translator.estimatedSpeed,
         costUsd: usage.costUsd,
+        model: usage.model,
       );
     }
     for (final MapEntry(key: id, value: permission) in _permissions.entries) {
@@ -1674,7 +1948,7 @@ class ClaudeCodeKernel
           _toldContext = null;
           _resultsReading++;
           _resultsKnown = _resultsKnown && _results.rewind(itemId);
-          unawaited(_refreshContext(completed: _onAgy));
+          unawaited(_refreshContext(completed: _onPlugin));
           rewound.complete(true);
         })
         .catchError((Object error) {
@@ -2678,37 +2952,35 @@ class ClaudeCodeKernel
       turnCost = _cost! >= before ? _cost! - before : _cost;
       _reportStats();
     }
-    var agySignInNeeded = false;
+    if (_onPlugin) {
+      if (message['turn_cost_usd'] case final num cost
+          when cost.isFinite && cost >= 0) {
+        turnCost = cost.toDouble();
+      }
+    }
+    var pluginSignInNeeded = false;
     if (message['is_error'] == true && message['result'] is String) {
       final error = message['result'] as String;
       if (_limitResetsAt == null) _limitSaid(error);
       _accountsLimited();
       if (error.isNotEmpty) {
         final host = _remoteHost;
-        final agy = _launched?.agy ?? false;
+        final pluginId = _launched?.pluginId;
         final builtinLogin = _launchedProvider.isEmpty;
         final String noticeText;
-        if (agy && isAgySignInRequired(error)) {
-          agySignInNeeded = true;
-          if (host != null) {
-            RemoteAgySetups.instance.of(host).markNeedsSignIn();
-            final hint =
-                'Sign in to Antigravity on ${RemoteLocation.hostName(host)} '
-                'in the card above the input box.';
-            noticeText = error.contains('Settings → Models')
-                ? hint
-                : '$error\n\n$hint';
-          } else {
-            const hint =
-                'Sign in to Antigravity in Settings → Models → Antigravity.';
-            noticeText = error.contains('Settings → Models')
-                ? error
-                : '$error\n\n$hint';
+        if (pluginId != null) {
+          if (_looksLikeSignInRequired(error)) {
+            pluginSignInNeeded = true;
           }
-        } else if (builtinLogin && host != null && _notLoggedIn(error)) {
+          noticeText = error;
+        } else if (builtinLogin &&
+            host != null &&
+            !_isPermissionError(message) &&
+            _notLoggedIn(error)) {
           // On a host over SSH running Claude Code's built-in login: explain
           // why it may appear logged out (e.g. locked macOS keychain) and how
-          // to fix it. Never attach this to Antigravity or custom upstreams.
+          // to fix it. Never attach this to plugins, custom upstreams, or
+          // authenticated 403 permission denials (e.g. org-disabled OAuth).
           noticeText = '$error\n\n${remoteLoginHint(host)}';
         } else {
           noticeText = error;
@@ -2731,25 +3003,45 @@ class ClaudeCodeKernel
       // Its tokens as the result counts them, for when none streamed (its
       // API time is the session's, too coarse for a speed).
       usage: switch (message['usage']) {
-        final Map<Object?, Object?> usage => TurnUsage(
-          inputTokens: [
-            'input_tokens',
-            'cache_creation_input_tokens',
-            'cache_read_input_tokens',
-          ].fold<int>(0, (sum, key) => sum + (claudeInt(usage[key]) ?? 0)),
-          outputTokens: claudeInt(usage['output_tokens']),
+        final Map<Object?, Object?> usage => _turnUsageFromResult(
+          usage,
           costUsd: turnCost,
         ),
         _ => TurnUsage(costUsd: turnCost),
       },
     );
-    if (agySignInNeeded) {
+    if (pluginSignInNeeded) {
       // Drop the unauthenticated transport so the next turn after signing in
       // starts a fresh process that picks up the new credentials.
       release();
     } else {
-      unawaited(_refreshContext(completed: _custom == null || _onAgy));
+      unawaited(_refreshContext(completed: _custom == null || _onPlugin));
     }
+  }
+
+  TurnUsage _turnUsageFromResult(
+    Map<Object?, Object?> usage, {
+    double? costUsd,
+  }) {
+    final input = [
+      'input_tokens',
+      'cache_creation_input_tokens',
+      'cache_read_input_tokens',
+    ].fold<int>(0, (sum, key) => sum + (claudeInt(usage[key]) ?? 0));
+    final output = claudeInt(usage['output_tokens']);
+    // Preserve total-only plugin usage for turn display without mis-attributing
+    // the count as input/output breakdown tokens.
+    final totalOnly = switch (claudeInt(usage['total_tokens'])) {
+      final int n when _onPlugin && n > 0 && input == 0 && (output ?? 0) == 0 =>
+        n,
+      _ => null,
+    };
+    return TurnUsage(
+      inputTokens: totalOnly != null ? null : input,
+      outputTokens: totalOnly != null ? null : output,
+      totalTokens: totalOnly,
+      costUsd: costUsd,
+    );
   }
 
   // --- Goal ------------------------------------------------------------------------
@@ -2841,10 +3133,16 @@ class ClaudeCodeKernel
 
   /// The plan's limits as last told, by their type (`five_hour`…), for the
   /// calls kept.
-  static Map<String, double> get _quota => {
-    for (final limit in _limits)
-      _limitTypes[limit.label] ?? limit.label: limit.utilization,
-  };
+  static ClaudeQuotaReading get _quota {
+    final utilization = <String, double>{};
+    final resetsAt = <String, DateTime>{};
+    for (final limit in _limits) {
+      final type = _limitTypes[limit.label] ?? limit.label;
+      utilization[type] = limit.utilization;
+      if (limit.resetsAt case final at?) resetsAt[type] = at;
+    }
+    return (utilization: utilization, resetsAt: resetsAt);
+  }
 
   static final _limitTypes = {
     for (final type in const [
@@ -2881,10 +3179,13 @@ class ClaudeCodeKernel
 
   /// Whether [model] is held to a limit known here: the plan's, or its
   /// ChatGPT accounts' quota; not another provider's.
-  bool _hasLimit(String? model) => switch (_providers.resolve(model)) {
-    (final provider, _) => provider.protocol.usesAccounts,
-    null => true,
-  };
+  bool _hasLimit(String? model) {
+    if (parsePluginModelRef(model) != null) return false;
+    return switch (_providers.resolve(model)) {
+      (final provider, _) => provider.protocol.usesAccounts,
+      null => true,
+    };
+  }
 
   /// The usage limit is hit, to reset [at]; null, it no longer holds.
   /// [on] is whose: '' the plan's, else the provider's of [_accountsLimited].
@@ -3001,61 +3302,50 @@ class ClaudeCodeKernel
     }
   }
 
-  static List<RateLimitWindow> _agyLimits = const [];
-  static LimitsState _agyLimitsState = LimitsState.idle;
-  static Future<void>? _fetchingAgyUsage;
-  static StreamSubscription<AgyQuota?>? _agyQuotaSub;
-
-  static void _ensureAgyQuotaSubscription() {
-    _agyQuotaSub ??= agyLocalQuotaUpdates.listen((quota) {
-      _agyLimits = quota == null ? const [] : agyQuotaToLimits(quota);
-      _agyLimitsState = LimitsState.idle;
-      _reportAll();
-    });
+  PluginQuotaSnapshot? get _pluginQuotaSnapshot {
+    final plugin = _plugin;
+    if (plugin == null) return null;
+    return KernelPluginManager.current?.quotaOf(plugin.record.id);
   }
 
-  /// Converts an [AgyQuota] snapshot from `agy --print /usage --output-format json`
-  /// into [RateLimitWindow] rows for the context usage panel.
-  @visibleForTesting
-  static List<RateLimitWindow> agyQuotaToLimits(AgyQuota quota) {
-    String shortGroup(String name) => switch (name.toLowerCase().trim()) {
-      'gemini models' => 'Gemini',
-      'claude and gpt models' => 'Claude & GPT',
-      _ => name.trim(),
-    };
-    String shortWindow(String window, String fallback) =>
-        switch (window.toLowerCase().trim()) {
-          '5h' || 'five_hour' => '5-hour',
-          'weekly' || '7d' => 'Weekly',
-          'daily' || '24h' || '1d' => 'Daily',
-          final other when other.isNotEmpty => other,
-          _ => fallback,
-        };
-    return [
-      for (final group in quota.groups)
-        for (final bucket in group.buckets)
-          RateLimitWindow(
-            '${shortGroup(group.name)} · ${shortWindow(bucket.window, bucket.name)}',
-            bucket.usedFraction,
-            resetsAt: bucket.resetTime?.toLocal(),
-          ),
-    ];
+  List<RateLimitWindow> get _currentPluginLimits {
+    final snapshot = _pluginQuotaSnapshot;
+    if (snapshot == null || isPluginQuotaEmpty(snapshot)) return const [];
+    return pluginQuotaToLimits(snapshot);
   }
 
-  static List<RateLimitWindow> get _currentAgyLimits {
-    _ensureAgyQuotaSubscription();
-    if (_agyLimits.isEmpty) {
-      final cached = AgyRuntime.local.cachedQuota;
-      if (cached != null && cached.isNotEmpty) {
-        _agyLimits = agyQuotaToLimits(cached);
-      }
+  LimitsState get _currentPluginLimitsState {
+    final plugin = _plugin;
+    final manager = KernelPluginManager.current;
+    if (plugin == null || manager == null) return LimitsState.idle;
+    if (manager.isLoadingQuota(plugin.record.id)) {
+      return LimitsState.checking;
     }
-    return _agyLimits;
+    final snapshot = manager.quotaOf(plugin.record.id);
+    if (snapshot != null && !isPluginQuotaEmpty(snapshot)) {
+      return LimitsState.idle;
+    }
+    if (manager.quotaError(plugin.record.id) != null) {
+      return LimitsState.unavailable;
+    }
+    return LimitsState.idle;
+  }
+
+  void _pluginQuotaChanged() {
+    if (_disposed || !_onPlugin) return;
+    _reportStats();
   }
 
   @override
   List<RateLimitWindow> get accountLimits =>
-      _onAgy ? _currentAgyLimits : _limits;
+      _onPlugin ? _currentPluginLimits : _limits;
+
+  @override
+  String? get usageAccount {
+    final raw = _pluginQuotaSnapshot?.account?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    return maskPluginAccount(raw);
+  }
 
   // The account's usage, asked for (as `/usage` does): no more than once in
   // [_usageFresh], and one request at a time for all sessions.
@@ -3064,7 +3354,6 @@ class ClaudeCodeKernel
   static LimitsState _limitsState = LimitsState.idle;
   static String? _limitsOffBy;
   static const _usageFresh = Duration(seconds: 30);
-  static const _agyUsageFresh = Duration(seconds: 60);
 
   /// How often, and how far apart, the usage is asked for while Claude
   /// Code has none to give: its own fetch of it may still be under way.
@@ -3080,14 +3369,23 @@ class ClaudeCodeKernel
     _usageFetchedAt = null;
     _limitsState = LimitsState.idle;
     _limitsOffBy = null;
-    _agyLimits = const [];
-    _agyLimitsState = LimitsState.idle;
   }
 
   @override
   Future<void> refreshUsage({bool force = false}) {
-    if (_onAgy) {
-      return _refreshAgyUsage(force: force);
+    if (_plugin case final plugin?) {
+      if (!plugin.record.manifest.capabilities.contains(
+        KernelCapability.quota,
+      )) {
+        return Future.value();
+      }
+      final manager = KernelPluginManager.current;
+      if (manager == null) return Future.value();
+      return manager.refreshPluginQuota(plugin.record.id, force: force).then((
+        _,
+      ) {
+        if (!_disposed) _reportStats();
+      });
     }
     if (!force &&
         _usageFetchedAt != null &&
@@ -3097,49 +3395,6 @@ class ClaudeCodeKernel
     return _fetchingUsage ??= _fetchUsage().whenComplete(
       () => _fetchingUsage = null,
     );
-  }
-
-  Future<void> _refreshAgyUsage({bool force = false}) {
-    _ensureAgyQuotaSubscription();
-    final cached = AgyRuntime.local.cachedQuota;
-    if (cached != null && cached.isNotEmpty) {
-      final converted = agyQuotaToLimits(cached);
-      if (_agyLimits.isEmpty) _agyLimits = converted;
-      if (!force &&
-          DateTime.now().difference(cached.fetchedAt) < _agyUsageFresh) {
-        _agyLimits = converted;
-        _setAgyLimitsState(LimitsState.idle);
-        _reportStats();
-        return Future.value();
-      }
-    }
-    _reportStats();
-    return _fetchingAgyUsage ??= _fetchAgyUsage(force: force)
-        .whenComplete(() => _fetchingAgyUsage = null);
-  }
-
-  Future<void> _fetchAgyUsage({required bool force}) async {
-    _setAgyLimitsState(LimitsState.checking);
-    try {
-      final fetched = await AgyRuntime.local.quota(refresh: force);
-      _agyLimits = agyQuotaToLimits(fetched);
-      _agyLimitsState = _agyLimits.isEmpty
-          ? LimitsState.unavailable
-          : LimitsState.idle;
-      _reportAll();
-    } on Exception {
-      // Keep any previously cached limits when a refresh fails; only report
-      // unavailable when nothing is known yet.
-      _setAgyLimitsState(
-        _agyLimits.isEmpty ? LimitsState.unavailable : LimitsState.idle,
-      );
-    }
-  }
-
-  static void _setAgyLimitsState(LimitsState state) {
-    if (_agyLimitsState == state) return;
-    _agyLimitsState = state;
-    _reportAll();
   }
 
   Future<void> _fetchUsage() async {
@@ -3152,7 +3407,10 @@ class ClaudeCodeKernel
     var state = LimitsState.unavailable;
     try {
       // A session's process, if one runs; else one of its own, briefly.
-      final control = _live.where((k) => k._running).firstOrNull?._control;
+      final control = _live
+          .where((k) => k._running && k._launched?.pluginId == null)
+          .firstOrNull
+          ?._control;
       final ask = control != null ? _askUsage : _probeUsage;
       state = await ask(control) ?? state;
     } on Exception {
@@ -3243,9 +3501,10 @@ class ClaudeCodeKernel
       nextSeq,
       UsageStats(
         costUsd: _cost,
-        limits: _onAgy ? _currentAgyLimits : _limits,
-        limitsState: _onAgy ? _agyLimitsState : _limitsState,
-        limitsOffBy: _onAgy ? null : _limitsOffBy,
+        limits: _onPlugin ? _currentPluginLimits : _limits,
+        limitsState: _onPlugin ? _currentPluginLimitsState : _limitsState,
+        limitsOffBy: _onPlugin ? null : _limitsOffBy,
+        account: usageAccount,
         cache: switch (_requests[_lastRequest]) {
           final last? when _cachingModels.contains(_lastModel) => PromptCache(
             last: last,
@@ -3472,12 +3731,10 @@ class ClaudeCodeKernel
         ItemUpserted(
           nextSeq,
           'exit:${_turn!}',
-          NoticeItem(
-            NoticeKind.error,
-            (_launched?.agy ?? false)
-                ? 'Antigravity stopped unexpectedly'
-                : 'Claude Code stopped unexpectedly',
-          ),
+          NoticeItem(NoticeKind.error, switch (_launched?.pluginId) {
+            final pid? => '${_pluginLabel(pid)} stopped unexpectedly',
+            null => 'Claude Code stopped unexpectedly',
+          }),
         ),
       );
       _endTurn(interrupted: true);
@@ -3501,23 +3758,21 @@ class ClaudeCodeKernel
     final printed = lines
         .skip(lines.length > 12 ? lines.length - 12 : 0)
         .join('\n');
-    final agy = _launched?.agy ?? false;
+    final pluginId = _launched?.pluginId;
     final host = _remoteHost;
-    if (agy && host != null && isAgySignInRequired(stderr)) {
-      RemoteAgySetups.instance.of(host).markNeedsSignIn();
-    }
     _setHealth(
       KernelHealth(
         KernelHealthStatus.failed,
-        message: _failureMessage(
-          stderr,
-          remote: host,
-          builtinLogin: _launchedProvider.isEmpty,
-          agy: agy,
-        ),
+        message: pluginId != null
+            ? '${_pluginLabel(pluginId)} stopped'
+            : _failureMessage(
+                stderr,
+                remote: host,
+                builtinLogin: _launchedProvider.isEmpty,
+              ),
         // Which one, when it is too old: another, newer, may be the
         // terminal's.
-        detail: !agy && _tooOld(stderr) && executable != null
+        detail: pluginId == null && _tooOld(stderr) && executable != null
             ? '$printed\n\nThe one run: $executable'
             : printed,
       ),
@@ -3585,9 +3840,20 @@ class ClaudeCodeKernel
     }
   }
 
-  /// Whether [text] says Claude Code is not logged in.
+  /// Whether a `result` error message is an authenticated permission denial
+  /// (e.g. HTTP 403 `oauth_not_allowed_for_organization`), not a missing login.
+  static bool _isPermissionError(Map<String, Object?> message) =>
+      message['api_error_type'] == 'permission_error' ||
+      message['api_error_code'] == 'oauth_not_allowed_for_organization';
+
+  /// Whether [text] says Claude Code is not logged in (excluding authenticated
+  /// organization-policy denials that mention "API key" as an alternative).
   static bool _notLoggedIn(String text) {
     final lower = text.toLowerCase();
+    if (lower.contains('disabled claude subscription access') ||
+        lower.contains('oauth_not_allowed_for_organization')) {
+      return false;
+    }
     return lower.contains('login') ||
         lower.contains('api key') ||
         lower.contains('authenticat');
@@ -3604,21 +3870,19 @@ class ClaudeCodeKernel
       'or run `claude setup-token` there and set the token it gives as '
       '`CLAUDE_CODE_OAUTH_TOKEN`. Otherwise, run `claude` there and log in.';
 
+  static final _signInRequiredPattern = RegExp(
+    r'auth(?:entication)?\s+required|not\s+(?:authenticated|logged\s+in|signed\s+in)|please\s+(?:sign|log)\s+in|sign\s+in\s+to\s+|logged\s+out',
+    caseSensitive: false,
+  );
+
+  static bool _looksLikeSignInRequired(String text) =>
+      _signInRequiredPattern.hasMatch(text);
+
   static String _failureMessage(
     String stderr, {
     String? remote,
     bool builtinLogin = true,
-    bool agy = false,
   }) {
-    if (agy) {
-      if (isAgySignInRequired(stderr)) {
-        if (remote != null) {
-          return 'Sign in to Antigravity on ${RemoteLocation.hostName(remote)}';
-        }
-        return 'Sign in to Antigravity in Settings → Models → Antigravity.';
-      }
-      return 'Antigravity stopped';
-    }
     if (_tooOld(stderr)) {
       return 'Claude Code is older than BaoCode needs. Update it '
           '(`claude update`) and try again.';
@@ -3686,35 +3950,55 @@ class ClaudeCodeKernel
     }
   }
 
-  static String? _findAgySessionId(List<Map<String, Object?>> entries) {
-    String? agySessionId;
+  static ({String pluginId, String remoteSessionId})? _findSwarmSession(
+    List<Map<String, Object?>> entries,
+  ) {
+    ({String pluginId, String remoteSessionId})? found;
     for (final line in entries) {
-      if (line case {
-        'type': 'antigravity-session',
-        'agySessionId': final String id,
-      }) {
-        agySessionId = id;
+      if (line
+          case {'type': 'antigravity-session', 'agySessionId': final String id}
+          when id.isNotEmpty) {
+        found = (pluginId: 'antigravity', remoteSessionId: id);
+      } else if (line
+          case {
+            'type': 'kernel-session',
+            'kernelId': final String kernelId,
+            'remoteSessionId': final String id,
+          }
+          when kernelId.isNotEmpty && id.isNotEmpty) {
+        final canonical = ClaudeTranslator.canonicalKernelId(kernelId);
+        final record = KernelPluginManager.current?.findByKernelId(canonical);
+        if (canonical == 'antigravity' ||
+            (record != null &&
+                record.manifest.capabilities.contains(
+                  KernelCapability.swarm,
+                ))) {
+          found = (pluginId: record?.id ?? canonical, remoteSessionId: id);
+        }
       }
     }
-    return agySessionId;
+    return found;
   }
 
-  Future<SwarmSnapshot?> _loadSwarmSnapshot(String agySessionId) async {
-    if (RemoteLocation.hostOf(_cwd) case final host?) {
-      try {
-        final client = await SshHosts.instance[host].ready;
-        if (_disposed) return null;
-        final restored = await client.agySwarmSnapshot(agySessionId);
-        if (_disposed) return null;
-        return restored;
-      } on Object {
-        // Remote host unreachable or older server: do not block history.
-        return null;
-      }
+  Future<SwarmSnapshot?> _loadSwarmSnapshot(
+    String pluginId,
+    String remoteSessionId,
+  ) async {
+    final manager = KernelPluginManager.current;
+    if (manager == null) return null;
+    try {
+      final raw = await manager.restoreSwarm(
+        pluginId,
+        sessionId: _sessionId ?? remoteSessionId,
+        remoteSessionId: remoteSessionId,
+        cwd: _cwd,
+      );
+      if (_disposed || raw == null) return null;
+      return SwarmSnapshot.fromJson(raw);
+    } on Object {
+      // Plugin unavailable or remote host unreachable: do not block history.
+      return null;
     }
-    final brainDir = agyLocalBrainDir();
-    if (brainDir == null) return null;
-    return readSwarmSnapshotSync(brainDir, agySessionId);
   }
 
   Future<void> _replay(ClaudeHistoryPager read, SessionRecord session) async {
@@ -3727,10 +4011,13 @@ class ClaudeCodeKernel
       final kept = await keptTurns;
       if (_disposed) return;
       _earlier = page.earlier;
-      final agySessionId = _findAgySessionId(page.entries);
+      final swarmSession = _findSwarmSession(page.entries);
       SwarmSnapshot? restoredSwarm;
-      if (agySessionId != null) {
-        restoredSwarm = await _loadSwarmSnapshot(agySessionId);
+      if (swarmSession != null) {
+        restoredSwarm = await _loadSwarmSnapshot(
+          swarmSession.pluginId,
+          swarmSession.remoteSessionId,
+        );
         if (_disposed) return;
         _restoredSwarm = restoredSwarm;
       }
@@ -3766,17 +4053,23 @@ class ClaudeCodeKernel
       if (restoredSwarm != null) {
         emit(SwarmReported(nextSeq, restoredSwarm));
       }
-      if (agySessionId != null && subagentConvIds.isNotEmpty) {
-        const maxSteps = 120;
-        if (RemoteLocation.hostOf(_cwd) case final host?) {
+      if (swarmSession != null && subagentConvIds.isNotEmpty) {
+        final manager = KernelPluginManager.current;
+        if (manager != null) {
+          const maxSteps = 120;
           try {
-            final client = await SshHosts.instance[host].ready;
-            if (_disposed) return;
             for (final MapEntry(key: toolUseId, value: convId)
                 in subagentConvIds.entries) {
-              final steps = await client.agySwarmTranscript(convId);
+              final rawSteps = await manager.readSwarmTranscript(
+                swarmSession.pluginId,
+                conversationId: convId,
+                cwd: _cwd,
+              );
               if (_disposed) return;
-              if (steps.isNotEmpty) {
+              if (rawSteps.isNotEmpty) {
+                final steps = [
+                  for (final step in rawSteps) SwarmWorkerStep.fromJson(step),
+                ];
                 final recent = steps.length > maxSteps
                     ? steps.sublist(steps.length - maxSteps)
                     : steps;
@@ -3784,22 +4077,7 @@ class ClaudeCodeKernel
               }
             }
           } on Object {
-            // Remote host unreachable or older server: do not block history.
-          }
-        } else {
-          final brainDir = agyLocalBrainDir();
-          if (brainDir != null) {
-            for (final MapEntry(key: toolUseId, value: convId)
-                in subagentConvIds.entries) {
-              final steps = await readSwarmWorkerTranscript(brainDir, convId);
-              if (_disposed) return;
-              if (steps.isNotEmpty) {
-                final recent = steps.length > maxSteps
-                    ? steps.sublist(steps.length - maxSteps)
-                    : steps;
-                _translator.applySubagentTranscript(toolUseId, recent);
-              }
-            }
+            // Plugin unavailable or remote host unreachable: do not block history.
           }
         }
       }
@@ -3915,8 +4193,11 @@ class ClaudeCodeKernel
       if (_disposed) return;
       var discoveredSwarm = false;
       if (_restoredSwarm == null) {
-        if (_findAgySessionId(page.entries) case final agyId?) {
-          final restored = await _loadSwarmSnapshot(agyId);
+        if (_findSwarmSession(page.entries) case final swarmSession?) {
+          final restored = await _loadSwarmSnapshot(
+            swarmSession.pluginId,
+            swarmSession.remoteSessionId,
+          );
           if (_disposed) return;
           if (restored != null) {
             _restoredSwarm = restored;
@@ -3966,7 +4247,9 @@ class ClaudeCodeKernel
       final prepended = [...items.liveItems];
       final head = _headKernel;
       final earlierLast = translator.lastKernel;
-      if (earlierLast != null && head != null && earlierLast != head.kernelId) {
+      if (earlierLast != null &&
+          head != null &&
+          !ClaudeTranslator.sameKernel(earlierLast, head.kernelId)) {
         prepended.add((
           ClaudeTranslator.kernelSwitchItemId(head.promptId),
           KernelSwitchItem(fromKernel: earlierLast, toKernel: head.kernelId),
@@ -4006,7 +4289,7 @@ class ClaudeCodeKernel
       for (final raw in response['models'] as List? ?? const [])
         if (raw is Map) raw.cast<Object?, Object?>(),
     ]);
-    if (own) _keepModels(listed);
+    if (own) unawaited(_keepModels(listed));
     _catalog = _lastCatalog = _catalog.copyWith(
       commands: _commandsFrom(response['commands']),
       models: own
@@ -4043,12 +4326,21 @@ class ClaudeCodeKernel
 
   /// What the CLI counted, once it runs with the window now picked; before
   /// that, the window it is to start with (200K when none is picked; 0 on
-  /// Antigravity ACP until agy reports the model's real window), so the
+  /// plugins until the plugin reports the model's real window), so the
   /// context reads the same before the first message as after it.
   @override
-  int get contextWindow => _contextReported && _launchedWindow == _autocompact
-      ? _contextWindow
-      : _autocompact ?? (_onAgy ? 0 : 200000);
+  int get contextWindow {
+    if (_onPlugin) {
+      if (_contextReported) return _contextWindow;
+      if (_plugin case (:final record, :final modelId)) {
+        return _pluginAutocompactFor(record.id, modelId) ?? 0;
+      }
+      return 0;
+    }
+    return _contextReported && _launchedWindow == _autocompact
+        ? _contextWindow
+        : _autocompact ?? 200000;
+  }
 
   /// Resolves `_model` to its `[1m]` CLI value when only long-context variants
   /// exist in the catalog, avoiding a bare-ID launch that causes the CLI to
@@ -4158,7 +4450,7 @@ class ClaudeCodeKernel
       }
       if (!identical(control, _control)) return;
       _refreshApplied();
-      await _refreshContext(completed: _onAgy);
+      await _refreshContext(completed: _onPlugin);
     });
   }
 
@@ -4208,62 +4500,190 @@ class ClaudeCodeKernel
       _builtinAvailable &&
       (RemoteLocation.isRemote(_cwd) || !_providers.builtinHidden);
 
-  /// The provider and model [ref] picks if offered in this session
-  /// (see [_agyOffered]).
-  (ModelProvider, ProviderModel)? _resolveCustom(String? ref) {
-    final resolved = _providers.resolve(ref);
-    if (resolved == null) return null;
-    final (provider, info) = resolved;
-    if (provider.protocolOf(info) == ProviderProtocol.agy && !_agyOffered) {
-      return null;
-    }
-    return resolved;
-  }
+  /// The provider and model [ref] picks if offered in this session.
+  (ModelProvider, ProviderModel)? _resolveCustom(String? ref) =>
+      _providers.resolve(_providers.remapLegacyModelRef(ref));
 
   /// The first upstream model offered in this session; null without one.
   String? get _firstModel {
     for (final provider in _providers.enabled) {
-      if (provider.protocol == ProviderProtocol.agy && !_agyOffered) continue;
       for (final info in provider.enabledModels) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy && !_agyOffered) {
-          continue;
-        }
         return modelRef(provider.id, info.id);
       }
     }
     return null;
   }
 
+  KernelPluginManager? _pluginManager;
+
+  void _bindPluginManager() {
+    final next = KernelPluginManager.current;
+    if (identical(_pluginManager, next)) return;
+    _pluginManager?.removeListener(_pluginsChanged);
+    _pluginManager?.quotaChanges.removeListener(_pluginQuotaChanged);
+    _pluginManager = next;
+    _pluginManager?.addListener(_pluginsChanged);
+    _pluginManager?.quotaChanges.addListener(_pluginQuotaChanged);
+  }
+
+  void _pluginManagerChanged() {
+    if (_disposed) return;
+    _bindPluginManager();
+    _pluginsChanged();
+  }
+
+  void _pluginsChanged() {
+    if (_disposed) return;
+    emitInfoChanged();
+    _syncContextWindow();
+    if (_health.noModel && _model != null) restart();
+    if (_transport != null && _launched?.pluginId != null) {
+      final pid = _launched!.pluginId!;
+      final record = KernelPluginManager.current?.installedById(pid);
+      if (record == null || !record.enabled || !_pluginOffered(record)) {
+        release();
+      }
+    }
+  }
+
+  /// Whether [plugin] is offered for this session (all enabled local plugins
+  /// work on both local and remote SSH/WSL projects via the remote MCP bridge).
+  bool _pluginOffered(InstalledPluginRecord plugin) => true;
+
+  ({InstalledPluginRecord record, String modelId})? _resolvePlugin(
+    String? ref,
+  ) {
+    final normalized = _providers.remapLegacyModelRef(ref);
+    final parsed = parsePluginModelRef(normalized);
+    if (parsed == null) return null;
+    final record = KernelPluginManager.current?.installedById(parsed.pluginId);
+    if (record == null || !record.enabled || !_pluginOffered(record)) {
+      return null;
+    }
+    return (record: record, modelId: parsed.modelId);
+  }
+
+  ({InstalledPluginRecord record, String modelId})? get _plugin =>
+      _resolvePlugin(_model);
+
+  bool get _onPlugin => _plugin != null;
+
+  String? get _firstPluginModel {
+    final manager = KernelPluginManager.current;
+    if (manager == null) return null;
+    final first = manager.enabledPlugins.where(_pluginOffered).firstOrNull;
+    if (first == null) return null;
+    final cached = manager.cachedModelsOf(first.id);
+    return cached.isEmpty
+        ? pluginModelRef(first.id)
+        : pluginModelRef(first.id, cached.first.id);
+  }
+
+  static String _pluginLabel(String pluginId) =>
+      KernelPluginManager.current?.installedById(pluginId)?.manifest.label ??
+      pluginId;
+
+  List<KernelOption> _pluginEffortOptions(String pluginId, String modelId) {
+    final efforts = KernelPluginManager.current?.cachedEffortsOf(pluginId);
+    if (efforts == null || efforts.isEmpty) return const [];
+    return efforts[modelId] ?? efforts['*'] ?? const [];
+  }
+
+  String? _pluginEffortFor(String pluginId, String modelId) {
+    final options = _pluginEffortOptions(pluginId, modelId);
+    if (options.isEmpty) return null;
+    final level = _pickedEfforts[pluginModelRef(pluginId, modelId)] ?? _effort;
+    if (level != null && options.any((o) => o.id == level)) return level;
+    return null;
+  }
+
+  List<KernelOption> _pluginContextOptions(String pluginId, String modelId) {
+    final contexts = KernelPluginManager.current?.cachedContextsOf(pluginId);
+    if (contexts == null || contexts.isEmpty) return const [];
+    return contexts[modelId] ?? contexts['*'] ?? const [];
+  }
+
+  String? _pluginContextFor(String pluginId, String modelId) {
+    final options = _pluginContextOptions(pluginId, modelId);
+    if (options.isEmpty) return null;
+    final picked = _pickedPluginContexts[pluginModelRef(pluginId, modelId)];
+    if (picked != null && options.any((o) => o.id == picked)) return picked;
+    return options.first.id;
+  }
+
+  int? _pluginAutocompactFor(String pluginId, String modelId) {
+    final plugin = KernelPluginManager.current?.installedById(pluginId);
+    final supportsContext =
+        plugin?.manifest.capabilities.contains(KernelCapability.contextSize) ??
+        false;
+    final selected =
+        _pluginContextFor(pluginId, modelId) ??
+        (supportsContext
+            ? _pickedPluginContexts[pluginModelRef(pluginId, modelId)]
+            : null);
+    if (selected == null) return null;
+    final tokens = parseTokens(selected);
+    return tokens != null && tokens > 0 ? tokens : null;
+  }
+
+  List<KernelOption> _pluginFastOptions(String pluginId, String modelId) {
+    final fast = KernelPluginManager.current?.cachedFastOf(pluginId);
+    if (fast == null || fast.isEmpty) return const [];
+    if (fast.containsKey(modelId)) return fast[modelId]!;
+    return fast['*'] ?? const [];
+  }
+
+  String? _pluginFastFor(String pluginId, String modelId) {
+    final options = _pluginFastOptions(pluginId, modelId);
+    if (options.isEmpty) return null;
+    final picked = _pickedPluginFast[pluginModelRef(pluginId, modelId)];
+    if (picked == null) return 'standard';
+    return options.any((o) => o.id == picked) ? picked : 'standard';
+  }
+
+  /// Initial `fast` value forwarded to a plugin launch: preserves explicit
+  /// user picks (including `'standard'`), drops stale option ids no longer
+  /// offered by the model, and stays `null` when never set so older plugin
+  /// CLIs are not sent unnecessary tier overrides.
+  String? _pluginLaunchFastFor(String pluginId, String modelId) {
+    final picked = _pickedPluginFast[pluginModelRef(pluginId, modelId)];
+    if (picked == null) return null;
+    if (picked == 'standard') return 'standard';
+    final options = _pluginFastOptions(pluginId, modelId);
+    if (options.isEmpty) return null;
+    return options.any((o) => o.id == picked) ? picked : null;
+  }
+
   /// The provider and model of the user's [_model] picks, if it is one.
   (ModelProvider, ProviderModel)? get _custom => _resolveCustom(_model);
 
-  /// Whether the model picked is Antigravity's, run on its CLI.
-  bool get _onAgy => switch (_custom) {
-    (final provider, final info) =>
-      provider.protocolOf(info) == ProviderProtocol.agy,
-    null => false,
-  };
-
   /// The kernel endpoint id that [model] runs on.
-  String _kernelIdOf(String? model) => switch (_resolveCustom(model)) {
-    (final provider, final info)
-        when provider.protocolOf(info) == ProviderProtocol.agy =>
-      ClaudeTranslator.antigravityKernelId,
-    _ => ClaudeTranslator.claudeCodeKernelId,
-  };
+  String _kernelIdOf(String? model) {
+    final normalized = _providers.remapLegacyModelRef(model);
+    if (parsePluginModelRef(normalized) case final ref?) {
+      return KernelPluginManager.current?.findByKernelId(ref.pluginId)?.id ??
+          ref.pluginId;
+    }
+    return ClaudeTranslator.claudeCodeKernelId;
+  }
 
   String get _activeKernelId => _kernelIdOf(_model);
 
-  /// Whether Antigravity's models are offered here: on local projects, SSH
-  /// projects, and bots alike.
-  bool get _agyOffered => true;
-
   /// What a session on [model] is started on: '' for Claude Code as the
   /// user set it up, else the provider and its setup.
-  String _providerKeyOf(String? model) => switch (_resolveCustom(model)) {
-    (final provider, _) => '${provider.id}|${provider.launchFingerprint}',
-    null => '',
-  };
+  String _providerKeyOf(String? model) {
+    final normalized = _providers.remapLegacyModelRef(model);
+    if (parsePluginModelRef(normalized) case final ref?) {
+      final canonical =
+          KernelPluginManager.current?.findByKernelId(ref.pluginId)?.id ??
+          ref.pluginId;
+      return 'plugin:$canonical';
+    }
+    return switch (_resolveCustom(normalized)) {
+      (final provider, _) => '${provider.id}|${provider.launchFingerprint}',
+      null => '',
+    };
+  }
 
   String get _providerKey => _providerKeyOf(_model);
 
@@ -4340,21 +4760,63 @@ class ClaudeCodeKernel
   /// the conversation has not begun; else as the next message is sent,
   /// which resumes it there).
   void _selectModel(String id, {bool keep = true}) {
+    id = _providers.remapLegacyModelRef(id) ?? id;
     if (keep) _keepModelSettings();
     // Picked again over the one answering in its place: switched back to.
     final again = _fallback != null;
     _fallback = null;
     final target = _resolveCustom(id);
+    final targetPlugin = _resolvePlugin(id);
     final sameProvider = _providerKeyOf(id) == _onProvider;
-    // Its own effort and context, if it had them: not the one before's.
-    final targetIsAgy = switch (target) {
-      (final provider, final info) =>
-        provider.protocolOf(info) == ProviderProtocol.agy,
-      null => false,
-    };
-    if (!targetIsAgy) {
-      if (_pickedWindows[id] case final window?) _window = window;
+    if (targetPlugin != null) {
+      final recalled = _pickedEfforts[id];
+      if (recalled != null) _effort = recalled;
+      final nextEffort = _pluginEffortFor(
+        targetPlugin.record.id,
+        targetPlugin.modelId,
+      );
+      final nextContext = _pluginContextFor(
+        targetPlugin.record.id,
+        targetPlugin.modelId,
+      );
+      final nextFast =
+          _pluginLaunchFastFor(targetPlugin.record.id, targetPlugin.modelId) ??
+          (_pickedPluginFast.isNotEmpty
+              ? (_pluginFastFor(targetPlugin.record.id, targetPlugin.modelId) ??
+                    'standard')
+              : null);
+      _model = id;
+      if (sameProvider) {
+        final flagSettings = <String, Object?>{
+          'effortLevel': ?nextEffort,
+          'contextSize': ?nextContext,
+          'fast': ?nextFast,
+        };
+        _change([
+          (
+            'set_model',
+            {
+              'model': targetPlugin.modelId == pluginDefaultModelId
+                  ? 'default'
+                  : targetPlugin.modelId,
+            },
+          ),
+          if (flagSettings.isNotEmpty)
+            ('apply_flag_settings', {'settings': flagSettings}),
+        ]);
+        _syncContextWindow();
+        return;
+      }
+      if (_running && !_busy && !_conversationStarted) {
+        restart();
+        return;
+      }
+      emitInfoChanged();
+      _syncContextWindow();
+      return;
     }
+    // Its own effort and context, if it had them: not the one before's.
+    if (_pickedWindows[id] case final window?) _window = window;
     final recalled = _pickedEfforts[id];
     if (recalled != null) _effort = recalled;
     final variant = target != null
@@ -4422,7 +4884,7 @@ class ClaudeCodeKernel
     if (effort.selected case final level?) _pickedEfforts[current] = level;
     // A provider's model's is noted as it is picked: else it is its own,
     // as its upstream says (see _windowFor).
-    if (_custom != null) return;
+    if (_custom != null || _onPlugin) return;
     if (_windows[contextSize.selected] case final window?) {
       _pickedWindows[current] = window;
     }
@@ -4478,15 +4940,15 @@ class ClaudeCodeKernel
   };
 
   /// The context the session compacts at: a provider's model's (none for
-  /// Antigravity ACP, whose CLI manages its own context window and
-  /// compaction), else as picked (null for the CLI's own).
-  int? get _autocompact => switch (_custom) {
-    (final provider, final info)
-        when provider.protocolOf(info) == ProviderProtocol.agy =>
-      null,
-    (_, final info) => _windowFor(info),
-    null => _window,
-  };
+  /// plugins, which manage their own context window and compaction), else as
+  /// picked (null for the CLI's own).
+  int? get _autocompact {
+    if (_onPlugin) return null;
+    return switch (_custom) {
+      (_, final info) => _windowFor(info),
+      null => _window,
+    };
+  }
 
   /// Turns the thinking of a provider's model not behind the proxy to
   /// [effort], as Claude Code's own settings: `none` turns it off.
@@ -4510,66 +4972,92 @@ class ClaudeCodeKernel
     return _variantOf(model)?.effortLevels ?? const [];
   }
 
+  static final _recommendedSuffix = RegExp(
+    r'\s*\(recommended\)$',
+    caseSensitive: false,
+  );
+
+  bool _modelOptionsDirty = true;
+  bool? _modelOptionsBuiltinOffered;
+  KernelPluginManager? _modelOptionsManager;
+  String? _modelOptionsPicked;
+  List<_ModelInfo>? _modelOptionsCatalogModels;
+  List<KernelOption> _modelOptionsCache = const [];
+
+  List<KernelOption> _modelOptions() {
+    final builtinOffered = _builtinOffered;
+    final manager = KernelPluginManager.current;
+    final picked = _pickedModel;
+    final catalogModels = _catalog.models;
+    if (!_modelOptionsDirty &&
+        builtinOffered == _modelOptionsBuiltinOffered &&
+        identical(manager, _modelOptionsManager) &&
+        picked == _modelOptionsPicked &&
+        identical(catalogModels, _modelOptionsCatalogModels)) {
+      return _modelOptionsCache;
+    }
+    final providers = _providers.enabled;
+    final fresh = [
+      // Shown unless turned off in Settings → Models; never on BaoCode's
+      // own core, which runs on the upstreams alone.
+      if (builtinOffered)
+        if (_models.isEmpty)
+          // Its models not known (it is not logged in, or no session has
+          // started on it yet): picking this starts one, which lists them.
+          KernelOption(
+            'default',
+            'Default',
+            Icons.bolt_rounded,
+            '',
+            group: _builtinGroup,
+            iconBuilder: _modelIcon(builtinProviderId, 'default'),
+          )
+        else
+          for (final MapEntry(key: id, value: variants) in _models.entries)
+            KernelOption(
+              id,
+              // "Default (recommended)": the recommending goes without
+              // saying.
+              variants.first.label.replaceFirst(_recommendedSuffix, ''),
+              Icons.bolt_rounded,
+              variants.first.description,
+              group: _builtinGroup,
+              iconBuilder: _modelIcon(builtinProviderId, id),
+            ),
+      for (final provider in providers)
+        for (final info in provider.enabledModels)
+          KernelOption(
+            modelRef(provider.id, info.id),
+            provider.labelOf(info),
+            Icons.hub_outlined,
+            [
+              info.id,
+              if (info.contextWindow case final tokens?) formatTokens(tokens),
+            ].join(' · '),
+            group: KernelOptionGroup(
+              provider.id,
+              provider.name,
+              warning: _providers.error(provider.id),
+              iconBuilder: _providerIcon(provider.id),
+            ),
+            iconBuilder: _modelIcon(provider.id, info.id),
+          ),
+      ..._pluginModelOptions(),
+    ];
+    _modelOptionsDirty = false;
+    _modelOptionsBuiltinOffered = builtinOffered;
+    _modelOptionsManager = manager;
+    _modelOptionsPicked = picked;
+    _modelOptionsCatalogModels = catalogModels;
+    if (!listEquals(fresh, _modelOptionsCache)) _modelOptionsCache = fresh;
+    return _modelOptionsCache;
+  }
+
   @override
   late final KernelChoiceSource model = _Choice(
-    options: () {
-      final providers = [
-        for (final provider in _providers.enabled)
-          if (provider.protocol != ProviderProtocol.agy || _agyOffered)
-            provider,
-      ];
-      return [
-        // Shown unless turned off in Settings → Models; never on BaoCode's
-        // own core, which runs on the upstreams alone.
-        if (_builtinOffered)
-          if (_models.isEmpty)
-            // Its models not known (it is not logged in, or no session has
-            // started on it yet): picking this starts one, which lists them.
-            KernelOption(
-              'default',
-              'Default',
-              Icons.bolt_rounded,
-              '',
-              group: _builtinGroup,
-              iconBuilder: _modelIcon(builtinProviderId, 'default'),
-            )
-          else
-            for (final MapEntry(key: id, value: variants) in _models.entries)
-              KernelOption(
-                id,
-                // "Default (recommended)": the recommending goes without
-                // saying.
-                variants.first.label.replaceFirst(
-                  RegExp(r'\s*\(recommended\)$', caseSensitive: false),
-                  '',
-                ),
-                Icons.bolt_rounded,
-                variants.first.description,
-                group: _builtinGroup,
-                iconBuilder: _modelIcon(builtinProviderId, id),
-              ),
-        for (final provider in providers)
-          for (final info in provider.enabledModels)
-            KernelOption(
-              modelRef(provider.id, info.id),
-              provider.labelOf(info),
-              Icons.hub_outlined,
-              [
-                info.id,
-                if (info.contextWindow case final tokens?) formatTokens(tokens),
-              ].join(' · '),
-              group: KernelOptionGroup(
-                provider.id,
-                provider.name,
-                warning: _providers.error(provider.id),
-                iconBuilder: _providerIcon(provider.id),
-              ),
-              iconBuilder: _modelIcon(provider.id, info.id),
-            ),
-      ];
-    },
+    options: _modelOptions,
     selected: () {
-      if (_custom != null) return _model;
+      if (_custom != null || _plugin != null) return _model;
       // BaoCode's own core with no upstream: none to run on.
       if (!_builtinAvailable) return null;
       return switch (_currentModel?.value) {
@@ -4582,6 +5070,96 @@ class ClaudeCodeKernel
     reselects: () => _fallback != null,
   );
 
+  /// [model]'s icon as a plugin lists it; else its maker's logo, as its
+  /// name says ([ModelBrand], as the upstreams' models have); else the
+  /// plugin's own ([fallback]), not a generic glyph.
+  static Widget Function(double, Color)? _pluginModelIcon(
+    KernelOption model, {
+    Widget Function(double, Color)? fallback,
+  }) {
+    if (model.iconBuilder case final own?) return own;
+    final brand =
+        ModelBrand.ofModel(model.id) ?? ModelBrand.ofModel(model.label);
+    if (brand != null) {
+      return (size, color) => BrandLogo(brand, size: size, color: color);
+    }
+    return fallback;
+  }
+
+  List<KernelOption> _pluginModelOptions() {
+    final manager = KernelPluginManager.current;
+    if (manager == null) return const [];
+    final selectedRef = parsePluginModelRef(_model);
+    final options = <KernelOption>[];
+    for (final plugin in manager.enabledPlugins) {
+      if (!_pluginOffered(plugin)) continue;
+      final iconBuilder = buildPluginIcon(
+        plugin.manifest.icon,
+        packageDir: manager.installDirOf(plugin.id),
+      );
+      final group = KernelOptionGroup(
+        pluginGroupId(plugin.id),
+        plugin.manifest.label,
+        iconBuilder: iconBuilder,
+      );
+      final cached = manager.cachedModelsOf(plugin.id);
+      var sawSelected = false;
+      if (cached.isEmpty) {
+        final ref = pluginModelRef(plugin.id);
+        if (selectedRef?.pluginId == plugin.id &&
+            selectedRef?.modelId == pluginDefaultModelId) {
+          sawSelected = true;
+        }
+        options.add(
+          KernelOption(
+            ref,
+            plugin.manifest.label,
+            Icons.hub_outlined,
+            plugin.manifest.description,
+            iconBuilder: iconBuilder,
+            group: group,
+          ),
+        );
+      } else {
+        for (final m in cached) {
+          final ref = pluginModelRef(plugin.id, m.id);
+          if (selectedRef?.pluginId == plugin.id &&
+              selectedRef?.modelId == m.id) {
+            sawSelected = true;
+          }
+          options.add(
+            KernelOption(
+              ref,
+              m.label,
+              m.icon,
+              m.description,
+              caution: m.caution,
+              iconBuilder: _pluginModelIcon(m, fallback: iconBuilder),
+              group: group,
+            ),
+          );
+        }
+      }
+      if (selectedRef != null &&
+          selectedRef.pluginId == plugin.id &&
+          !sawSelected) {
+        options.add(
+          KernelOption(
+            pluginModelRef(plugin.id, selectedRef.modelId),
+            selectedRef.modelId == pluginDefaultModelId
+                ? 'Default'
+                : selectedRef.modelId,
+            Icons.hub_outlined,
+            '',
+            iconBuilder: iconBuilder,
+            group: group,
+          ),
+        );
+      }
+    }
+    return options;
+  }
+
   /// The contexts offered, by option id.
   static const _windows = {'200k': 200000, '400k': 400000, _long: 1000000};
 
@@ -4590,11 +5168,11 @@ class ClaudeCodeKernel
   @override
   late final ModelSetting contextSize = _ModelSetting(
     optionsFor: (model) {
+      if (parsePluginModelRef(model) case final ref?) {
+        return _pluginContextOptions(ref.pluginId, ref.modelId);
+      }
       // A provider's model: what it offers, by the number of tokens.
-      // Antigravity ACP manages its own context window and compaction, so it
-      // offers no context size choice.
-      if (_providers.resolve(model) case (final provider, final info)) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy) return const [];
+      if (_providers.resolve(model) case (_, final info)) {
         return [
           for (final tokens in info.contextOptions)
             KernelOption(
@@ -4614,8 +5192,10 @@ class ClaudeCodeKernel
       ];
     },
     selected: () {
-      if (_custom case (final provider, final info)) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy) return null;
+      if (_plugin case (:final record, :final modelId)) {
+        return _pluginContextFor(record.id, modelId);
+      }
+      if (_custom case (_, final info)) {
         return '${_windowFor(info)}';
       }
       // Keeps the user's pick instead of letting a transient CLI report
@@ -4629,8 +5209,10 @@ class ClaudeCodeKernel
     },
     selectedFor: (model) {
       if (model == this.model.selected) return contextSize.selected;
-      if (_providers.resolve(model) case (final provider, final info)) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy) return null;
+      if (parsePluginModelRef(model) case final ref?) {
+        return _pluginContextFor(ref.pluginId, ref.modelId);
+      }
+      if (_providers.resolve(model) case (_, final info)) {
         final picked = _pickedWindows[model];
         return '${info.contextOptions.contains(picked) ? picked : info.initialContext}';
       }
@@ -4641,8 +5223,34 @@ class ClaudeCodeKernel
           ?.key;
     },
     select: (model, id) {
-      if (_providers.resolve(model) case (final provider, final info)
-          when provider.protocolOf(info) == ProviderProtocol.agy) {
+      if (parsePluginModelRef(model) case final ref?) {
+        final switching = model != this.model.selected;
+        if (switching) _keepModelSettings();
+        _pickedPluginContexts[model] = id;
+        if (model != _model ||
+            (_running && _providerKeyOf(model) != _launchedProvider)) {
+          _selectModel(model, keep: false);
+          return;
+        }
+        final tokens = _pluginAutocompactFor(ref.pluginId, ref.modelId);
+        if (tokens != null) {
+          _contextWindow = tokens;
+        } else {
+          _contextReported = false;
+        }
+        if (_running) {
+          _change([
+            (
+              'apply_flag_settings',
+              {
+                'settings': {'contextSize': id},
+              },
+            ),
+          ]);
+        } else {
+          emitInfoChanged();
+        }
+        _syncContextWindow();
         return;
       }
       final switching = model != this.model.selected;
@@ -4769,9 +5377,14 @@ class ClaudeCodeKernel
   /// The CLI's mode for the approvals picked. Full access is not the
   /// CLI's bypassPermissions, which it refuses as root and cannot switch
   /// to unless started allowing it: it accepts edits, and what it asks
-  /// about otherwise is approved in [_permission].
+  /// about otherwise is approved in [_permission]. Local plugins keep that
+  /// mapping for the same reason, while remote-workspace plugins receive the
+  /// real `bypassPermissions` mode so their remote MCP server tracks it.
   String get _cliApproval =>
-      _approval == 'bypassPermissions' ? 'acceptEdits' : _approval;
+      !(_onPlugin && RemoteLocation.isRemote(_cwd)) &&
+          _approval == 'bypassPermissions'
+      ? 'acceptEdits'
+      : _approval;
 
   /// What is still asked in full access: the user's own ask rules, tools
   /// that require user interaction, and what a host is told to act on
@@ -4792,7 +5405,7 @@ class ClaudeCodeKernel
   /// Whether the auto mode classifier runs on the model: not on another
   /// provider's.
   bool get _classifies =>
-      _custom == null && (_currentModel?.supportsAuto ?? true);
+      !_onPlugin && _custom == null && (_currentModel?.supportsAuto ?? true);
 
   /// Tells a running CLI what is picked now.
   void _applyMode() {
@@ -4822,7 +5435,10 @@ class ClaudeCodeKernel
     } else {
       if (_work == 'plan') _work = 'agent';
       final keepApproval =
-          mode == _cliApproval || (_onAgy && mode == 'default');
+          mode == _cliApproval ||
+          (_onPlugin &&
+              (mode == 'default' ||
+                  (_approval == 'bypassPermissions' && mode == 'acceptEdits')));
       if (!keepApproval) {
         _approval = mode;
         _applyPlanReview();
@@ -4870,24 +5486,32 @@ class ClaudeCodeKernel
 
   @override
   late final ModelSetting effort = _ModelSetting(
-    optionsFor: (model) => [
-      for (final level in _effortLevelsOf(model))
-        KernelOption(
-          level,
-          effortLabel(level),
-          Icons.speed_rounded,
-          switch (level) {
-            'none' => 'No thinking',
-            'low' => 'Fastest, least thinking',
-            'medium' => 'Balanced',
-            'high' => 'Thinks more',
-            'xhigh' => 'Thinks a lot more',
-            'max' => 'Most thinking, this session only',
-            _ => '',
-          },
-        ),
-    ],
+    optionsFor: (model) {
+      if (parsePluginModelRef(model) case final ref?) {
+        return _pluginEffortOptions(ref.pluginId, ref.modelId);
+      }
+      return [
+        for (final level in _effortLevelsOf(model))
+          KernelOption(
+            level,
+            effortLabel(level),
+            Icons.speed_rounded,
+            switch (level) {
+              'none' => 'No thinking',
+              'low' => 'Fastest, least thinking',
+              'medium' => 'Balanced',
+              'high' => 'Thinks more',
+              'xhigh' => 'Thinks a lot more',
+              'max' => 'Most thinking, this session only',
+              _ => '',
+            },
+          ),
+      ];
+    },
     selected: () {
+      if (_plugin case (:final record, :final modelId)) {
+        return _pluginEffortFor(record.id, modelId);
+      }
       if (_custom case (_, final info)) return _effortFor(info);
       final levels = _currentModel?.effortLevels ?? const <String>[];
       final effort = _running ? _appliedEffort : _effort;
@@ -4895,6 +5519,13 @@ class ClaudeCodeKernel
     },
     selectedFor: (model) {
       if (model == this.model.selected) return effort.selected;
+      if (parsePluginModelRef(model) case final ref?) {
+        final options = _pluginEffortOptions(ref.pluginId, ref.modelId);
+        final level = _pickedEfforts[model] ?? _effort;
+        return level != null && options.any((o) => o.id == level)
+            ? level
+            : null;
+      }
       final level = _pickedEfforts[model] ?? _effort;
       if (_providers.resolve(model) case (_, final info)) {
         return info.effortLevels.contains(level) ? level : info.initialEffort;
@@ -4904,6 +5535,22 @@ class ClaudeCodeKernel
     select: (model, id) {
       if (model != this.model.selected) _keepModelSettings();
       _pickedEfforts[model] = id;
+      if (parsePluginModelRef(model) != null) {
+        _effort = _appliedEffort = id;
+        if (model != _model || _providerKeyOf(model) != _launchedProvider) {
+          _selectModel(model, keep: false);
+          return;
+        }
+        _change([
+          (
+            'apply_flag_settings',
+            {
+              'settings': {'effortLevel': id},
+            },
+          ),
+        ]);
+        return;
+      }
       if (_providers.resolve(model) case (final provider, final info)) {
         _effort = _appliedEffort = id;
         if (model != _model || _providerKeyOf(model) != _launchedProvider) {
@@ -4956,16 +5603,59 @@ class ClaudeCodeKernel
   @override
   late final ModelSetting fast = _ModelSetting(
     toggle: true,
-    optionsFor: (model) => switch (_providers.resolve(model)) {
-      (final provider, final info)
-          when provider.protocolOf(info) == ProviderProtocol.openaiResponses ||
-              provider.protocolOf(info) == ProviderProtocol.codex =>
-        const [KernelOption('fast', 'Fast', Icons.bolt_rounded, '')],
-      _ => const [],
+    optionsFor: (model) {
+      if (parsePluginModelRef(model) case final ref?) {
+        return _pluginFastOptions(ref.pluginId, ref.modelId);
+      }
+      return switch (_providers.resolve(model)) {
+        (final provider, final info)
+            when provider.protocolOf(info) ==
+                    ProviderProtocol.openaiResponses ||
+                provider.protocolOf(info) == ProviderProtocol.codex =>
+          const [KernelOption('fast', 'Fast', Icons.bolt_rounded, '')],
+        _ => const [],
+      };
     },
-    selected: () => _pickedFast[_model] == true ? 'fast' : 'standard',
-    selectedFor: (model) => _pickedFast[model] == true ? 'fast' : 'standard',
+    selected: () {
+      if (_plugin case (:final record, :final modelId)) {
+        return _pluginFastFor(record.id, modelId);
+      }
+      return _pickedFast[_model] == true ? 'fast' : 'standard';
+    },
+    selectedFor: (model) {
+      if (model == this.model.selected) return fast.selected;
+      if (parsePluginModelRef(model) case final ref?) {
+        return _pluginFastFor(ref.pluginId, ref.modelId);
+      }
+      return _pickedFast[model] == true ? 'fast' : 'standard';
+    },
     select: (model, id) {
+      if (parsePluginModelRef(model) case final ref?) {
+        final options = _pluginFastOptions(ref.pluginId, ref.modelId);
+        if (options.isEmpty || !options.any((o) => o.id == id)) return;
+        if (model != this.model.selected) _keepModelSettings();
+        final current = _pluginFastFor(ref.pluginId, ref.modelId);
+        final next = current == id ? 'standard' : id;
+        _pickedPluginFast[model] = next;
+        if (model != _model ||
+            (_running && _providerKeyOf(model) != _launchedProvider)) {
+          _selectModel(model, keep: false);
+          return;
+        }
+        if (_running) {
+          _change([
+            (
+              'apply_flag_settings',
+              {
+                'settings': {'fast': next},
+              },
+            ),
+          ]);
+        } else {
+          emitInfoChanged();
+        }
+        return;
+      }
       if (id != 'fast' || fast.optionsFor(model).isEmpty) return;
       if (model != this.model.selected) _keepModelSettings();
       _pickedFast[model] = _pickedFast[model] != true;
@@ -5017,6 +5707,7 @@ class ClaudeCodeKernel
   @override
   void emitInfoChanged() {
     _commandCache = null;
+    _modelOptionsDirty = true;
     super.emitInfoChanged();
   }
 }
@@ -5146,7 +5837,7 @@ class _Choice implements KernelChoiceSource {
   @override
   List<KernelOption> get options {
     final fresh = _options();
-    if (!listEquals(fresh, _cache)) _cache = fresh;
+    if (!identical(fresh, _cache) && !listEquals(fresh, _cache)) _cache = fresh;
     return _cache;
   }
 

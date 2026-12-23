@@ -77,6 +77,55 @@ class KernelContext {
 
 // --- Capabilities -----------------------------------------------------------
 
+/// Capabilities an [AgentKernel] may declare dynamically via
+/// [DynamicCapabilities], allowing a single proxy class to expose only the
+/// facets supported by its underlying runtime.
+enum KernelCapability {
+  model,
+  mode,
+  permission,
+  effort,
+  contextSize,
+  fast,
+  commands,
+  suggestFiles,
+  context,
+  usage,
+  usageLimit,
+  backgroundTasks,
+  queue,
+  revertChanges,
+  watchEdits,
+  rewind,
+  fork,
+  rename,
+  images,
+  loadHistory,
+  mcp,
+  confirmModelSwitch,
+  modelFallback,
+  startPlans,
+  catalog,
+  swarm,
+  subagents,
+  quota,
+  accounts,
+  auxiliary,
+  remote,
+  auth,
+  actions,
+  statusPanel,
+  skills,
+  mcpServers,
+  claudeStream,
+}
+
+/// Implemented by an [AgentKernel] whose supported capabilities are decided at
+/// runtime rather than solely by the Dart capability interfaces it implements.
+abstract interface class DynamicCapabilities {
+  Set<KernelCapability> get capabilities;
+}
+
 /// The folders an agent works in besides its directory, those of a
 /// multi-folder workspace, and what it is told of them.
 class KernelWorkspace {
@@ -256,6 +305,10 @@ abstract interface class ReportsUsage {
   /// The account's limits as last known, from any session: what a session
   /// shows before it reports its own.
   List<RateLimitWindow> get accountLimits;
+
+  /// Masked account identifier (e.g. `al***th@gmail.com`) whose plan usage is
+  /// shown, or `null` when unknown / not applicable.
+  String? get usageAccount;
 
   /// Asks for the account's usage now, rather than wait for a reply to
   /// report it; the limits come as [StatsReported], in every session.
@@ -462,6 +515,12 @@ abstract interface class SessionCatalog {
   Future<void> delete(String id);
 }
 
+/// A [SessionCatalog] whose sessions may live on another host, located by
+/// their project directory [cwd] (even when created this run and never listed).
+abstract interface class DeletesSessionIn {
+  Future<void> deleteIn(String id, String cwd);
+}
+
 /// A [SessionCatalog] that can have a directory's sessions belong to
 /// another (a project's folder moved): listed, and continued, there.
 abstract interface class MovesSessions {
@@ -481,6 +540,10 @@ class KernelDescriptor {
     required this.description,
     required this.create,
     this.catalog,
+    this.iconBuilder,
+    this.supportsRemote = false,
+    this.usesAppModels = false,
+    this.isBuiltin = false,
   });
 
   final String id;
@@ -492,7 +555,23 @@ class KernelDescriptor {
   /// Its kept sessions, when it keeps any.
   final SessionCatalog? catalog;
 
-  KernelOption get option => KernelOption(id, label, icon, description);
+  /// Drawn in place of [icon], at a size and in a color (e.g. a brand logo
+  /// or plugin icon).
+  final Widget Function(double size, Color color)? iconBuilder;
+
+  /// Whether this kernel can run on remote projects (e.g. `ssh://...`).
+  final bool supportsRemote;
+
+  /// Whether this kernel uses the app's configured `ModelProviders` defaults
+  /// and the "Manage Models" footer in the model picker.
+  final bool usesAppModels;
+
+  /// Whether this kernel is built into the app rather than provided by a
+  /// plugin.
+  final bool isBuiltin;
+
+  KernelOption get option =>
+      KernelOption(id, label, icon, description, iconBuilder: iconBuilder);
 }
 
 /// The event plumbing adapters share: sequence numbers and a synchronous

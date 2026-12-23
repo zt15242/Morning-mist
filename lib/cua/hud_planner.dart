@@ -20,7 +20,7 @@ bool _live(ModelProvider provider, ProviderModel model) =>
 List<HudModel> hudModels() => [
   for (final p in ModelProviders.current.enabled)
     for (final m in p.enabledModels)
-      if (m.images && !m.missing && p.protocolOf(m) != ProviderProtocol.agy)
+      if (m.images && !m.missing)
         (
           id: modelRef(p.id, m.id),
           label: '${p.name} · ${m.label ?? m.id}',

@@ -15,7 +15,7 @@ import 'search/text_query.dart';
 abstract final class RemoteProtocol {
   /// Raise it whenever a method or a shape changes: an app and a server of
   /// another version do not talk, and the app puts its own server in place.
-  static const version = 13;
+  static const version = 15;
 
   static const initialize = 'initialize';
   static const shutdown = 'shutdown';
@@ -90,19 +90,36 @@ abstract final class RemoteProtocol {
   static const claudeInstall = 'claude/install';
   static const claudeUpload = 'claude/upload';
   static const claudeStageSkills = 'claude/stageSkills';
+  static const claudeReadRaw = 'claude/readRaw';
+  static const claudeAppend = 'claude/append';
 
-  // Antigravity ACP.
-  static const agyVersion = 'agy/version';
-  static const agyLatestVersion = 'agy/latestVersion';
-  static const agyModels = 'agy/models';
-  static const agyInstall = 'agy/install';
-  static const agyUpload = 'agy/upload';
-  static const agySignIn = 'agy/signIn';
-  static const agyAuthCode = 'agy/authCode';
-  static const agySignOut = 'agy/signOut';
-  static const agyDeleteSession = 'agy/deleteSession';
-  static const agySwarmSnapshot = 'agy/swarmSnapshot';
-  static const agySwarmTranscript = 'agy/swarmTranscript';
+  // Remote tool execution (session-scoped, isolated from IDE file caches).
+  static const toolRead = 'tool/read';
+  static const toolEdit = 'tool/edit';
+  static const toolWrite = 'tool/write';
+  static const toolBash = 'tool/bash';
+  static const toolTaskStop = 'tool/taskStop';
+
+  /// Server-to-client notification emitted when a background `tool/bash` task
+  /// starts, produces new output (throttled), or exits.
+  static const toolTaskUpdate = 'tool/taskUpdate';
+  static const toolEnsureBash = 'tool/ensureBash';
+  static const toolInstallBash = 'tool/installBash';
+  static const toolCloseSession = 'tool/closeSession';
+
+  // Agent plugins.
+  static const pluginStatus = 'plugin.status';
+  static const pluginEnsureRuntime = 'plugin.ensureRuntime';
+  static const pluginUploadBegin = 'plugin.uploadBegin';
+  static const pluginUploadChunk = 'plugin.uploadChunk';
+  static const pluginUploadCommit = 'plugin.uploadCommit';
+  static const pluginStart = 'plugin.start';
+  static const pluginWrite = 'plugin.write';
+  static const pluginClose = 'plugin.close';
+  static const pluginBrief = 'plugin.brief';
+  static const pluginMcpOpen = 'plugin.mcpOpen';
+  static const pluginMcpUpdateSwitches = 'plugin.mcpUpdateSwitches';
+  static const pluginMcpClose = 'plugin.mcpClose';
 
   // Review snapshots.
   static const reviewOpen = 'review/open';
@@ -303,3 +320,66 @@ Object searchItemFromJson(Map<String, Object?> json) {
         ),
   ]);
 }
+
+/// The build of BaoCode Bash `latest.json` names for a Windows architecture
+/// (`.github/workflows/bash-exe.yml` publishes them): `bash.exe` gzipped, the
+/// [size] and [sha256] (lowercase hex) of the compressed `.exe.gz` download,
+/// and its [unpacked] size.
+class BaoBashRelease {
+  const BaoBashRelease({
+    required this.version,
+    required this.url,
+    required this.size,
+    required this.sha256,
+    this.unpacked,
+  });
+
+  /// Where the builds are named.
+  static final latestUrl = Uri.parse(
+    'https://dl.baocode.dev/tools/bash-exe/latest.json',
+  );
+
+  /// Whether [version] is safe to name a single folder beneath `bash-exe/`
+  /// (no separators, `.`, or `..`, starting with an ASCII letter or digit).
+  static bool isSafeVersion(String version) => _folderName.hasMatch(version);
+
+  /// The build for [arch] (`x64`, `arm64`) in [json], `latest.json`; null
+  /// when it names none, or its version could not name a folder.
+  static BaoBashRelease? parse(Object? json, String arch) {
+    if (json
+        case {
+          'version': final String version,
+          'files': final Map<Object?, Object?> files,
+        }
+        when isSafeVersion(version)) {
+      if (files[arch] case {
+        'url': final String url,
+        'size': final int size,
+        'sha256': final String sha256,
+      }) {
+        final parsedUrl = Uri.tryParse(url);
+        if (parsedUrl == null || !parsedUrl.hasScheme) return null;
+        final unpacked = (files[arch]! as Map)['unpacked'];
+        return BaoBashRelease(
+          version: version,
+          url: parsedUrl,
+          size: size,
+          sha256: sha256.toLowerCase(),
+          unpacked: unpacked is int ? unpacked : null,
+        );
+      }
+    }
+    return null;
+  }
+
+  static final _folderName = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
+
+  final String version;
+  final Uri url;
+  final int size;
+  final String sha256;
+  final int? unpacked;
+}
+
+/// BaoCode Bash as installed: its version, and its `bash.exe`.
+typedef BaoBashInstall = ({String version, String executable});

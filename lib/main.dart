@@ -3,7 +3,8 @@ import 'dart:convert' show jsonEncode;
 import 'dart:ui' show AppExitResponse;
 
 import 'package:bao_remote/local.dart' show ClaudeEnvironment;
-import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show kDebugMode, kIsWeb, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path/path.dart' as p;
@@ -20,7 +21,10 @@ import 'bots/bots.dart';
 import 'browser/browser_bridge.dart';
 import 'browser/browser_tools.dart' show BrowserHistory;
 import 'chat/composer/composer_files.dart' show ComposerFile, pastedAsPicture;
+import 'chat/composer/session_model_picker.dart'
+    show ModelPickerRailOrderSetting;
 import 'chat/chat_width.dart';
+import 'chat/chat_word_wrap.dart';
 import 'chat/reply_scroll.dart';
 import 'chat/edit_detail.dart';
 import 'chat/message_times.dart';
@@ -29,6 +33,7 @@ import 'chat/widgets/chat_minimap.dart';
 import 'chat/widgets/pixel_loader.dart';
 import 'chat/resume_after_reset.dart';
 import 'chat/rewind_files_setting.dart';
+import 'chat/widgets/reply_image.dart' show ReplyImageBranding;
 import 'chat/widgets/turn_footer.dart' show LiveTurnStatsSetting;
 import 'cua/cua_driver.dart';
 import 'cua/hud_controller.dart';
@@ -68,6 +73,7 @@ import 'kernel/claude_code/claude_code_kernel.dart';
 import 'kernel/claude_code/claude_core_setting.dart';
 import 'kernel/claude_code/claude_onboarding.dart';
 import 'kernel/claude_code/claude_path_setting.dart';
+import 'kernel/claude_code/claude_settings_guard.dart';
 import 'kernel/claude_code/forked_runs.dart';
 import 'kernel/claude_code/process_transport.dart';
 import 'kernel/claude_code/turn_stats_stub.dart'
@@ -75,6 +81,7 @@ import 'kernel/claude_code/turn_stats_stub.dart'
     show turnStatsIn;
 import 'kernel/commit_attribution.dart';
 import 'kernel/extension_switches.dart';
+import 'kernel/plugins/kernel_plugin_manager.dart';
 import 'kernel/prompt_suggestions.dart';
 import 'workspace/session_tools.dart';
 import 'chat/auto_keep_changes_setting.dart';
@@ -94,6 +101,7 @@ import 'models/model_icons.dart';
 import 'models/model_providers.dart';
 import 'models/model_runtime.dart';
 import 'models/model_welcome.dart';
+import 'models/secret_store.dart';
 import 'network/network_proxy.dart';
 import 'notifications/attention_host.dart' show ChannelAttentionHost;
 import 'notifications/attention_settings.dart';
@@ -110,6 +118,7 @@ import 'platform/shell_command.dart';
 import 'remote/project_host.dart';
 import 'remote/remote_claude.dart';
 import 'remote/remote_location.dart';
+import 'remote/remote_plugin_host.dart' show RemotePluginHost;
 import 'remote/remote_skills.dart';
 import 'remote/ssh_host.dart';
 import 'search/claude_conversation_search.dart';
@@ -167,6 +176,7 @@ import 'workbench.dart';
 import 'workspace/editor_launcher.dart';
 import 'workspace/agent_title.dart';
 import 'workspace/main_window.dart';
+import 'workspace/pane_widths.dart';
 import 'workspace/preference_store.dart';
 import 'workspace/window_controls.dart';
 import 'workspace/welcome.dart';
@@ -199,6 +209,7 @@ Future<void> main(List<String> arguments) async {
   unawaited(reapClaudeProcesses());
   unawaited(reapLspProcesses());
   unawaited(reapPtyProcesses());
+  unawaited(reapKernelPluginProcesses());
   AppBinding.ensureInitialized();
   MemoryBudget.apply();
   if (!kIsWeb) {
@@ -252,6 +263,30 @@ Future<void> main(List<String> arguments) async {
   // The agents to go on once the usage limit resets, kept beside
   // state.json: one due while the app was closed goes on as it opens.
   if (!kIsWeb) {
+    final pluginManager = KernelPluginManager.current =
+        createKernelPluginManager(
+          settings: files?.settings,
+          secrets: SecretStore.instance,
+          bun: BunRuntime.instance,
+          readLocale: () =>
+              (locale.locale ?? AppLocale.systemLocale()).toLanguageTag(),
+          autoCheckRegistry: !kDebugMode,
+        )..remoteBridge = RemotePluginHost.instance;
+    unawaited(
+      pluginManager
+          .initialize()
+          .then((_) async {
+            final providers = ModelProviders.current;
+            final hasLegacy = providers.hasLegacyAgyProvider;
+            await providers.migrateLegacyAgy();
+            await pluginManager.ensureLegacyAntigravityMigrated(
+              hasLegacyProvider: hasLegacy,
+            );
+          })
+          .catchError((Object error, StackTrace stack) {
+            debugPrint('Kernel plugins failed to initialize: $error\n$stack');
+          }),
+    );
     ResumeAfterReset.current = ResumeAfterReset(
       store: PreferenceStore.file(
         p.join(DataDirectory.current.stateDir, ResumeAfterReset.fileName),
@@ -493,6 +528,8 @@ Future<void> main(List<String> arguments) async {
       setting: colorTheme.colorThemeSetting,
       data: colorTheme.colorThemeData,
       autoDetectColorScheme: colorTheme.autoDetectColorScheme,
+      preferredLightColorTheme: colorTheme.preferredLightColorTheme,
+      preferredDarkColorTheme: colorTheme.preferredDarkColorTheme,
     )
     ..storage = colorTheme
     // A theme of an extension applies once they are read.
@@ -565,12 +602,14 @@ Future<void> main(List<String> arguments) async {
               locale.setting ??
               switch (WidgetsBinding.instance.platformDispatcher.locale) {
                 Locale(languageCode: 'zh') => AppLocale.simplifiedChinese,
+                Locale(languageCode: 'vi') => AppLocale.vietnamese,
                 _ => AppLocale.english,
               },
         );
   if (themeExtensions != null) {
     unawaited(themeExtensions.apply());
     themeExtensions.followIconThemeSetting(files!.settings);
+    themeExtensions.followThemeSettings(files.settings, themes);
   }
   final app = BaoCodeApp(
     windows: windows,
@@ -651,6 +690,23 @@ void followSettingsFiles(SettingsFiles files) {
           debugPrint('${ResumeAfterResetSetting.settingKey} not kept: $error');
         }),
   );
+  // Order of the model picker's left source rail, set by dragging rows.
+  ModelPickerRailOrderSetting.current = () => ModelPickerRailOrderSetting.parse(
+    files.settings[ModelPickerRailOrderSetting.settingKey],
+  );
+  ModelPickerRailOrderSetting.changes = files.settings;
+  ModelPickerRailOrderSetting.write = (order) => unawaited(
+    files.settings
+        .update(
+          ModelPickerRailOrderSetting.settingKey,
+          order.isEmpty ? null : order,
+        )
+        .catchError((Object error) {
+          debugPrint(
+            '${ModelPickerRailOrderSetting.settingKey} not kept: $error',
+          );
+        }),
+  );
   // A message edited and sent again: whether the files changed after it
   // go back, asked unless set (there, or in its prompt).
   RewindFilesSetting.current = () =>
@@ -727,6 +783,20 @@ void followSettingsFiles(SettingsFiles files) {
   ClaudeCodeKernel.modelCache = files.storage;
   // Whether the welcome to setting a model up has shown by itself.
   ModelWelcome.storage = files.storage;
+  // The widths dragged to in Customize and Plugins.
+  PaneWidths.storage = files.storage;
+  // Audits `~/.claude/settings.json` and inherited env vars for external
+  // takeover/override entries; never modifies the file unless the user
+  // explicitly chooses to restore defaults, and keeps the cached Claude Code
+  // model list in sync with settings changes.
+  ClaudeSettingsGuard.current = ClaudeSettingsGuard(
+    storage: files.storage,
+    onModelConfigChanged: (fingerprint, {required restored}) =>
+        ClaudeCodeKernel.syncModelCache(
+          fingerprint: fingerprint,
+          forceInvalidate: restored,
+        ),
+  );
   // What each turn took and spent, for its footer when the session is
   // opened again: in the data folder, a file per session.
   ClaudeCodeKernel.turnStats = turnStatsIn(
@@ -796,6 +866,13 @@ void followSettingsFiles(SettingsFiles files) {
     files.settings,
     () => files.settings[MessageTimes.settingKey],
   );
+  // Settings → Appearance: whether copied reply images show the BaoCode mark.
+  ReplyImageBranding.follow(
+    files.settings,
+    () => files.settings[ReplyImageBranding.settingKey],
+  );
+  // Whether overflowing code blocks and tables in chat messages wrap.
+  ChatWordWrap.follow(files.settings);
   // Settings → Browser: whether the agents may use the user's browsers,
   // and which one they use.
   BrowserBridge.instance
@@ -1093,8 +1170,14 @@ class _BaoCodeAppState extends State<BaoCodeApp>
         ?widget.themeExtensions?.dispose(),
         ?widget.extensionsApp?.dispose(),
         stopPtyProcesses(),
+        (KernelPluginManager.current?.disposeAll() ??
+                disposeAllPluginProcesses())
+            .catchError((Object error) {
+              debugPrint('Kernel plugins dispose failed: $error');
+            }),
         ?_settings.link?.stopAdvertising(),
       ]);
+      await _workspace.finishPendingDeletes();
       // The remote hosts' servers end, and all they run with them.
       await SshHosts.instance.closeAll();
       appExit(updating ? 'quit to update' : 'quit');
@@ -1200,6 +1283,13 @@ class _BaoCodeAppState extends State<BaoCodeApp>
     if (widget.windows == null) _windows.dispose();
     _lifecycle.dispose();
     _workspace.dispose();
+    if (KernelPluginManager.current case final plugins?) {
+      unawaited(
+        plugins.disposeAll().catchError((Object error) {
+          debugPrint('Kernel plugins dispose failed: $error');
+        }),
+      );
+    }
     if (widget.appLocale == null) _locale.dispose();
     super.dispose();
   }

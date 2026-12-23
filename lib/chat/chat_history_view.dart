@@ -23,6 +23,8 @@ import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/pixel_snapped_text_scaler.dart';
 import '../theme/svg_icons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../usage/usage_ledger.dart';
 import '../usage/usage_prices.dart';
@@ -35,6 +37,7 @@ import 'chat_find.dart';
 import 'chat_keys.dart';
 import 'chat_models.dart';
 import 'chat_session.dart';
+import 'chat_word_wrap.dart';
 import 'composer/composer.dart';
 import 'composer/composer_draft.dart';
 import 'composer/composer_embeds.dart';
@@ -928,7 +931,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   // What came meanwhile is in the feed already: only showing it waits.
 
   /// The least time between showings of streamed words: while watched (at
-  /// the end of the conversation, the app in front), and otherwise.
+  /// the end of the conversation in a visible window), and otherwise (scrolled
+  /// up or hidden).
   static const _wordsGap = Duration(milliseconds: 66);
   static const _wordsGapUnwatched = Duration(milliseconds: 250);
 
@@ -944,8 +948,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   bool get _watched =>
       _atBottom &&
       switch (SchedulerBinding.instance.lifecycleState) {
-        null || AppLifecycleState.resumed => true,
-        _ => false,
+        null || AppLifecycleState.resumed || AppLifecycleState.inactive => true,
+        AppLifecycleState.hidden ||
+        AppLifecycleState.paused ||
+        AppLifecycleState.detached => false,
       };
 
   /// Shows a change at once; streamed words waiting show with it.
@@ -1143,6 +1149,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     UserMessageStyle.current.addListener(_handleStyleChanged);
     MessageTimes.shown.addListener(_handleStyleChanged);
     ChatMinimap.side.addListener(_handleStyleChanged);
+    ChatWordWrap.on.addListener(_handleWordWrapChanged);
     UsageLedger.current.addListener(_handleUsageLedgerChanged);
     UsagePrices.current.addListener(_handleUsagePricesChanged);
     // Its size, for a slow frame's line in the event log.
@@ -1352,6 +1359,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     UserMessageStyle.current.removeListener(_handleStyleChanged);
     MessageTimes.shown.removeListener(_handleStyleChanged);
     ChatMinimap.side.removeListener(_handleStyleChanged);
+    ChatWordWrap.on.removeListener(_handleWordWrapChanged);
     UsageLedger.current.removeListener(_handleUsageLedgerChanged);
     UsagePrices.current.removeListener(_handleUsagePricesChanged);
     _scrubEnded?.cancel();
@@ -1569,6 +1577,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (_shownFirst case (:final index, :final above)) {
       _shownFirst = (index: index + count, above: above);
     }
+    if (_keepWrap case final keep?) keep.index += count;
     if (_editingIndex case final index?) _editingIndex = index + count;
     if (_closingIndex case final index?) _closingIndex = index + count;
     if (_feed.editing case (:final index, :final draft)) {
@@ -1642,15 +1651,301 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   }
 
   /// How far the list is to move once laid out: the row under a press held
-  /// to select kept where it was, if there is one ([_dragRow]); else an
-  /// opening, growing, or closing editor anchored in view; else the row shown
-  /// first, rows put before it ([_keepShown]).
+  /// to select kept where it was, if there is one ([_dragRow]); else a block
+  /// whose word-wrap just toggled ([_keepWrap]); else an opening, growing, or
+  /// closing editor anchored in view; else the row shown first, rows put
+  /// before it ([_keepShown]).
   double _keepLaidOut() {
     final shown = _keepShownLaidOut();
     return _keepDragRowLaidOut() ??
+        _keepWrapLaidOut() ??
         _keepEditorVisibleLaidOut() ??
         _keepEditorClosingLaidOut() ??
         shown;
+  }
+
+  /// Where the last context menu opened (global), kept until it closes so a
+  /// Word Wrap toggle triggered from it can anchor to the exact line or cell
+  /// under the pointer.
+  Offset? _menuAt;
+
+  /// Anchor captured when [ChatWordWrap.on] flips, before wrapped/unwrapped
+  /// blocks lay out: applied during layout by [_keepWrapLaidOut] so earlier
+  /// tables or code blocks expanding/shrinking shift the scroll offset instead
+  /// of displacing what the user is reading.
+  _KeepWrap? _keepWrap;
+
+  /// Finds the laid-out sliver row containing [target] and [target]'s laid-out
+  /// top offset within that row; null if [target] is not inside [sliver].
+  static (RenderBox row, double inRow)? _rowContaining(
+    RenderBox target,
+    RenderSliverMultiBoxAdaptor sliver,
+  ) {
+    var top = 0.0;
+    RenderObject node = target;
+    while (true) {
+      final parent = node.parent;
+      if (parent == null) return null;
+      if (identical(parent, sliver)) {
+        return node is RenderBox ? (node, top) : null;
+      }
+      final data = node.parentData;
+      if (data is BoxParentData) top += data.offset.dy;
+      node = parent;
+    }
+  }
+
+  static double _caretTopIn(RenderBox box, int? textOffset) {
+    if (textOffset == null || box is! RenderParagraph) return 0;
+    final length = box.text.toPlainText().length;
+    final clamped = textOffset.clamp(0, length);
+    return box.getOffsetForCaret(TextPosition(offset: clamped), Rect.zero).dy;
+  }
+
+  void _handleWordWrapChanged() {
+    if (!mounted) return;
+    _keepWrap = null;
+    final sliver = _findSliver();
+    if (sliver != null &&
+        sliver.attached &&
+        _scrollController.hasClients &&
+        _scrollController.position.hasPixels) {
+      final position = _scrollController.position;
+      final pixels = position.pixels;
+      final preceding = sliver.constraints.precedingScrollExtent;
+
+      RenderBox? row;
+      RenderBox? anchorBox;
+      int? anchorLeaf;
+      int? textOffset;
+      var inRow = 0.0;
+      var fromHere = false;
+
+      // Prefer the block (and line/cell under the right-click point) that
+      // triggered this toggle when it belongs to this history.
+      final clicked = ChatWordWrap.toggleAnchor;
+      if (clicked != null && clicked.attached) {
+        if (_rowContaining(clicked, sliver) case (final r, final top)) {
+          row = r;
+          anchorBox = clicked;
+          inRow = top;
+          fromHere = true;
+          if (_menuAt case final at?) {
+            if (_selection.positionAt(at, shown: _shownRect()) case final pos?
+                when pos.item == _indexOf(r)) {
+              final item = _selection.builtItems[pos.item];
+              final leaves = item != null && item.attached
+                  ? item.leaves()
+                  : null;
+              if (leaves != null && pos.leaf < leaves.length) {
+                final leafBox = leaves[pos.leaf].box;
+                if (leafBox.attached &&
+                    _laidOutTopIn(leafBox, clicked) != null) {
+                  if (_laidOutTopIn(leafBox, r) case final leafTop?) {
+                    anchorBox = leafBox;
+                    anchorLeaf = pos.leaf;
+                    textOffset = leafBox is RenderParagraph ? pos.offset : null;
+                    inRow = leafTop + _caretTopIn(leafBox, textOffset);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // When toggled elsewhere (another conversation or settings.json), keep
+      // what is on screen steady if scrolled up; leave bottom-anchored views
+      // pinned to the bottom. Prefer the first row whose top is in view so an
+      // earlier row whose bottom padding barely peeks in expands upward above
+      // the viewport; if one tall row spans the whole viewport, anchor to the
+      // visible text near the top of the viewport.
+      if (row == null && !_scrollController.anchored) {
+        final shownRect = _shownRect();
+        if (shownRect != null) {
+          RenderBox? spanning;
+          for (var child = sliver.firstChild; child != null;) {
+            final data = child.parentData! as SliverMultiBoxAdaptorParentData;
+            if (data.layoutOffset != null && child.hasSize) {
+              final childTop = child.localToGlobal(Offset.zero).dy;
+              final childBottom = childTop + child.size.height;
+              if (childBottom > shownRect.top) {
+                if (childTop >= shownRect.top && childTop < shownRect.bottom) {
+                  row = child;
+                  break;
+                }
+                spanning ??= child;
+              }
+            }
+            child = sliver.childAfter(child);
+          }
+          if (row == null && spanning != null) {
+            row = spanning;
+            final probe = Offset(shownRect.center.dx, shownRect.top + 8);
+            if (_selection.positionAt(probe, shown: shownRect) case final pos?
+                when pos.item == _indexOf(spanning)) {
+              final item = _selection.builtItems[pos.item];
+              final leaves = item != null && item.attached
+                  ? item.leaves()
+                  : null;
+              if (leaves != null && pos.leaf < leaves.length) {
+                final leafBox = leaves[pos.leaf].box;
+                if (leafBox.attached) {
+                  if (_laidOutTopIn(leafBox, spanning) case final leafTop?) {
+                    anchorBox = leafBox;
+                    anchorLeaf = pos.leaf;
+                    textOffset = leafBox is RenderParagraph ? pos.offset : null;
+                    inRow = leafTop + _caretTopIn(leafBox, textOffset);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (row != null) {
+        final data = row.parentData! as SliverMultiBoxAdaptorParentData;
+        final offset = data.layoutOffset;
+        if (offset != null) {
+          final rowAbove = pixels - preceding - offset;
+          final wasAnchored = _scrollController.anchored;
+          if (fromHere && wasAnchored) {
+            _scrollController.anchored = false;
+          }
+          final rowHeight = row.hasSize ? row.size.height : 0.0;
+          _keepWrap = _KeepWrap(
+            index: _indexOf(row),
+            box: anchorBox,
+            leaf: anchorLeaf,
+            textOffset: textOffset,
+            inRowFraction: rowHeight > 0
+                ? (inRow / rowHeight).clamp(0.0, 1.0)
+                : 0.0,
+            above: rowAbove - inRow,
+            rowAbove: rowAbove,
+            scrolled: _scrollController.scrolled,
+            wasAnchored: wasAnchored,
+          );
+        }
+      }
+    }
+
+    if (_listController.isAttached && !_listController.isLocked) {
+      _listController.invalidateAllExtents();
+    }
+    _bubbleStale = true;
+    _editorMoved.value++;
+    _scheduleStickyUpdate();
+
+    final captured = _keepWrap;
+    if (captured != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (identical(_keepWrap, captured)) {
+          _finishKeepWrap(captured);
+        }
+      });
+    }
+  }
+
+  void _finishKeepWrap(_KeepWrap keep) {
+    _keepWrap = null;
+    if (keep.wasAnchored && _scrollController.hasClients) {
+      final position =
+          _scrollController.position as _BottomAnchoredScrollPosition;
+      if (position.hasContentDimensions &&
+          position.pixels >= position.bottomPixels - 1) {
+        _scrollController.anchored = true;
+      }
+    }
+  }
+
+  double? _keepWrapLaidOut() {
+    final keep = _keepWrap;
+    if (keep == null) return null;
+    final sliver = _findSliver();
+    if (sliver == null ||
+        !_scrollController.hasClients ||
+        !_scrollController.position.hasPixels) {
+      _finishKeepWrap(keep);
+      return null;
+    }
+    final position = _scrollController.position;
+    final preceding = sliver.constraints.precedingScrollExtent;
+    final scrollDelta = _scrollController.scrolled - keep.scrolled;
+
+    RenderBox? row;
+    double? offset;
+    for (var child = sliver.firstChild; child != null;) {
+      final data = child.parentData! as SliverMultiBoxAdaptorParentData;
+      if (data.layoutOffset != null && _indexOf(child) == keep.index) {
+        row = child;
+        offset = data.layoutOffset;
+        break;
+      }
+      child = sliver.childAfter(child);
+    }
+
+    final double desiredMove;
+    if (row != null && offset != null) {
+      var nowAbove = position.pixels - preceding - offset;
+      var targetAbove = keep.rowAbove;
+      RenderBox? box = keep.box;
+      if (box == null || !box.attached) {
+        // Row was temporarily evicted and rebuilt during layout: re-acquire
+        // the same text leaf by index.
+        if (keep.leaf case final leafIdx?) {
+          final item = _selection.builtItems[keep.index];
+          if (item != null && item.attached) {
+            final leaves = item.leaves();
+            if (leafIdx < leaves.length) box = leaves[leafIdx].box;
+          }
+        }
+      }
+      if (box != null && box.attached) {
+        if (_laidOutTopIn(box, row) case final inRow?) {
+          nowAbove -= inRow + _caretTopIn(box, keep.textOffset);
+          targetAbove = keep.above;
+        }
+      }
+      desiredMove = targetAbove - nowAbove + scrollDelta;
+    } else {
+      // Anchor row was pushed outside the laid-out range (e.g. massive height
+      // change above or inside it): estimate its anchor point from the
+      // updated extents to pull it back into layout, then refine on the next
+      // pass once laid out again.
+      final rowIdx = _rowOf(keep.index);
+      if (rowIdx < 0 ||
+          rowIdx >= _rows.length ||
+          _rows[rowIdx] != keep.index ||
+          !_listController.isAttached ||
+          _listController.numberOfItems != _rows.length) {
+        _finishKeepWrap(keep);
+        return null;
+      }
+      var estimatedOffset = 0.0;
+      for (var r = 0; r < rowIdx; r++) {
+        estimatedOffset += _listController.extentForIndex(r).$1;
+      }
+      final estimatedInRow =
+          keep.inRowFraction * _listController.extentForIndex(rowIdx).$1;
+      final nowAbove =
+          position.pixels - preceding - estimatedOffset - estimatedInRow;
+      desiredMove = keep.above - nowAbove + scrollDelta;
+    }
+
+    final target = (position.pixels + desiredMove).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    final move = target - position.pixels;
+    if (move.abs() < 0.5 || keep.passes >= 5) {
+      _finishKeepWrap(keep);
+      return null;
+    }
+    keep.passes++;
+    return move;
   }
 
   /// The row under a press held to select, the text in it under the
@@ -2414,6 +2709,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     String? keys(LogicalKeyboardKey key) =>
         IdeKeybinding(key, primary: true).label();
     final extras = chatMenuActionsAt(context, at);
+    _menuAt = at;
     unawaited(
       showIdeMenu(
         context,
@@ -2446,7 +2742,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           ],
           ...extras,
         ]),
-      ),
+      ).whenComplete(() {
+        if (_menuAt == at) _menuAt = null;
+      }),
     );
   }
 
@@ -3486,6 +3784,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   Widget _buildEditorLayer(int index) {
     final closing = _editingIndex == null;
     return Positioned.fill(
+      key: const ValueKey('editor'),
       // The editor's text area scrolls on its own. It is not inside the list,
       // so its scroll notifications would reach the history's scrollbar as
       // if they were the list's (depth 0) and move its thumb: keep them here.
@@ -4469,6 +4768,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                 // Beside the list, not over it: a press on it selects nothing.
                 if (widget.minimap)
                   Positioned.fill(
+                    key: const ValueKey('minimap'),
                     child: ChatMinimap(
                       // Another conversation's: its glass not sprung over
                       // from where the last one's was.
@@ -4496,6 +4796,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                   ),
                 // By the selection (see [_placeBubbleBy]).
                 Positioned.fill(
+                  key: const ValueKey('selectionBubble'),
                   child: SelectionBubbleFollower(
                     place: _placeBubble,
                     repaint: Listenable.merge([
@@ -4510,6 +4811,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                 // Over the history's top right, as the editor's; over the
                 // side panel's rail too, where it floats there.
                 Positioned(
+                  key: const ValueKey('findBar'),
                   top: 0,
                   left: _gutter,
                   right: _gutter,
@@ -4604,27 +4906,51 @@ class _JumpToBottomButton extends StatelessWidget {
             child: MouseRegion(
               cursor: SystemMouseCursors.click,
               child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
                 onTap: onTap,
-                child: Container(
-                  width: 28,
-                  height: 28,
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceRaised,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: AppColors.borderStrong),
-                    boxShadow: [
-                      BoxShadow(
-                        color: themeColors['widget.shadow'],
-                        blurRadius: 12,
+                child: switch (ThemeSurfaceStyle.current) {
+                  final style? => OpticalHoverRim(
+                    scale: SpecularScale.micro,
+                    borderRadius: BorderRadius.circular(14),
+                    showStaticRim: true,
+                    showInnerTopHighlight: true,
+                    outsetShadows: style.elev2Shadows,
+                    child: OpticalFrostedSurface(
+                      borderRadius: BorderRadius.circular(14),
+                      blurSigma: 14,
+                      topColor: style.composerFrostedTop,
+                      bottomColor: style.composerFrostedBottom,
+                      child: SizedBox.square(
+                        dimension: 28,
+                        child: Icon(
+                          Icons.arrow_downward_rounded,
+                          size: 15,
+                          color: AppColors.text,
+                        ),
                       ),
-                    ],
+                    ),
                   ),
-                  child: Icon(
-                    Icons.arrow_downward_rounded,
-                    size: 15,
-                    color: AppColors.text,
+                  null => Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceRaised,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: AppColors.borderStrong),
+                      boxShadow: [
+                        BoxShadow(
+                          color: themeColors['widget.shadow'],
+                          blurRadius: 12,
+                        ),
+                      ],
+                    ),
+                    child: Icon(
+                      Icons.arrow_downward_rounded,
+                      size: 15,
+                      color: AppColors.text,
+                    ),
                   ),
-                ),
+                },
               ),
             ),
           ),
@@ -5251,3 +5577,30 @@ typedef _CachedFoldSummary = ({
   ChatItem last,
   FoldSummary summary,
 });
+
+/// Scroll anchor captured before [ChatWordWrap] flips, so layout can shift the
+/// viewport by whatever expanded or shrank above the anchor.
+class _KeepWrap {
+  _KeepWrap({
+    required this.index,
+    required this.box,
+    required this.leaf,
+    required this.textOffset,
+    required this.inRowFraction,
+    required this.above,
+    required this.rowAbove,
+    required this.scrolled,
+    required this.wasAnchored,
+  });
+
+  int index;
+  final RenderBox? box;
+  final int? leaf;
+  final int? textOffset;
+  final double inRowFraction;
+  final double above;
+  final double rowAbove;
+  final double scrolled;
+  final bool wasAnchored;
+  int passes = 0;
+}

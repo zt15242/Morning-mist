@@ -48,6 +48,7 @@ class _FakeBaoScreenHost extends BaoScreenHost {
       StreamController<bool>.broadcast();
 
   final List<Map<String, Object?>> startCalls = [];
+  ScreenCaptureResult? startCaptureResultOverride;
   final List<Map<String, Object?>> updateCalls = [];
   int stopCalls = 0;
   final List<Uint8List> injectedInputs = [];
@@ -184,6 +185,9 @@ class _FakeBaoScreenHost extends BaoScreenHost {
       'fps': fps,
       'bitrateKbps': bitrateKbps,
     });
+    if (startCaptureResultOverride case final override?) {
+      return override;
+    }
     return ScreenCaptureResult(ok: true, width: maxWidth, height: maxHeight);
   }
 
@@ -989,6 +993,38 @@ void main() {
     },
   );
 
+  test(
+    'maps native startCapture no_displays_found error to noDisplay',
+    () async {
+      final host = _FakeBaoScreenHost()
+        ..startCaptureResultOverride = const ScreenCaptureResult(
+          ok: false,
+          error: 'no_displays_found',
+        );
+      final service = ScreenHostService(host: host)..setAllowView(true);
+      addTearDown(() async {
+        service.dispose();
+        await host.dispose();
+      });
+
+      final (client, server, _, _) = await _peerPair();
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+
+      await expectLater(
+        client.openChannel(LinkMethods.screenStream, {'mode': 'preview'}),
+        throwsA(
+          isA<LinkRemoteException>().having((e) => e.code, 'code', 'noDisplay'),
+        ),
+      );
+    },
+  );
+
   test('auto-enables virtual display when headless and disables after session ends', () async {
     final host = _FakeBaoScreenHost()
       ..displays = const []
@@ -1086,6 +1122,67 @@ void main() {
       expect(service.virtualDisplayOwned, isFalse);
     },
   );
+
+  test('reconcileVirtualDisplayOnStartup disables an orphaned enabled virtual '
+      'display when idle', () async {
+    final host = _FakeBaoScreenHost()
+      ..virtualDisplayStatus = const VirtualDisplayStatus(
+        supported: true,
+        installed: true,
+        serviceRunning: true,
+        enabled: true,
+      );
+    final service = ScreenHostService(host: host);
+    addTearDown(() async {
+      service.dispose();
+      await host.dispose();
+    });
+
+    final status = await service.reconcileVirtualDisplayOnStartup();
+
+    expect(host.virtualDisplayToggleCalls, [false]);
+    expect(status.enabled, isFalse);
+    expect(service.virtualDisplayStatus?.enabled, isFalse);
+  });
+
+  test('reconcileVirtualDisplayOnStartup respects autoVirtualDisplay=false and '
+      'active sessions', () async {
+    final host = _FakeBaoScreenHost()
+      ..virtualDisplayStatus = const VirtualDisplayStatus(
+        supported: true,
+        installed: true,
+        serviceRunning: true,
+        enabled: true,
+      );
+    final service = ScreenHostService(host: host)
+      ..configure(allowView: true, autoVirtualDisplay: false);
+    addTearDown(() async {
+      service.dispose();
+      await host.dispose();
+    });
+
+    final statusDisabled = await service.reconcileVirtualDisplayOnStartup();
+    expect(host.virtualDisplayToggleCalls, isEmpty);
+    expect(statusDisabled.enabled, isTrue);
+
+    service.setAutoVirtualDisplay(true);
+    final (client, server, _, _) = await _peerPair();
+    addTearDown(() async {
+      await client.close();
+      await server.close();
+    });
+    server.onChannel = (method, params, channel) =>
+        service.handleChannel(server, 'iPhone', params, channel);
+
+    final channel = await client.openChannel(LinkMethods.screenStream, {
+      'mode': 'preview',
+    });
+    addTearDown(channel.close);
+
+    final statusActive = await service.reconcileVirtualDisplayOnStartup();
+    expect(host.virtualDisplayToggleCalls, isEmpty);
+    expect(statusActive.enabled, isTrue);
+  });
 
   test('lists and switches physical display resolution, restarting capture and '
       'restoring original resolution when session closes', () async {

@@ -306,9 +306,12 @@ class ChannelSetup extends ChangeNotifier {
     this.offlineAfter = 2,
   }) : _done = again == null && store.state == doneState;
 
-  /// Made with `--dart-define=BAOCODE_CHANNEL=true`: the build the site
-  /// gives a visitor who came by a channel.
-  static const channelBuild = true;
+  /// Morning Mist ships with channel routing enabled. Non-channel builds
+  /// and tests may opt out explicitly.
+  static const channelBuild = bool.fromEnvironment(
+    'BAOCODE_CHANNEL',
+    defaultValue: true,
+  );
 
   static const pendingState = 'pending';
   static const doneState = 'done';

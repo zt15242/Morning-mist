@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -15,7 +14,7 @@ import '../../ide/ide_menu.dart';
 import '../../icons/brand_logos.dart';
 import '../../icons/project_icon.dart';
 import '../../icons/project_icon_picker.dart';
-import '../../kernel/antigravity/agy_runtime.dart';
+import '../../kernel/claude_code/claude_settings_guard.dart';
 import '../../kernel/claude_code/claude_haiku.dart';
 import '../../l10n/l10n.dart';
 import '../../models/claude_resets.dart';
@@ -34,12 +33,14 @@ import '../../models/model_runtime.dart';
 import '../../models/upstream.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/pixel_loader.dart';
 import '../../workspace/workspace.dart';
 import '../../workspace/window_controls.dart';
-import 'agy_settings.dart';
+import 'claude_settings_guard_dialog.dart';
 import 'codex_import_dialog.dart';
 import 'featured_upstreams_strip.dart';
 import 'model_dialogs.dart';
@@ -62,8 +63,7 @@ const modelTestPrompt =
     'No commas, no newlines, no explanation.';
 
 /// Tests [model] as a session reaches it: through Claude Code (the
-/// provider's environment, the proxy, the upstream), or over ACP for
-/// [ProviderProtocol.agy] models.
+/// provider's environment, the proxy, the upstream).
 Future<ClaudeTimedAnswer> testModelThroughClaudeCode(
   ModelProvider provider,
   ProviderModel model, {
@@ -89,6 +89,7 @@ class ModelsSettingsPage extends StatefulWidget {
     this.featured,
     this.magpie,
     this.claudeResets,
+    this.claudeSettingsGuard,
   });
 
   final ModelProviders providers;
@@ -97,6 +98,9 @@ class ModelsSettingsPage extends StatefulWidget {
 
   /// The limit resets of Claude Code's sign-in here; the app's when null.
   final ClaudeResetsService? claudeResets;
+
+  /// Audit & restore guard for `~/.claude/settings.json`; the app's when null.
+  final ClaudeSettingsGuard? claudeSettingsGuard;
 
   /// magpie as found here, and the upstream that follows it; the app's
   /// when null.
@@ -139,7 +143,6 @@ class ModelsSettingsPage extends StatefulWidget {
       ProviderProtocol.gemini => l10n.modelsProtocolGemini,
       ProviderProtocol.codex => 'ChatGPT (Codex)',
       ProviderProtocol.antigravity => 'Antigravity',
-      ProviderProtocol.agy => 'Antigravity ACP',
     };
   }
 
@@ -157,6 +160,9 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
 
   ClaudeResetsService get _claudeResets =>
       widget.claudeResets ?? claudeResetsService;
+
+  ClaudeSettingsGuard get _claudeSettingsGuard =>
+      widget.claudeSettingsGuard ?? ClaudeSettingsGuard.current;
 
   /// Adding the upstream that follows magpie, while it is under way.
   bool _joining = false;
@@ -183,6 +189,7 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
     ModelsSettingsPage.reveal.addListener(_reveal);
     if (_follows) FeaturedUpstream.known.addListener(_relist);
     if (_providers.builtinAvailable) unawaited(_claudeResets.refresh());
+    scheduleMicrotask(() => unawaited(_claudeSettingsGuard.inspect()));
     // magpie's models as it has them now; else whether it is here, to be
     // offered. Not as the page is built: it says so to its listeners.
     scheduleMicrotask(
@@ -247,7 +254,7 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([_providers, _magpie]),
+    listenable: Listenable.merge([_providers, _magpie, _claudeSettingsGuard]),
     builder: (context, _) {
       final open = _providers.provider(_open);
       if (open != null) {
@@ -460,6 +467,18 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                     unawaited(_providers.setBuiltinHidden(!value)),
                 trailing: _ClaudeResetsLabel(_claudeResets),
               ),
+            if (_claudeSettingsGuard.audit case final audit?
+                when audit.hasOverrides)
+              _ClaudeSettingsWarningRow(
+                fileCount: audit.fileOverrides.length,
+                envCount: audit.environmentOverrides.length,
+                onReview: () => unawaited(
+                  showClaudeSettingsGuardDialog(
+                    context,
+                    guard: _claudeSettingsGuard,
+                  ),
+                ),
+              ),
             // The user's order once reordered; otherwise magpie beside Claude
             // Code's, then the newest at a listed site, then the rest as added.
             for (final provider in ordered)
@@ -490,8 +509,6 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                           : _hostAndPort(provider)
                     else if (provider.protocol.usesAccounts)
                       l10n.modelsAccountCount(provider.accounts.length)
-                    else if (provider.protocol == ProviderProtocol.agy)
-                      AgyRuntime.local.signedInAccount ?? 'ACP'
                     else if (provider.host.isEmpty)
                       l10n.modelsProviderNoUrl
                     else
@@ -886,12 +903,17 @@ class _ProviderRow extends StatelessWidget {
     return Semantics(
       button: true,
       label: name,
-      child: MouseRegion(
+      child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        child: GestureDetector(
+        builder: (context, hovered) => GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onOpen,
-          child: row,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: hovered,
+            borderRadius: BorderRadius.circular(10),
+            child: row,
+          ),
         ),
       ),
     );
@@ -1359,7 +1381,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
       style: SettingsText.title,
     );
     final actions = [
-      if (!_follows && provider.protocol != ProviderProtocol.agy)
+      if (!_follows)
         IdeHover(
           message: l10n.modelsDuplicateProviderDescription,
           child: IdeButton(
@@ -1410,24 +1432,6 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
     child: _page(context),
   );
 
-  void _mergeAgyModels(List<RemoteModel> listed) {
-    final now = _providerNow;
-    final merged = mergeModelList(
-      now.models,
-      listed,
-      // Listed first: all of them on.
-      enable: now.models.isEmpty
-          ? {for (final model in listed) model.id}
-          : const {},
-      follow: true,
-    );
-    if (jsonEncode([for (final m in merged) m.toJson()]) ==
-        jsonEncode([for (final m in now.models) m.toJson()])) {
-      return;
-    }
-    unawaited(_save(now.copyWith(models: merged)));
-  }
-
   Widget _page(BuildContext context) {
     final l10n = context.l10n;
     final provider = _provider;
@@ -1445,13 +1449,6 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         _header(context),
         const SizedBox(height: 16),
         _connection(context),
-        if (provider.protocol == ProviderProtocol.agy) ...[
-          const SizedBox(height: 16),
-          AgySettingsGroup(
-            key: ValueKey(provider.id),
-            onModels: _mergeAgyModels,
-          ),
-        ],
         if (provider.protocol.usesAccounts) ...[
           const SizedBox(height: 16),
           ListenableBuilder(
@@ -1461,24 +1458,21 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         ],
         const SizedBox(height: 16),
         _models(context),
-        // Antigravity's models are its CLI's alone: no roles to give them.
-        if (provider.protocol != ProviderProtocol.agy) ...[
-          const SizedBox(height: 16),
-          SettingsFolding(
-            title: l10n.modelsRoles,
-            description: l10n.modelsRolesDescription,
-            open: _rolesOpen,
-            onToggle: () => setState(() => _rolesOpen = !_rolesOpen),
-            children: _roles(context),
-          ),
-          const SizedBox(height: 16),
-          SettingsFolding(
-            title: l10n.modelsAdvanced,
-            open: _advancedOpen,
-            onToggle: () => setState(() => _advancedOpen = !_advancedOpen),
-            children: _advanced(context),
-          ),
-        ],
+        const SizedBox(height: 16),
+        SettingsFolding(
+          title: l10n.modelsRoles,
+          description: l10n.modelsRolesDescription,
+          open: _rolesOpen,
+          onToggle: () => setState(() => _rolesOpen = !_rolesOpen),
+          children: _roles(context),
+        ),
+        const SizedBox(height: 16),
+        SettingsFolding(
+          title: l10n.modelsAdvanced,
+          open: _advancedOpen,
+          onToggle: () => setState(() => _advancedOpen = !_advancedOpen),
+          children: _advanced(context),
+        ),
       ],
     );
   }
@@ -1491,7 +1485,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
       switch (protocol) {
         case ProviderProtocol.codex:
           provider = provider.copyWith(name: 'ChatGPT');
-        case ProviderProtocol.antigravity || ProviderProtocol.agy:
+        case ProviderProtocol.antigravity:
           provider = provider.copyWith(name: 'Antigravity');
         default:
           break;
@@ -1824,9 +1818,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
     return [
       SettingsRow(
         label: l10n.modelsProtocol,
-        description: provider.protocol == ProviderProtocol.agy
-            ? l10n.agyProtocolDescription
-            : l10n.modelsProtocolDescription,
+        description: l10n.modelsProtocolDescription,
         trailing: SettingsDropdown(
           current: protocol,
           semanticLabel: l10n.modelsChoiceLabel(l10n.modelsProtocol, protocol),
@@ -1841,8 +1833,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           ],
         ),
       ),
-      if (!provider.protocol.usesAccounts &&
-          provider.protocol != ProviderProtocol.agy) ...[
+      if (!provider.protocol.usesAccounts) ...[
         SettingsRow(
           label: l10n.modelsBaseUrl,
           description: switch (provider.protocol) {
@@ -1899,31 +1890,30 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         ),
         ..._customUrls(context),
       ],
-      if (provider.protocol != ProviderProtocol.agy)
-        SettingsRow(
-          label: l10n.modelsTest,
-          below: [
-            if (_testing)
-              Text(l10n.modelsTesting, style: SettingsText.description)
-            else if (_testResult case final result?)
-              SelectableText(
-                result,
-                style: SettingsText.description.copyWith(
-                  color: _testFailed
-                      ? themeColors['errorForeground']
-                      : AppColors.added,
-                ),
+      SettingsRow(
+        label: l10n.modelsTest,
+        below: [
+          if (_testing)
+            Text(l10n.modelsTesting, style: SettingsText.description)
+          else if (_testResult case final result?)
+            SelectableText(
+              result,
+              style: SettingsText.description.copyWith(
+                color: _testFailed
+                    ? themeColors['errorForeground']
+                    : AppColors.added,
               ),
-          ],
-          trailing: IdeButton(
-            label: l10n.modelsTest,
-            icon: Codicons.plug,
-            secondary: true,
-            onPressed: _testing || !provider.connected
-                ? null
-                : () => unawaited(_test()),
-          ),
+            ),
+        ],
+        trailing: IdeButton(
+          label: l10n.modelsTest,
+          icon: Codicons.plug,
+          secondary: true,
+          onPressed: _testing || !provider.connected
+              ? null
+              : () => unawaited(_test()),
         ),
+      ),
     ];
   }
 
@@ -3252,6 +3242,7 @@ class _IconButton extends StatelessWidget {
                 ? MouseCursor.defer
                 : SystemMouseCursors.click,
             builder: (context, hovered) => GestureDetector(
+              behavior: HitTestBehavior.opaque,
               onTap: onTap == null
                   ? null
                   : () {
@@ -3259,11 +3250,16 @@ class _IconButton extends StatelessWidget {
                       if (box == null || !box.hasSize) return;
                       onTap(box.localToGlobal(Offset.zero) & box.size);
                     },
-              child: Container(
+              child: OpticalControlSurface(
+                tier: OpticalControlTier.glass,
+                scale: SpecularScale.micro,
+                hovered: hovered,
+                enabled: onTap != null,
                 width: 32,
                 height: 28,
                 alignment: Alignment.center,
-                decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(5),
+                fallbackDecoration: BoxDecoration(
                   color: hovered && onTap != null
                       ? colors['toolbar.hoverBackground']
                       : colors['input.background'],
@@ -3375,5 +3371,55 @@ class _FieldState extends State<_Field> {
     );
     if (multiline) return input;
     return SizedBox(width: _Field.width, child: input);
+  }
+}
+
+/// Persistent banner inside Settings → Models when `~/.claude/settings.json`
+/// or the process environment contains external takeover or override entries.
+class _ClaudeSettingsWarningRow extends StatelessWidget {
+  const _ClaudeSettingsWarningRow({
+    required this.fileCount,
+    required this.envCount,
+    required this.onReview,
+  });
+
+  final int fileCount;
+  final int envCount;
+  final VoidCallback onReview;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final warning = themeColors['editorWarning.foreground'];
+    final message = switch ((fileCount > 0, envCount > 0)) {
+      (true, true) => l10n.claudeSettingsGuardBannerBoth(fileCount, envCount),
+      (true, false) => l10n.claudeSettingsGuardBanner(fileCount),
+      _ => l10n.claudeSettingsGuardEnvBanner(envCount),
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Row(
+        children: [
+          Icon(Codicons.warning, size: 15, color: warning),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: SettingsText.description.copyWith(
+                color: SettingsColors.textPrimary,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          IdeButton(
+            label: fileCount > 0
+                ? l10n.claudeSettingsGuardReview
+                : l10n.claudeSettingsGuardReviewEnv,
+            secondary: true,
+            onPressed: onReview,
+          ),
+        ],
+      ),
+    );
   }
 }

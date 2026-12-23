@@ -8,6 +8,9 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart' show ChangeNotifier, Icons;
 import 'package:flutter_test/flutter_test.dart';
+
+import 'kernel/fake_antigravity_plugin_manager.dart';
+
 import 'package:bao_remote/claude.dart'
     show ClaudeHistoryPage, ClaudeNotInstalled;
 import 'package:baocode/chat/chat_models.dart';
@@ -34,6 +37,7 @@ import 'package:baocode/kernel/claude_code/turn_stats.dart';
 import 'package:baocode/kernel/codex/codex_kernel.dart';
 import 'package:baocode/kernel/codex/codex_transport.dart';
 import 'package:baocode/kernel/commit_attribution.dart';
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/kernel/extension_switches.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
@@ -5630,6 +5634,14 @@ void main() {
       expect(calls.first.toolCalls, isNotEmpty);
       // The plan's limits, told between them.
       expect(calls.last.quota, isNotEmpty);
+      expect(
+        calls.last.quotaResetsAt['five_hour']?.millisecondsSinceEpoch,
+        1790540400000,
+      );
+      expect(
+        calls.last.quotaResetsAt['seven_day']?.millisecondsSinceEpoch,
+        1790845200000,
+      );
       // What the CLI said they cost (its modelUsage's costUSD).
       expect(
         UsagePrices().costOf(calls).byCurrency['USD'],
@@ -6333,69 +6345,51 @@ void main() {
         },
       );
 
-      test(
-        'on Antigravity ACP, no quota is fetched and Claude limits are hidden',
-        () async {
-          final cli = FakeCli(answers: {'get_usage': usage});
-          final claudeSession = claude(cli);
-          await claudeSession.kernel.refreshUsage();
-          await pumpEventQueue();
-          expect(claudeSession.kernel.accountLimits, isNotEmpty);
+      test('on Antigravity plugin, Claude limits are hidden and plugin quota is used', () async {
+        final previousPlugins = KernelPluginManager.current;
+        KernelPluginManager.current = FakeAntigravityPluginManager();
+        addTearDown(() => KernelPluginManager.current = previousPlugins);
 
-          final providers = ModelProviders.memory(
-            providers: [
-              ModelProvider.fromJson({
-                'id': 'agy',
-                'name': 'Antigravity',
-                'protocol': 'antigravity-cli',
-                'models': [
-                  {'id': 'gemini-3-pro'},
-                ],
-              })!,
-            ],
-          );
-          final launches = <ClaudeLaunch>[];
-          final agyKernel = ClaudeCodeKernel(
-            MockKernels.claudeCode,
-            const KernelContext(
-              cwd: '/p',
-              settings: {'model': '@agy/gemini-3-pro'},
-            ),
-            providers: providers,
-            start: (launch) async {
-              launches.add(launch);
-              return FakeCli();
-            },
-          );
-          final transcript = Transcript();
-          agyKernel.events.listen(transcript.apply);
+        final cli = FakeCli(answers: {'get_usage': usage});
+        final claudeSession = claude(cli);
+        await claudeSession.kernel.refreshUsage();
+        await pumpEventQueue();
+        expect(claudeSession.kernel.accountLimits, isNotEmpty);
 
-          expect(agyKernel.accountLimits, isEmpty);
-          await agyKernel.refreshUsage();
-          await pumpEventQueue();
-          expect(launches, isEmpty);
-          expect(agyKernel.accountLimits, isEmpty);
-          expect(transcript.stats!.limits, isEmpty);
-          expect(transcript.stats!.limitsState, LimitsState.idle);
-
-          agyKernel.dispose();
-          claudeSession.kernel.dispose();
-        },
-      );
-
-      test('on Antigravity ACP, live context_usage updates during a turn and supersedes stale totals', () async {
-        final providers = ModelProviders.memory(
-          providers: [
-            ModelProvider.fromJson({
-              'id': 'agy',
-              'name': 'Antigravity',
-              'protocol': 'antigravity-cli',
-              'models': [
-                {'id': 'gemini-4-neon', 'contextWindow': 400000},
-              ],
-            })!,
-          ],
+        final providers = ModelProviders.memory();
+        final launches = <ClaudeLaunch>[];
+        final agyKernel = ClaudeCodeKernel(
+          MockKernels.claudeCode,
+          const KernelContext(
+            cwd: '/p',
+            settings: {'model': '@plugin:antigravity/gemini-3-pro'},
+          ),
+          providers: providers,
+          start: (launch) async {
+            launches.add(launch);
+            return FakeCli();
+          },
         );
+        final transcript = Transcript();
+        agyKernel.events.listen(transcript.apply);
+
+        expect(agyKernel.accountLimits, isEmpty);
+        await agyKernel.refreshUsage();
+        await pumpEventQueue();
+        expect(launches, isEmpty);
+        expect(agyKernel.accountLimits, isEmpty);
+        expect(transcript.stats!.limits, isEmpty);
+        expect(transcript.stats!.limitsState, LimitsState.idle);
+
+        agyKernel.dispose();
+        claudeSession.kernel.dispose();
+      });
+
+      test('on Antigravity plugin, live context_usage updates during a turn and supersedes stale totals', () async {
+        final previousPlugins = KernelPluginManager.current;
+        KernelPluginManager.current = FakeAntigravityPluginManager();
+        addTearDown(() => KernelPluginManager.current = previousPlugins);
+        final providers = ModelProviders.memory();
         final answers = <String, Map<String, Object?>>{
           'get_context_usage': {
             'totalTokens': 0,
@@ -6417,7 +6411,7 @@ void main() {
           KernelContext(
             cwd: '/p',
             resume: session,
-            settings: const {'model': '@agy/gemini-4-neon'},
+            settings: const {'model': '@plugin:antigravity/gemini-4-neon'},
           ),
           providers: providers,
           start: (_) async => cli,
@@ -6668,6 +6662,50 @@ void main() {
       expect(kernel.health.message, contains('home-imac'));
       expect(kernel.health.message, contains('security unlock-keychain'));
       expect(kernel.health.message, contains('CLAUDE_CODE_OAUTH_TOKEN'));
+      kernel.dispose();
+    });
+
+    test('org-disabled Claude subscription 403 on SSH does not append '
+        'keychain/not-logged-in hint', () async {
+      late FakeCli cli;
+      final transcript = Transcript();
+      final kernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: 'ssh://home-imac/Users/me/p'),
+        start: (_) async => cli = FakeCli(),
+      );
+      final sub = kernel.events.listen(transcript.apply);
+      addTearDown(sub.cancel);
+      kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+      await pumpEventQueue();
+      const orgError =
+          'Your organization has disabled Claude subscription access for '
+          'Claude Code · Use an Anthropic API key instead, or ask your admin '
+          'to enable access';
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': true,
+        'api_error_status': 403,
+        'api_error_code': 'oauth_not_allowed_for_organization',
+        'api_error_type': 'permission_error',
+        'result': orgError,
+      });
+      await pumpEventQueue();
+      final notice = shown(transcript).last;
+      expect(notice, 'notice error: $orgError');
+      expect(notice, isNot(contains('security unlock-keychain')));
+      expect(notice, isNot(contains('not logged in')));
+
+      // Even on stderr exit without structured fields, the org-disabled phrase
+      // must not be rewritten to the not-logged-in hint.
+      cli.push(ClaudeExit.message(1, orgError));
+      await pumpEventQueue();
+      expect(
+        kernel.health.message,
+        isNot(contains('security unlock-keychain')),
+      );
+      expect(kernel.health.message, isNot(contains('not logged in')));
       kernel.dispose();
     });
 

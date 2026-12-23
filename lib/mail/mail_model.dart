@@ -23,7 +23,6 @@ import 'mail_models.dart';
       provider.enabled &&
       model.enabled &&
       !model.kind.generatesImages &&
-      provider.protocolOf(model) != ProviderProtocol.agy &&
       (provider.connected || provider.endpointOf(model) != null);
 
   final selected = providers.defaultModel;

@@ -416,6 +416,7 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
       host: _host,
       layout: _layoutService,
       editors: _editors,
+      addFiles: () => widget.onAddToChat,
       addCode: () => widget.onAddCodeToChat,
       ask: () => widget.onAskInChat,
       back: () => widget.onBack,
@@ -1024,6 +1025,7 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
           child: Stack(
             children: [
               Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (!WindowControls.drawsHeader)
                     TitleBarPart(options: widget),

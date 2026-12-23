@@ -2,11 +2,9 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:bao_agent/bao_agent.dart' show newUuid;
 import 'package:bao_agent/encoding.dart';
 
-import '../acp/agy_release.dart';
-import '../acp/agy_runtime.dart';
-import '../acp/swarm_model.dart';
 import '../claude/claude_history_page.dart';
 import '../claude/claude_release.dart';
 import '../claude/claude_sessions.dart';
@@ -25,6 +23,32 @@ import '../rpc/rpc_peer.dart';
 import '../search/text_query.dart';
 import 'remote_process.dart';
 import 'remote_review_store.dart';
+
+/// Shell resolution info returned by [RemoteClient.toolEnsureBash] and
+/// [RemoteClient.toolInstallBash].
+typedef RemoteBashInfo = ({
+  String kind,
+  String executable,
+  String source,
+  String? note,
+  String? version,
+  bool needsUpload,
+  String? arch,
+  String? error,
+});
+
+/// Notification payload emitted on [RemoteProtocol.toolTaskUpdate] for
+/// background `tool/bash` tasks.
+typedef RemoteTaskUpdate = ({
+  String sessionId,
+  String taskId,
+  String status,
+  String command,
+  String description,
+  String outputFile,
+  int? exitCode,
+  String? outputChunk,
+});
 
 /// A terminal on the remote host.
 class RemotePty {
@@ -168,6 +192,35 @@ class RemoteExtHostServer {
 
   /// The runtime's `product.json`.
   final Map<String, Object?> product;
+}
+
+/// A running agent plugin process on the remote host, backed by a
+/// `ServerStreams` channel.
+class RemotePluginProcess {
+  RemotePluginProcess._({
+    required this.streamId,
+    required this.pid,
+    required this.stdout,
+    required this.stderr,
+    required this.exitCode,
+    required this._writeLine,
+    required this._close,
+  });
+
+  final int streamId;
+  final int pid;
+  final Stream<List<int>> stdout;
+  final Stream<List<int>> stderr;
+  final Future<int> exitCode;
+  final void Function(String line) _writeLine;
+  final Future<void> Function() _close;
+  Future<void>? _closing;
+
+  /// Writes [line] (ending with `\n`) to the remote plugin process's stdin.
+  void writeLine(String line) => _writeLine(line);
+
+  /// Stops the remote plugin process and releases its stream.
+  Future<void> close() => _closing ??= _close();
 }
 
 /// A connection from the app to a port of the remote host
@@ -324,6 +377,20 @@ class RemoteClient {
       _sockets.remove(conn)?.destroy();
       _closedEarly.add(conn);
     };
+    handlers[RemoteProtocol.toolTaskUpdate] = (params) {
+      if (_taskUpdates.isClosed) return;
+      final args = _map(params);
+      _taskUpdates.add((
+        sessionId: args['sessionId'] as String? ?? '',
+        taskId: args['task_id'] as String? ?? '',
+        status: args['status'] as String? ?? '',
+        command: args['command'] as String? ?? '',
+        description: args['description'] as String? ?? '',
+        outputFile: args['output_file'] as String? ?? '',
+        exitCode: args['exitCode'] as int?,
+        outputChunk: args['outputChunk'] as String?,
+      ));
+    };
     peer.handlers[RemoteProtocol.cliOpen] = (params, _) async {
       final args = _map(params);
       final open = onCode;
@@ -356,6 +423,12 @@ class RemoteClient {
   final Map<int, RemoteTunnel> _tunnels = {};
   final Map<int, List<Uint8List>> _pendingData = {};
   final Set<int> _closedEarly = {};
+  final StreamController<RemoteTaskUpdate> _taskUpdates =
+      StreamController<RemoteTaskUpdate>.broadcast();
+
+  /// Broadcast stream of `tool/taskUpdate` notifications emitted when a
+  /// background `tool/bash` task starts, produces throttled output, or exits.
+  Stream<RemoteTaskUpdate> get toolTaskUpdates => _taskUpdates.stream;
 
   /// Notifications for a process or terminal whose start was not answered
   /// yet: applied once it is.
@@ -397,6 +470,7 @@ class RemoteClient {
       tunnel._ended();
     }
     _forwards.clear();
+    if (!_taskUpdates.isClosed) unawaited(_taskUpdates.close());
   }
 
   Future<T> _call<T>(
@@ -1032,8 +1106,24 @@ class RemoteClient {
       _map(entry),
   ];
 
-  Future<void> claudeDelete(String id) =>
-      _call(RemoteProtocol.claudeDelete, {'id': id});
+  /// Deletes session [id] on the host and returns any linked plugin session
+  /// ids recorded in its markers (keyed by plugin id).
+  Future<Map<String, List<String>>> claudeDelete(String id) async {
+    final result = await _call<Object?>(RemoteProtocol.claudeDelete, {
+      'id': id,
+    });
+    if (result case {'linkedPlugins': final Map raw}) {
+      return {
+        for (final MapEntry(:key, :value) in raw.entries)
+          if (key is String && value is List)
+            key: [
+              for (final item in value)
+                if (item is String && item.isNotEmpty) item,
+            ],
+      };
+    }
+    return const {};
+  }
 
   /// Copies the session [id] into [into] (see [ClaudeSessions.fork]): the
   /// new session's file.
@@ -1051,177 +1141,735 @@ class RemoteClient {
 
   Future<String?> claudeUsageOffBy() => _call(RemoteProtocol.claudeUsageOffBy);
 
-  // --- Antigravity ACP -------------------------------------------------------
-
-  /// The version of Antigravity installed on the remote host, or null if none.
-  Future<String?> agyVersion() => _call<String?>(RemoteProtocol.agyVersion);
-
-  /// The latest Antigravity version available for the remote host's platform.
-  Future<String> agyLatestVersion({Map<String, String>? environment}) =>
-      _call<String>(RemoteProtocol.agyLatestVersion, {
-        if (environment != null && environment.isNotEmpty)
-          'environment': environment,
+  /// Reads the raw JSONL transcript for [sessionId] under [cwd] on the remote
+  /// host, returning `null` if the file does not exist or the server does not
+  /// implement [RemoteProtocol.claudeReadRaw].
+  Future<({String file, String text})?> claudeReadRaw(
+    String cwd,
+    String sessionId,
+  ) async {
+    try {
+      final result = await peer.request(RemoteProtocol.claudeReadRaw, {
+        'cwd': cwd,
+        'sessionId': sessionId,
       });
-
-  /// The Antigravity models available to the remote host's signed-in account.
-  Future<List<AgyModel>> agyModels({Map<String, String>? environment}) async =>
-      [
-        for (final entry in await _call<List>(RemoteProtocol.agyModels, {
-          if (environment != null && environment.isNotEmpty)
-            'environment': environment,
-        }))
-          AgyModel.fromJson(_map(entry)),
-      ];
-
-  /// Has the remote server download and install the latest Antigravity build.
-  /// When [probeTimeout] is set, the remote server uses it as a fast
-  /// connection/header timeout so callers can quickly fall back to local
-  /// download + chunked upload on hosts that cannot reach Google directly.
-  Future<void> agyInstall({
-    Map<String, String>? environment,
-    Duration? probeTimeout,
-    Future<void>? cancel,
-    void Function(int received, int total)? onProgress,
-  }) async {
-    final done = Completer<void>();
-    var cancelled = false;
-    StreamSubscription<Object?>? sub;
-
-    if (cancel != null) {
-      unawaited(
-        cancel.then((_) async {
-          cancelled = true;
-          await sub?.cancel();
-          if (!done.isCompleted) {
-            done.completeError(
-              const AgyUnavailable('Installing Antigravity was cancelled'),
-            );
-          }
-        }),
+      if (result == null) return null;
+      final map = _map(result);
+      return (
+        file: map['file'] as String? ?? '',
+        text: map['text'] as String? ?? '',
       );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
     }
-
-    sub =
-        openStream(RemoteProtocol.agyInstall, {
-          if (environment != null && environment.isNotEmpty)
-            'environment': environment,
-          if (probeTimeout != null)
-            'probeTimeoutMs': probeTimeout.inMilliseconds,
-        }).listen(
-          (event) {
-            if (cancelled) return;
-            if (event case {
-              'received': final int received,
-              'total': final int total,
-            }) {
-              onProgress?.call(received, total);
-            }
-          },
-          onError: (Object error, StackTrace stack) {
-            if (!done.isCompleted) done.completeError(error, stack);
-          },
-          onDone: () {
-            if (!done.isCompleted) done.complete();
-          },
-          cancelOnError: true,
-        );
-
-    if (cancelled) {
-      await sub.cancel();
-    }
-    await done.future;
   }
 
-  /// Uploads a locally downloaded [file] for [build] to the remote server in
-  /// chunks, verifies SHA-512, installs it, and returns the installed version.
-  Future<String> agyUpload(
-    AgyBuild build,
-    File file, {
-    void Function(int sent, int size)? onProgress,
-    Future<void>? cancel,
-    int chunkSize = 1 << 20,
+  /// Appends (or atomically replaces when [replace] is true) JSONL [lines] to
+  /// [sessionId]'s transcript under [cwd] on the remote host. Returns `false`
+  /// when the server does not implement [RemoteProtocol.claudeAppend].
+  Future<bool> claudeAppend(
+    String cwd,
+    String sessionId,
+    List<String> lines, {
+    bool replace = false,
   }) async {
-    var cancelled = false;
-    unawaited(cancel?.then((_) => cancelled = true));
-    final size = await file.length();
-    final input = await file.open();
     try {
-      var offset = 0;
-      while (true) {
-        if (cancelled) {
-          throw const AgyUnavailable('Installing Antigravity was cancelled');
+      await peer.request(RemoteProtocol.claudeAppend, {
+        'cwd': cwd,
+        'sessionId': sessionId,
+        'lines': lines,
+        if (replace) 'replace': true,
+      });
+      return true;
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return false;
+      rethrow;
+    }
+  }
+
+  // --- Remote tools ----------------------------------------------------------
+
+  /// Executes `tool/read` on the remote host, isolated per [sessionId].
+  /// Returns `null` when the server does not implement [RemoteProtocol.toolRead].
+  Future<({List<Map<String, Object?>> content, String path, bool isError})?>
+  toolRead({
+    required String sessionId,
+    required String filePath,
+    String? cwd,
+    int? offset,
+    int? limit,
+    String? pages,
+    Future<void>? cancel,
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.toolRead, {
+          'sessionId': sessionId,
+          'file_path': filePath,
+          'cwd': ?cwd,
+          'offset': ?offset,
+          'limit': ?limit,
+          'pages': ?pages,
+        }, cancel),
+      );
+      return (
+        content: _mapList(result['content']),
+        path: result['path'] as String? ?? '',
+        isError: result['isError'] == true,
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Executes `tool/edit` on the remote host, isolated per [sessionId].
+  /// Returns `null` when the server does not implement
+  /// [RemoteProtocol.toolEdit].
+  Future<
+    ({
+      List<Map<String, Object?>> content,
+      String path,
+      bool isError,
+      bool created,
+      String? originalFile,
+      List<Map<String, Object?>> structuredPatch,
+    })?
+  >
+  toolEdit({
+    required String sessionId,
+    required String filePath,
+    required String oldString,
+    required String newString,
+    String? cwd,
+    bool replaceAll = false,
+    Future<void>? cancel,
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.toolEdit, {
+          'sessionId': sessionId,
+          'file_path': filePath,
+          'old_string': oldString,
+          'new_string': newString,
+          'cwd': ?cwd,
+          if (replaceAll) 'replace_all': true,
+        }, cancel),
+      );
+      return (
+        content: _mapList(result['content']),
+        path: result['path'] as String? ?? '',
+        isError: result['isError'] == true,
+        created: result['created'] == true,
+        originalFile: result['originalFile'] as String?,
+        structuredPatch: _mapList(result['structuredPatch']),
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Executes `tool/write` on the remote host, isolated per [sessionId].
+  /// Matches `WriteTool`: on new file `created` is `true`, `originalFile` is
+  /// `null`, and `structuredPatch` is empty; on overwrite `created` is `false`
+  /// with `originalFile` and `structuredPatch`. Returns `null` when the server
+  /// does not implement [RemoteProtocol.toolWrite].
+  Future<
+    ({
+      List<Map<String, Object?>> content,
+      String path,
+      bool isError,
+      bool created,
+      String? originalFile,
+      List<Map<String, Object?>> structuredPatch,
+    })?
+  >
+  toolWrite({
+    required String sessionId,
+    required String filePath,
+    required String content,
+    String? cwd,
+    Future<void>? cancel,
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.toolWrite, {
+          'sessionId': sessionId,
+          'file_path': filePath,
+          'content': content,
+          'cwd': ?cwd,
+        }, cancel),
+      );
+      return (
+        content: _mapList(result['content']),
+        path: result['path'] as String? ?? '',
+        isError: result['isError'] == true,
+        created: result['created'] == true,
+        originalFile: result['originalFile'] as String?,
+        structuredPatch: _mapList(result['structuredPatch']),
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Executes `tool/bash` on the remote host, isolated per [sessionId].
+  /// Returns `null` when the server does not implement [RemoteProtocol.toolBash].
+  ///
+  /// [timeout] is in milliseconds (foreground default `120000`, max `600000`;
+  /// background default `1800000`, max `7200000`). Pass [cwd] for the
+  /// project/initial working directory, and [workdir] (or [overrideCwd] with
+  /// [cwd]) for a one-off explicit working directory override.
+  ///
+  /// When [runInBackground] is `true`, returns immediately with `status: 'running'`,
+  /// `taskId`, `outputFile`, `pid`, and `exitCode: null`.
+  Future<
+    ({
+      List<Map<String, Object?>> content,
+      String output,
+      String stdout,
+      String stderr,
+      int? exitCode,
+      bool timedOut,
+      bool interrupted,
+      String cwd,
+      String shellKind,
+      bool isError,
+      String? taskId,
+      String? outputFile,
+      String? status,
+      int? pid,
+    })?
+  >
+  toolBash({
+    required String sessionId,
+    required String command,
+    String? cwd,
+    String? workdir,
+    bool overrideCwd = false,
+    int? timeout,
+    String? description,
+    bool runInBackground = false,
+    Future<void>? cancel,
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.toolBash, {
+          'sessionId': sessionId,
+          'command': command,
+          'cwd': ?cwd,
+          'workdir': ?workdir,
+          if (overrideCwd) 'overrideCwd': true,
+          'timeout': ?timeout,
+          'description': ?description,
+          if (runInBackground) 'run_in_background': true,
+        }, cancel),
+      );
+      return (
+        content: _mapList(result['content']),
+        output: result['output'] as String? ?? '',
+        stdout: result['stdout'] as String? ?? '',
+        stderr: result['stderr'] as String? ?? '',
+        exitCode: result.containsKey('exitCode')
+            ? result['exitCode'] as int?
+            : (result['status'] == 'running' ? null : -1),
+        timedOut: result['timedOut'] == true,
+        interrupted: result['interrupted'] == true,
+        cwd: result['cwd'] as String? ?? '',
+        shellKind: result['shellKind'] as String? ?? '',
+        isError: result['isError'] == true,
+        taskId: result['task_id'] as String?,
+        outputFile: result['output_file'] as String?,
+        status: result['status'] as String?,
+        pid: result['pid'] as int?,
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Stops a running background `tool/bash` task in [sessionId] (matching
+  /// `TaskStopTool`, accepting either [taskId] or alias [shellId]). Returns
+  /// `null` when the server does not implement [RemoteProtocol.toolTaskStop].
+  Future<
+    ({
+      List<Map<String, Object?>> content,
+      bool isError,
+      String message,
+      String taskId,
+      String taskType,
+      String command,
+    })?
+  >
+  toolTaskStop({
+    required String sessionId,
+    String? taskId,
+    String? shellId,
+    Future<void>? cancel,
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.toolTaskStop, {
+          'sessionId': sessionId,
+          'task_id': ?taskId,
+          'shell_id': ?shellId,
+        }, cancel),
+      );
+      return (
+        content: _mapList(result['content']),
+        isError: result['isError'] == true,
+        message: result['message'] as String? ?? '',
+        taskId: result['task_id'] as String? ?? '',
+        taskType: result['task_type'] as String? ?? 'local_bash',
+        command: result['command'] as String? ?? '',
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Resolves the shell on the remote host (and on Windows downloads/installs
+  /// `bash-exe` when missing and [allowDownload] is true). Returns `null` when
+  /// the server does not implement [RemoteProtocol.toolEnsureBash].
+  Future<RemoteBashInfo?> toolEnsureBash({
+    bool allowDownload = true,
+    String? manifestUrl,
+    Future<void>? cancel,
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.toolEnsureBash, {
+          if (!allowDownload) 'allowDownload': false,
+          'manifestUrl': ?manifestUrl,
+        }, cancel),
+      );
+      return _bashInfo(result);
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Uploads and installs a gzipped Windows `bash-exe` build on the remote
+  /// host, chunking automatically when [gzippedBytes] exceeds [chunkSize].
+  /// [sha256] is the hex SHA-256 of the compressed `.exe.gz`. Returns `null`
+  /// when the server does not implement [RemoteProtocol.toolInstallBash].
+  Future<RemoteBashInfo?> toolInstallBash({
+    required String version,
+    required String sha256,
+    required List<int> gzippedBytes,
+    int? unpackedSize,
+    int chunkSize = 1 << 20,
+    void Function(int sent, int total)? onProgress,
+    Future<void>? cancel,
+  }) async {
+    if (chunkSize <= 0) {
+      throw ArgumentError.value(chunkSize, 'chunkSize', 'must be positive');
+    }
+    try {
+      final total = gzippedBytes.length;
+      if (total <= chunkSize) {
+        final result = _map(
+          await peer.request(RemoteProtocol.toolInstallBash, {
+            'version': version,
+            'sha256': sha256,
+            'dataBase64': encodeBytes(gzippedBytes),
+            'unpackedSize': ?unpackedSize,
+          }, cancel),
+        );
+        onProgress?.call(total, total);
+        return _bashInfo(result);
+      }
+      final uploadId = newUuid();
+      final totalChunks = (total + chunkSize - 1) ~/ chunkSize;
+      Map<String, Object?>? last;
+      var sentAny = false;
+      try {
+        for (var i = 0; i < totalChunks; i++) {
+          final start = i * chunkSize;
+          final end = (start + chunkSize).clamp(0, total);
+          sentAny = true;
+          last = _map(
+            await peer.request(RemoteProtocol.toolInstallBash, {
+              'uploadId': uploadId,
+              'chunkIndex': i,
+              'totalChunks': totalChunks,
+              'version': version,
+              'sha256': sha256,
+              'unpackedSize': ?unpackedSize,
+              'dataBase64': encodeBytes(gzippedBytes.sublist(start, end)),
+              if (i == totalChunks - 1) 'finish': true,
+            }, cancel),
+          );
+          onProgress?.call(end, total);
         }
-        final data = await input.read(chunkSize);
-        if (cancelled) {
-          throw const AgyUnavailable('Installing Antigravity was cancelled');
-        }
-        final version = await _call<String?>(RemoteProtocol.agyUpload, {
-          'build': build.toJson(),
-          'offset': offset,
-          'size': size,
-          'data': encodeBytes(data),
-        });
-        offset += data.length;
-        onProgress?.call(offset, size);
-        if (version != null) return version;
-        if (data.isEmpty) {
-          throw const AgyUnavailable(
-            'Antigravity was not uploaded whole',
-            detail: 'The file ended before all expected bytes were uploaded.',
+      } on Object catch (error) {
+        if (sentAny &&
+            !peer.isClosed &&
+            !_isMethodNotFound(error) &&
+            error is! RpcClosed) {
+          unawaited(
+            peer
+                .request(RemoteProtocol.toolInstallBash, {
+                  'uploadId': uploadId,
+                  'abort': true,
+                })
+                .catchError((Object _) => null),
           );
         }
+        rethrow;
       }
-    } finally {
-      await input.close();
+      return _bashInfo(last!);
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
     }
   }
 
-  /// Starts a headless Antigravity OAuth sign-in on the remote host and streams
-  /// `{type: 'line', text}`, `{type: 'url', url, callbackPort, needsCode}`,
-  /// and `{type: 'done'}` events.
-  Stream<Map<String, Object?>> agySignIn({Map<String, String>? environment}) =>
-      openStream(RemoteProtocol.agySignIn, {
-        if (environment != null && environment.isNotEmpty)
-          'environment': environment,
-      }).map(_map);
-
-  /// Submits an OAuth authorization [code] to the active remote sign-in flow.
-  Future<void> agySubmitAuthCode(String code) =>
-      _call<void>(RemoteProtocol.agyAuthCode, {'code': code});
-
-  /// Signs out of Antigravity on the remote host.
-  Future<void> agySignOut({Map<String, String>? environment}) =>
-      _call<void>(RemoteProtocol.agySignOut, {
-        if (environment != null && environment.isNotEmpty)
-          'environment': environment,
+  /// Cancels any running `tool/bash` commands and releases tool state for
+  /// [sessionId]. Silently ignored when the server does not implement
+  /// [RemoteProtocol.toolCloseSession].
+  Future<void> toolCloseSession(String sessionId) async {
+    try {
+      await _call<void>(RemoteProtocol.toolCloseSession, {
+        'sessionId': sessionId,
       });
-
-  /// Deletes Antigravity's stored session data for [sessionId] on the remote
-  /// host.
-  Future<void> agyDeleteSession(String sessionId) =>
-      _call<void>(RemoteProtocol.agyDeleteSession, {'sessionId': sessionId});
-
-  /// Reads the current [SwarmSnapshot] for [swarmId] from the remote host's
-  /// Antigravity `brain/` directory, or null if none exists.
-  Future<SwarmSnapshot?> agySwarmSnapshot(String swarmId) async {
-    final result = await _call<Object?>(RemoteProtocol.agySwarmSnapshot, {
-      'swarmId': swarmId,
-    });
-    return result is Map
-        ? SwarmSnapshot.fromJson(result.cast<String, Object?>())
-        : null;
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return;
+      rethrow;
+    }
   }
 
-  /// Reads a swarm worker's compact transcript steps for [conversationId] from
-  /// the remote host's Antigravity `brain/` directory.
-  Future<List<SwarmWorkerStep>> agySwarmTranscript(
-    String conversationId,
-  ) async => [
-    for (final entry in await _call<List>(RemoteProtocol.agySwarmTranscript, {
-      'conversationId': conversationId,
-    }))
-      SwarmWorkerStep.fromJson(_map(entry)),
-  ];
+  static RemoteBashInfo _bashInfo(Map<String, Object?> json) => (
+    kind: json['kind'] as String? ?? '',
+    executable: json['executable'] as String? ?? '',
+    source: json['source'] as String? ?? '',
+    note: json['note'] as String?,
+    version: json['version'] as String?,
+    needsUpload: json['needsUpload'] == true,
+    arch: json['arch'] as String?,
+    error: json['error'] as String?,
+  );
+
+  // --- Agent plugins ---------------------------------------------------------
+
+  /// Queries remote plugin runtime readiness, synced host runtime hash, and
+  /// synced plugin hashes.
+  Future<Map<String, Object?>> pluginStatus() async =>
+      _map(await peer.request(RemoteProtocol.pluginStatus));
+
+  /// Ensures a plugin execution runtime is available on the remote host.
+  ///
+  /// Uses a fast [directProbeMs] direct probe first; when the host cannot reach
+  /// the download directly, returns `{ready: false, needsUpload: true, target}`.
+  Future<Map<String, Object?>> pluginEnsureRuntime({
+    required String version,
+    int directProbeMs = 4000,
+    Map<String, String>? env,
+    Future<void>? cancel,
+  }) async => _map(
+    await peer.request(RemoteProtocol.pluginEnsureRuntime, {
+      'version': version,
+      'directProbeMs': directProbeMs,
+      if (env != null && env.isNotEmpty) 'env': env,
+    }, cancel),
+  );
+
+  /// Begins a chunked upload of a `runtime`, `hostRuntime`, `plugin`, or
+  /// `asset` file, returning its `uploadId`.
+  Future<String> pluginUploadBegin({
+    required String kind,
+    required String fileName,
+    required int size,
+    String? id,
+    String? version,
+    String? destPath,
+    String? sha256,
+    String? sha512,
+    bool installDeps = false,
+    Future<void>? cancel,
+  }) async {
+    final result = _map(
+      await peer.request(RemoteProtocol.pluginUploadBegin, {
+        'kind': kind,
+        'fileName': fileName,
+        'size': size,
+        'id': ?id,
+        'version': ?version,
+        'destPath': ?destPath,
+        'sha256': ?sha256,
+        'sha512': ?sha512,
+        if (installDeps) 'installDeps': true,
+      }, cancel),
+    );
+    return result['uploadId'] as String;
+  }
+
+  /// Appends [data] bytes to an active upload [uploadId], returning total
+  /// received bytes so far.
+  Future<int> pluginUploadChunk(
+    String uploadId,
+    List<int> data, {
+    Future<void>? cancel,
+  }) async {
+    final result = _map(
+      await peer.request(RemoteProtocol.pluginUploadChunk, {
+        'uploadId': uploadId,
+        'data': encodeBytes(data),
+      }, cancel),
+    );
+    return result['received'] as int;
+  }
+
+  /// Commits (or aborts when [abort] is true) an active upload [uploadId],
+  /// returning `{path, hash?, version?}` on commit.
+  Future<Map<String, Object?>> pluginUploadCommit(
+    String uploadId, {
+    Map<String, String>? env,
+    bool abort = false,
+    Future<void>? cancel,
+  }) async => _map(
+    await peer.request(RemoteProtocol.pluginUploadCommit, {
+      'uploadId': uploadId,
+      if (env != null && env.isNotEmpty) 'env': env,
+      if (abort) 'abort': true,
+    }, cancel),
+  );
+
+  /// Starts a synced plugin on the remote host and returns a
+  /// [RemotePluginProcess] backed by the existing stream protocol.
+  Future<RemotePluginProcess> pluginStart({
+    required String pluginId,
+    required String entry,
+    required String runtimeHash,
+    Map<String, String>? env,
+    List<String>? extraArgs,
+  }) async {
+    final started = _map(
+      await peer.request(RemoteProtocol.pluginStart, {
+        'pluginId': pluginId,
+        'entry': entry,
+        'runtimeHash': runtimeHash,
+        if (env != null && env.isNotEmpty) 'env': env,
+        if (extraArgs != null && extraArgs.isNotEmpty) 'extraArgs': extraArgs,
+      }),
+    );
+    final streamId = started['streamId'] as int;
+    final pid = started['pid'] as int? ?? 0;
+    final stdout = StreamController<List<int>>();
+    final stderr = StreamController<List<int>>();
+    final exitCode = Completer<int>();
+    var closed = false;
+
+    void finish(int code) {
+      if (exitCode.isCompleted) return;
+      exitCode.complete(code);
+      if (!stdout.isClosed) unawaited(stdout.close());
+      if (!stderr.isClosed) unawaited(stderr.close());
+    }
+
+    final events = StreamController<Object?>();
+    final sub = events.stream.listen(
+      (item) {
+        if (item is! Map) return;
+        switch (item['type']) {
+          case 'stdout':
+            if (!stdout.isClosed) stdout.add(decodeBytes(item['data']));
+          case 'stderr':
+            if (!stderr.isClosed) stderr.add(decodeBytes(item['data']));
+          case 'exit':
+            finish(item['code'] as int? ?? 0);
+        }
+      },
+      onError: (Object _) => finish(RemoteProcess.lostExitCode),
+      onDone: () => finish(RemoteProcess.lostExitCode),
+    );
+    _streamOf(streamId).attach(events, () => _streams.remove(streamId));
+    if (peer.isClosed) {
+      finish(RemoteProcess.lostExitCode);
+    }
+
+    return RemotePluginProcess._(
+      streamId: streamId,
+      pid: pid,
+      stdout: stdout.stream,
+      stderr: stderr.stream,
+      exitCode: exitCode.future,
+      writeLine: (line) {
+        if (closed || exitCode.isCompleted) return;
+        pluginWrite(streamId, line);
+      },
+      close: () async {
+        closed = true;
+        if (!peer.isClosed) {
+          await pluginClose(streamId).catchError((Object _) {});
+          if (!peer.isClosed && _streams.containsKey(streamId)) {
+            peer.notify(RemoteProtocol.streamCancel, {'stream': streamId});
+          }
+        }
+        _streams.remove(streamId);
+        await sub.cancel();
+        if (!events.isClosed) unawaited(events.close());
+        finish(RemoteProcess.lostExitCode);
+      },
+    );
+  }
+
+  /// Writes [line] to the stdin of the remote plugin stream [streamId].
+  void pluginWrite(int streamId, String line) {
+    peer.notifyOrRequest(RemoteProtocol.pluginWrite, {
+      'streamId': streamId,
+      'line': line,
+    });
+  }
+
+  /// Stops and closes the remote plugin stream [streamId].
+  Future<void> pluginClose(int streamId) =>
+      _call<void>(RemoteProtocol.pluginClose, {'streamId': streamId});
+
+  /// Computes the remote `ForeignBrief` payload (`{text?, autoMemoryDir?, files,
+  /// skills}`) for [cwd] on the host, or `null` if the remote server does not
+  /// implement [RemoteProtocol.pluginBrief].
+  Future<Map<String, Object?>?> pluginBrief({
+    required String cwd,
+    List<String> additional = const [],
+    bool readAdditional = false,
+    Map<String, Object?> flagSettings = const {},
+    String? skillsDirectory,
+    bool ownPrompt = false,
+  }) async {
+    try {
+      return _map(
+        await peer.request(RemoteProtocol.pluginBrief, {
+          'cwd': cwd,
+          if (additional.isNotEmpty) 'additional': additional,
+          if (readAdditional) 'readAdditional': true,
+          if (flagSettings.isNotEmpty) 'flagSettings': flagSettings,
+          if (skillsDirectory != null && skillsDirectory.isNotEmpty)
+            'skillsDirectory': skillsDirectory,
+          if (ownPrompt) 'ownPrompt': true,
+        }),
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Opens (or replaces) a remote loopback HTTP MCP bridge session for [cwd],
+  /// returning its session id (null when no servers are configured) and active
+  /// HTTP endpoint descriptors, or `null` if the remote server does not
+  /// implement [RemoteProtocol.pluginMcpOpen].
+  Future<({String? sessionId, List<Map<String, Object?>> servers})?>
+  pluginMcpOpen({
+    String? sessionId,
+    required String cwd,
+    List<String> additional = const [],
+    Map<String, Object?> flagSettings = const {},
+    bool strict = false,
+    Set<String> disabledServers = const {},
+    Map<String, Set<String>> disabledTools = const {},
+    Set<String>? deniedRules,
+    List<String> excludeServers = const [],
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.pluginMcpOpen, {
+          if (sessionId != null && sessionId.isNotEmpty) 'sessionId': sessionId,
+          'cwd': cwd,
+          if (additional.isNotEmpty) 'additional': additional,
+          if (flagSettings.isNotEmpty) 'flagSettings': flagSettings,
+          if (strict) 'strict': true,
+          if (disabledServers.isNotEmpty)
+            'disabledServers': disabledServers.toList(),
+          if (disabledTools.isNotEmpty)
+            'disabledTools': {
+              for (final entry in disabledTools.entries)
+                if (entry.value.isNotEmpty) entry.key: entry.value.toList(),
+            },
+          if (deniedRules != null) 'deniedRules': deniedRules.toList(),
+          if (excludeServers.isNotEmpty) 'excludeServers': excludeServers,
+        }),
+      );
+      return (
+        sessionId: result['sessionId'] as String?,
+        servers: _mapList(result['servers']),
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Updates the active MCP disable filters for [sessionId], returning whether
+  /// the session exists and its current enabled HTTP endpoint descriptors, or
+  /// `null` if the remote server does not implement
+  /// [RemoteProtocol.pluginMcpUpdateSwitches].
+  Future<({bool found, List<Map<String, Object?>> servers})?>
+  pluginMcpUpdateSwitches({
+    required String sessionId,
+    Map<String, Object?>? flagSettings,
+    Set<String>? disabledServers,
+    Map<String, Set<String>>? disabledTools,
+    Set<String>? deniedRules,
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.pluginMcpUpdateSwitches, {
+          'sessionId': sessionId,
+          'flagSettings': ?flagSettings,
+          if (disabledServers != null)
+            'disabledServers': disabledServers.toList(),
+          if (disabledTools != null)
+            'disabledTools': {
+              for (final entry in disabledTools.entries)
+                if (entry.value.isNotEmpty) entry.key: entry.value.toList(),
+            },
+          if (deniedRules != null) 'deniedRules': deniedRules.toList(),
+        }),
+      );
+      return (
+        found: result['found'] != false,
+        servers: _mapList(result['servers']),
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Closes the remote MCP bridge session [sessionId] and all of its upstream
+  /// connections. Silently ignored when the server does not implement
+  /// [RemoteProtocol.pluginMcpClose].
+  Future<void> pluginMcpClose(String sessionId) async {
+    try {
+      await _call<void>(RemoteProtocol.pluginMcpClose, {
+        'sessionId': sessionId,
+      });
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return;
+      rethrow;
+    }
+  }
+
+  static bool _isMethodNotFound(Object error) =>
+      (error is RemoteException &&
+          (error.code == RpcError.methodNotFound ||
+              error.message.startsWith('No such method:'))) ||
+      (error is RpcError && error.code == RpcError.methodNotFound);
+
+  static List<Map<String, Object?>> _mapList(Object? raw) => switch (raw) {
+    final List list => [
+      for (final item in list)
+        if (item is Map) item.cast<String, Object?>(),
+    ],
+    _ => const [],
+  };
 
   // --- Review ----------------------------------------------------------------
 

@@ -8,6 +8,8 @@ import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../usage/usage_prices.dart';
 import '../chat_models.dart';
 import '../message_times.dart';
@@ -15,6 +17,7 @@ import 'agent_step.dart';
 import 'copy_button.dart';
 import 'hover_builder.dart';
 import 'message_time.dart';
+import 'reply_image.dart';
 import 'rolling_text.dart';
 import '../selection/chat_selection.dart';
 
@@ -120,7 +123,12 @@ class TurnFooter extends StatelessWidget {
               spacing: 2,
               children: [
                 if (answer case final answer?)
-                  CopyButton(text: answer, tooltip: l10n.turnCopy),
+                  CopyButton(
+                    text: answer,
+                    tooltip: l10n.turnCopy,
+                    onCopyAsImage: (buttonContext) =>
+                        copyMarkdownReplyAsImage(buttonContext, answer),
+                  ),
                 if (onRetry != null) _RetryButton(onTap: onRetry),
                 if (onFork != null) _ForkButton(onTap: onFork),
               ],
@@ -315,9 +323,12 @@ class _ForkButton extends StatelessWidget {
         builder: (context, hovered) => GestureDetector(
           onTap: onTap,
           behavior: HitTestBehavior.opaque,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            hovered: hovered,
+            borderRadius: BorderRadius.circular(5),
             padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(
+            fallbackDecoration: BoxDecoration(
               color: hovered ? AppColors.hover : null,
               borderRadius: BorderRadius.circular(4),
             ),
@@ -326,7 +337,11 @@ class _ForkButton extends StatelessWidget {
               width: 13,
               height: 13,
               colorFilter: ColorFilter.mode(
-                hovered ? AppColors.text : AppColors.textFaint,
+                hovered
+                    ? (ThemeSurfaceStyle.current != null
+                          ? AppColors.textPrimary
+                          : AppColors.text)
+                    : AppColors.textFaint,
                 BlendMode.srcIn,
               ),
             ),
@@ -352,16 +367,23 @@ class _RetryButton extends StatelessWidget {
         builder: (context, hovered) => GestureDetector(
           onTap: onTap,
           behavior: HitTestBehavior.opaque,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            hovered: hovered,
+            borderRadius: BorderRadius.circular(5),
             padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(
+            fallbackDecoration: BoxDecoration(
               color: hovered ? AppColors.hover : null,
               borderRadius: BorderRadius.circular(4),
             ),
             child: Icon(
               Codicons.refresh,
               size: 13,
-              color: hovered ? AppColors.text : AppColors.textFaint,
+              color: hovered
+                  ? (ThemeSurfaceStyle.current != null
+                        ? AppColors.textPrimary
+                        : AppColors.text)
+                  : AppColors.textFaint,
             ),
           ),
         ),

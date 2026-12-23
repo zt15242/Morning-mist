@@ -8,6 +8,8 @@ import '../keybindings/keybinding_service.dart';
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
 import '../theme/material_file_icons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/islands.dart';
 import '../workspace/window_controls.dart';
@@ -268,7 +270,7 @@ class _IdeTabBarState extends State<IdeTabBar>
         [
           // The editor's Save As; a picture's or binary file's is copied.
           // Not a revision's.
-          if (canSaveFileCopy && doc.readRevision == null && doc.label == null)
+          if (canSaveFileCopy && !doc.readOnly && doc.label == null)
             item(
               IdeTabAction.saveAs,
               l10n.cmdSaveAs,
@@ -277,7 +279,8 @@ class _IdeTabBarState extends State<IdeTabBar>
           // Not a revision's tab, whose file may be gone.
           if ((widget.local || doc.isLocal) &&
               WindowControls.canRevealInFileManager &&
-              doc.readRevision == null)
+              doc.readRevision == null &&
+              doc.virtualDocument == null)
             item(
               IdeTabAction.revealInFileManager,
               l10n.revealInFileManager,
@@ -285,9 +288,10 @@ class _IdeTabBarState extends State<IdeTabBar>
             ),
           if ((widget.local || doc.isLocal) &&
               WindowControls.canOpenInDefaultApp &&
-              doc.readRevision == null)
+              doc.readRevision == null &&
+              doc.virtualDocument == null)
             item(IdeTabAction.openInDefaultApp, l10n.openInDefaultApp),
-          if (!doc.isLocal)
+          if (!doc.isLocal && doc.virtualDocument == null)
             item(IdeTabAction.revealInExplorer, l10n.tabRevealInExplorerView),
         ],
         // A code tab's: one choice for every editor (EditorMinimap), plus
@@ -313,11 +317,11 @@ class _IdeTabBarState extends State<IdeTabBar>
   }
 
   /// [tab], dragged onto the chat's composer, puts its file in; not a
-  /// revision's tab, whose text is not the file's. Dragged along the
-  /// tabs, it goes among them.
+  /// revision's or virtual source's tab. Dragged along the tabs, it goes
+  /// among them.
   Widget _draggable(IdeDocument doc, Widget tab) {
     if (widget.onMove != null) tab = reorderable(doc, tab);
-    return doc.readRevision != null
+    return doc.readRevision != null || doc.virtualDocument != null
         ? KeyedSubtree(key: ObjectKey(doc), child: tab)
         : FileDraggable(
             key: ObjectKey(doc),
@@ -329,11 +333,15 @@ class _IdeTabBarState extends State<IdeTabBar>
   @override
   Widget build(BuildContext context) {
     final docs = widget.documents;
-    final descriptions = ideTabDescriptions(
-      [for (final doc in docs) doc.path],
+    final files = docs.where((doc) => doc.virtualDocument == null).toList();
+    final fileDescriptions = ideTabDescriptions(
+      [for (final doc in files) doc.path],
       widget.root,
-      names: [for (final doc in docs) doc.title],
+      names: [for (final doc in files) doc.title],
     );
+    final descriptions = {
+      for (final (i, doc) in files.indexed) doc: fileDescriptions[i],
+    };
     return IdeTabStrip(
       child: Row(
         children: [
@@ -361,7 +369,7 @@ class _IdeTabBarState extends State<IdeTabBar>
                           child: _Tab(
                             key: _keys.putIfAbsent(doc, GlobalKey.new),
                             doc: doc,
-                            description: descriptions[i],
+                            description: descriptions[doc],
                             active: identical(doc, widget.active),
                             onSelect: () => widget.onSelect(doc),
                             onClose: () => widget.onClose(doc),
@@ -755,12 +763,20 @@ class _IdeEditorTabState extends State<IdeEditorTab> {
   bool _closeHover = false;
 
   @override
+  void deactivate() {
+    _hover = false;
+    _closeHover = false;
+    super.deactivate();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final active = widget.active;
     final mark = widget.mark;
     final onClose = widget.onClose;
     final showClose = _hover || (active && mark == null);
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
     // The active tab is selected: hovering it changes nothing.
     final hovered = _hover && !active;
     // Over a card: a browser's tab, the one in front of the card's color.
@@ -824,13 +840,40 @@ class _IdeEditorTabState extends State<IdeEditorTab> {
                 ? null
                 // As a panel's views ([IslandSegment]).
                 : flat
-                ? BoxDecoration(
-                    color: Islands.segmentFill(
-                      selected: active,
-                      hovered: hovered,
-                    ),
-                    borderRadius: BorderRadius.circular(Islands.controlRadius),
-                  )
+                ? style != null
+                      ? BoxDecoration(
+                          gradient: active
+                              ? LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    style.activeTabTop,
+                                    style.activeTabBottom,
+                                  ],
+                                )
+                              : hovered
+                              ? LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    style.rowHoverTop,
+                                    style.rowHoverBottom,
+                                  ],
+                                )
+                              : null,
+                          borderRadius: BorderRadius.circular(
+                            Islands.controlRadius,
+                          ),
+                        )
+                      : BoxDecoration(
+                          color: Islands.segmentFill(
+                            selected: active,
+                            hovered: hovered,
+                          ),
+                          borderRadius: BorderRadius.circular(
+                            Islands.controlRadius,
+                          ),
+                        )
                 : BoxDecoration(
                     // The active tab in the editor's own color (by default),
                     // merging with it.
@@ -949,21 +992,35 @@ class _IdeEditorTabState extends State<IdeEditorTab> {
         ),
       ),
     );
+    if (flat && style != null) {
+      tab = OpticalHoverRim(
+        scale: SpecularScale.compact,
+        borderRadius: BorderRadius.circular(Islands.controlRadius),
+        selected: active,
+        showStaticRim: active,
+        showInnerTopHighlight: active || hovered,
+        outsetShadows: active ? style.elev1Shadows : null,
+        child: tab,
+      );
+    }
     if (island != null) {
       final atStart = IslandTabStart.of(context);
       tab = IslandCornerClaim(
         claim: atStart && active,
-        child: CustomPaint(
-          painter: active
-              ? IslandTabShape(
-                  fill: island,
-                  line: Islands.border,
-                  overhang: 0,
-                  // The first, flush with the card's edge: straight down
-                  // into it there.
-                  flareLeft: !atStart,
-                )
-              : null,
+        child: IslandActiveTabPaint(
+          active: active,
+          fill: style != null ? style.cardFrostedTop : island,
+          line: style?.tabActiveRimTop ?? Islands.border,
+          lineBottom: style?.tabActiveRimBottom,
+          overhang: 0,
+          // The first, flush with the card's edge: straight down
+          // into it there.
+          flareLeft: !atStart,
+          topGlowCore: style?.tabTopGlowCore,
+          topGlowFlank: style?.tabTopGlowFlank,
+          topAuraColor: style?.cardTopAuraColor,
+          specularPeak: style?.specularPeakColor,
+          specularMid: style?.specularMidColor,
           child: tab,
         ),
       );

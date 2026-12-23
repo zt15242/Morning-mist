@@ -26,6 +26,8 @@ import '../../chat/composer/file_drag.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart';
 import '../ide_button.dart';
 import '../ide_dialog.dart';
@@ -1686,18 +1688,46 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
     await _run(() => git.continueOperation(abort: true));
   }
 
-  /// Not a repository: why, and Initialize Repository where Git is there.
+  /// Not a repository: why, and Initialize Repository (or, for one Git
+  /// refuses to read, Mark Repository as Safe) where Git is there.
   Widget _welcome(IdeGitRepository git) {
     final l10n = context.l10n;
-    if (git.error case final IdeGitException error
-        when error.message.startsWith('Git is')) {
-      return _Welcome('${l10n.scmInstallGit}\n\n${error.message}');
+    if (git.error case final IdeGitUnavailableException error) {
+      final why = error.notInstalled
+          ? l10n.scmInstallGit
+          : l10n.scmGitUnavailable;
+      return _Welcome('$why\n\n${error.message}');
+    }
+    if (git.ownershipRefusal case final refusal?) {
+      return _Welcome(
+        l10n.scmRefusedOwnership,
+        button: l10n.scmMarkSafe,
+        onPressed: () => unawaited(_confirmMarkSafe(git, refusal)),
+      );
     }
     return _Welcome(
       l10n.scmNoRepository,
       button: l10n.scmInitializeRepository,
       onPressed: () => unawaited(_run(git.initialize)),
     );
+  }
+
+  /// Marking safe writes the exact folder to the user's Git configuration,
+  /// where Git then trusts the repository's configuration and hooks: confirm
+  /// it, and show the folder as Git named it.
+  Future<void> _confirmMarkSafe(
+    IdeGitRepository git,
+    IdeGitDubiousOwnershipException refusal,
+  ) async {
+    final l10n = context.l10n;
+    final choice = await showIdeDialog(
+      context,
+      message: l10n.scmMarkSafeConfirmTitle,
+      detail: l10n.scmMarkSafeConfirmDetail(refusal.root),
+      buttons: [l10n.scmMarkSafeConfirmAction],
+    );
+    if (choice != 0) return;
+    await _run(() => git.markSafe(refusal));
   }
 
   Widget _empty(BuildContext context) => Center(
@@ -2640,10 +2670,14 @@ class _Check extends StatelessWidget {
           width: 18,
           height: 18,
           child: Center(
-            child: Container(
+            child: OpticalControlSurface(
+              tier: on ? OpticalControlTier.primary : OpticalControlTier.glass,
+              scale: SpecularScale.micro,
+              selected: on,
               width: 14,
               height: 14,
-              decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(4),
+              fallbackDecoration: BoxDecoration(
                 color: on ? accent : colors.get('checkbox.background'),
                 border: Border.all(
                   color: on
@@ -2665,7 +2699,7 @@ class _Check extends StatelessWidget {
                   height: 2,
                   color: colors['button.foreground'],
                 ),
-                false => null,
+                false => const SizedBox.shrink(),
               },
             ),
           ),
@@ -2830,11 +2864,17 @@ class _FoldButtonState extends State<_FoldButton> {
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.ghost,
+          scale: SpecularScale.compact,
+          hovered: _hover,
           height: IslandSegment.height,
           padding: const EdgeInsets.symmetric(horizontal: 8),
-          decoration: BoxDecoration(
+          alignment: Alignment.center,
+          borderRadius: BorderRadius.circular(Islands.controlRadius),
+          fallbackDecoration: BoxDecoration(
             color: Islands.segmentFill(selected: false, hovered: _hover),
             borderRadius: BorderRadius.circular(Islands.controlRadius),
           ),

@@ -7,12 +7,13 @@ import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/kernel/transcript.dart';
-import 'package:baocode/models/model_provider.dart'
-    show ModelProvider, modelRef;
 import 'package:baocode/models/model_providers.dart' show ModelProviders;
 import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
+
+import 'fake_antigravity_plugin_manager.dart';
 
 class _FakeTransport implements ClaudeCodeTransport {
   final StreamController<Map<String, Object?>> _out =
@@ -159,20 +160,16 @@ void main() {
     create: (_) => throw UnimplementedError(),
   );
 
-  ModelProviders providersWithAgy() => ModelProviders.memory(
-    providers: [
-      ModelProvider.fromJson({
-        'id': 'ag',
-        'name': 'Antigravity',
-        'protocol': 'antigravity-cli',
-        'models': [
-          {'id': 'gemini-4-neon'},
-        ],
-      })!,
-    ],
-  );
+  ModelProviders providersWithAgy() => ModelProviders.memory();
 
-  final agyModel = modelRef('ag', 'gemini-4-neon');
+  final agyModel = pluginModelRef('antigravity', 'gemini-4-neon');
+
+  late KernelPluginManager? previousPlugins;
+  setUp(() {
+    previousPlugins = KernelPluginManager.current;
+    KernelPluginManager.current = FakeAntigravityPluginManager();
+  });
+  tearDown(() => KernelPluginManager.current = previousPlugins);
 
   group('ClaudeTranslator.isPlanPath', () {
     test('recognizes Claude Code plans directories across platforms', () {
@@ -639,7 +636,7 @@ void main() {
       kernel.prepare();
       await pumpEventQueue();
 
-      expect(launches.single.agy, isTrue);
+      expect(launches.single.pluginId, 'antigravity');
       expect(launches.single.permissionMode, 'default');
       expect(
         transports.single.requests('set_permission_mode').map((r) => r['mode']),
@@ -888,7 +885,7 @@ void main() {
       kernel.send(const KernelTurn(id: 'u2', text: 'Start building'));
       await pumpEventQueue();
 
-      expect(launches.single.agy, isTrue);
+      expect(launches.single.pluginId, 'antigravity');
       expect(launches.single.permissionMode, 'acceptEdits');
       expect(transport.requests('set_permission_mode'), isEmpty);
       final content =
@@ -897,6 +894,91 @@ void main() {
         {'type': 'text', 'text': ClaudeTranslator.planStartedNote(planPath)},
         {'type': 'text', 'text': 'Start building'},
       ]);
+    });
+
+    test('sending /swarm in Plan mode automatically exits Plan, preserves '
+        'bypassPermissions, and approves an awaiting plan', () async {
+      final transport = _FakeTransport();
+      const planPath =
+          '/home/dev/.gemini/antigravity-cli/brain/sid-swarm/'
+          'implementation_plan.md';
+      final kernel = ClaudeCodeKernel(
+        descriptor,
+        KernelContext(
+          cwd: '/tmp/project',
+          settings: {
+            'model': agyModel,
+            'mode': 'plan',
+            'permission': 'bypassPermissions',
+          },
+        ),
+        providers: providersWithAgy(),
+        start: (_) async => transport,
+      );
+      addTearDown(kernel.dispose);
+      final transcript = Transcript();
+      kernel.events.listen(transcript.apply);
+
+      kernel.prepare();
+      await pumpEventQueue();
+      expect(kernel.mode.selected, 'plan');
+      expect(kernel.permission.selected, 'bypassPermissions');
+
+      // Plan awaits approval.
+      transport.push(_userTextMsg('u1', 'Plan it'));
+      transport.push(
+        _toolUseMsg('w1', 'Write', {
+          'file_path': planPath,
+          'content': '# Plan\n\n1. Do work',
+        }),
+      );
+      transport.push(_toolResultMsg('w1', 'ok'));
+      transport.push(
+        _toolUseMsg('x1', 'ExitPlanMode', {
+          'planFilePath': planPath,
+          'plan': '# Plan\n\n1. Do work',
+        }),
+      );
+      transport.push(
+        _toolResultMsg('x1', ClaudeTranslator.planPresented, error: true),
+      );
+      await pumpEventQueue();
+      expect(
+        transcript.liveItems
+            .map((e) => e.$2)
+            .whereType<PlanItem>()
+            .single
+            .status,
+        PlanStatus.awaiting,
+      );
+
+      // User manually sends `/swarm` without clicking Approve.
+      kernel.send(const KernelTurn(id: 'u2', text: '/swarm execute plan'));
+      await pumpEventQueue();
+
+      expect(kernel.mode.selected, 'agent');
+      expect(kernel.permission.selected, 'bypassPermissions');
+      expect(transport.requests('set_permission_mode').map((r) => r['mode']), [
+        'plan',
+        'acceptEdits',
+      ]);
+      final content =
+          (transport.users.last['message'] as Map)['content'] as List;
+      expect(content, [
+        {'type': 'text', 'text': ClaudeTranslator.planStartedNote(planPath)},
+        {'type': 'text', 'text': '/swarm execute plan'},
+      ]);
+
+      transport.push({...transport.users.last, 'isReplay': true});
+      await pumpEventQueue();
+      expect(
+        transcript.liveItems
+            .map((e) => e.$2)
+            .whereType<PlanItem>()
+            .single
+            .status,
+        PlanStatus.approved,
+      );
     });
 
     test('_reported() exiting plan preserves bypassPermissions and dontAsk '

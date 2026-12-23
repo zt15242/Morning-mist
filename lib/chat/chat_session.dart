@@ -576,10 +576,37 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   // --- Facets: what the kernel declares ------------------------------------------
 
-  KernelChoice? get models => switch (_kernel) {
-    final SelectsModel kernel => _choice(kernel.model),
-    _ => null,
-  };
+  KernelChoiceSource? _modelChoiceSource;
+  List<KernelOption>? _modelChoiceOptions;
+  String? _modelChoiceSelectedId;
+  KernelChoice? _modelChoice;
+
+  KernelChoice? get models {
+    final source = switch (_kernel) {
+      final SelectsModel kernel => kernel.model,
+      _ => null,
+    };
+    if (source == null) return null;
+    final options = source.options;
+    if (options.isEmpty) {
+      _modelChoiceSource = null;
+      _modelChoiceOptions = null;
+      _modelChoiceSelectedId = null;
+      _modelChoice = null;
+      return null;
+    }
+    final selectedId = source.selected;
+    if (identical(source, _modelChoiceSource) &&
+        identical(options, _modelChoiceOptions) &&
+        selectedId == _modelChoiceSelectedId) {
+      return _modelChoice;
+    }
+    final choice = _choiceFor(source, options, selectedId);
+    _modelChoiceSource = source;
+    _modelChoiceOptions = options;
+    _modelChoiceSelectedId = selectedId;
+    return _modelChoice = choice;
+  }
 
   /// Whether picking [model] (one of [models]' options) restarts the
   /// conversation's agent on another upstream.
@@ -658,15 +685,21 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   KernelChoice? _choice(KernelChoiceSource source) {
     final options = source.options;
     if (options.isEmpty) return null;
-    return KernelChoice(
-      options: options,
-      selected: options.firstWhere(
-        (option) => option.id == source.selected,
-        orElse: () => options.first,
-      ),
-      onSelected: (option) => source.select(option.id),
-    );
+    return _choiceFor(source, options, source.selected);
   }
+
+  KernelChoice _choiceFor(
+    KernelChoiceSource source,
+    List<KernelOption> options,
+    String? selectedId,
+  ) => KernelChoice(
+    options: options,
+    selected: options.firstWhere(
+      (option) => option.id == selectedId,
+      orElse: () => options.first,
+    ),
+    onSelected: (option) => source.select(option.id),
+  );
 
   List<KernelCommand> get commands => switch (_kernel) {
     final ProvidesCommands kernel => kernel.commands,
@@ -689,7 +722,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Cost and account limits; null when the kernel does not report them.
   UsageStats? get stats => switch (_kernel) {
     final ReportsUsage kernel =>
-      _transcript.stats ?? UsageStats(limits: kernel.accountLimits),
+      _transcript.stats ??
+          UsageStats(
+            limits: kernel.accountLimits,
+            account: kernel.usageAccount,
+          ),
     _ => null,
   };
 
@@ -1026,6 +1063,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   final Set<String> _clearedTasks = {};
 
   void stopTask(KernelTask task) {
+    if (!canStopTask(task)) return;
     if (_kernel case final RunsBackgroundTasks kernel) kernel.stopTask(task.id);
   }
 

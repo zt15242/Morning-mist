@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart' show AgentPaths;
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../platform/app_paths.dart';
@@ -144,6 +145,15 @@ class ClaudeSessions {
     return Isolate.run(() => _delete(id, config, temp));
   }
 
+  /// Plugin session ids recorded in [id]'s transcript markers, keyed by
+  /// plugin id (with legacy `antigravity-session` and `antigravity-acp`
+  /// normalized to `'antigravity'`).
+  Future<Map<String, Set<String>>> linkedPluginSessions(String id) async {
+    _checkId(id);
+    final config = await _config();
+    return Isolate.run(() => _linkedPluginSessions(id, config));
+  }
+
   /// The projects with sessions, the most recently talked in first.
   ///
   /// One listing at a time: asked again meanwhile (each remote project of a
@@ -153,9 +163,10 @@ class ClaudeSessions {
   Future<List<ClaudeProjectSummary>> projects() async {
     final root = '${await _config()}/projects';
     final cache = cacheFile;
-    final key = '$cache\n$root';
-    Future<List<ClaudeProjectSummary>> scan() =>
-        _scanning[key] = Isolate.run(() => _scan(root, cache)).whenComplete(() {
+    final magpie = AppPaths.magpieDirectory(await ClaudeEnvironment.of());
+    final key = '$cache\n$root\n$magpie';
+    Future<List<ClaudeProjectSummary>> scan() => _scanning[key] =
+        Isolate.run(() => _scan(root, cache, magpie)).whenComplete(() {
           // Not returned: it is this very future, which would be waited for.
           _scanning.remove(key);
         });
@@ -571,9 +582,14 @@ Iterable<String> _toolResults(Map<String, Object?> entry) => [
 void _delete(String id, String config, String temp) {
   List<Directory> dirs(String path) {
     final dir = Directory(path);
-    return dir.existsSync()
-        ? dir.listSync().whereType<Directory>().toList()
-        : [];
+    if (!dir.existsSync()) return const [];
+    try {
+      return dir.listSync().whereType<Directory>().toList();
+    } on FileSystemException {
+      // Unreadable (e.g. another user's `/tmp/claude-<uid>` on a shared host)
+      // or gone meanwhile.
+      return const [];
+    }
   }
 
   final doomed = <FileSystemEntity>[
@@ -589,23 +605,127 @@ void _delete(String id, String config, String temp) {
         for (final project in dirs(user.path)) Directory('${project.path}/$id'),
   ];
   for (final entity in doomed) {
-    if (!entity.existsSync()) continue;
     try {
+      if (!entity.existsSync()) continue;
       entity.deleteSync(recursive: true);
     } on FileSystemException {
-      // Gone meanwhile.
+      // Gone meanwhile or held.
     }
   }
 }
 
-List<ClaudeProjectSummary> _scan(String root, String cachePath) {
+/// Scans `<config>/projects/*/<id>.jsonl` for plugin session markers without
+/// loading an entire transcript into memory at once.
+Future<Map<String, Set<String>>> _linkedPluginSessions(
+  String id,
+  String config,
+) async {
+  final linked = <String, Set<String>>{};
+  final projects = Directory('$config/projects');
+  if (!projects.existsSync()) return linked;
+  final List<Directory> dirs;
+  try {
+    dirs = projects.listSync().whereType<Directory>().toList();
+  } on FileSystemException {
+    return linked;
+  }
+  for (final project in dirs) {
+    final path = p.join(project.path, '$id.jsonl');
+    if (FileSystemEntity.typeSync(path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      continue;
+    }
+    try {
+      final lines = File(path)
+          .openRead()
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter());
+      await for (final line in lines) {
+        if (!line.contains('"antigravity-session"') &&
+            !line.contains('"kernel-session"')) {
+          continue;
+        }
+        try {
+          switch (jsonDecode(line)) {
+            case {
+                  'type': 'antigravity-session',
+                  'agySessionId': final String remoteId,
+                }
+                when remoteId.isNotEmpty:
+              (linked['antigravity'] ??= <String>{}).add(remoteId);
+            case {
+                  'type': 'kernel-session',
+                  'kernelId': final String kernelId,
+                  'remoteSessionId': final String remoteId,
+                }
+                when kernelId.isNotEmpty && remoteId.isNotEmpty:
+              final pluginId = kernelId == 'antigravity-acp'
+                  ? 'antigravity'
+                  : kernelId;
+              (linked[pluginId] ??= <String>{}).add(remoteId);
+          }
+        } on FormatException {
+          // Cut short: no id in it.
+        }
+      }
+    } on FileSystemException {
+      continue;
+    }
+  }
+  return linked;
+}
+
+// Mirrors magpie's internal/bridgesid: six checksum bytes, not a UUID prefix.
+final _bridgeId = RegExp(
+  r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$',
+);
+
+List<int>? _magpieKey(String? dir) {
+  if (dir == null) return null;
+  try {
+    final text = File(p.join(dir, 'claude-bridge-session-key'))
+        .readAsStringSync()
+        .trim();
+    if (!RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(text)) return null;
+    return _hexBytes(text);
+  } on FileSystemException {
+    return null;
+  } on FormatException {
+    return null;
+  }
+}
+
+List<int> _hexBytes(String hex) => [
+  for (var i = 0; i < hex.length; i += 2)
+    int.parse(hex.substring(i, i + 2), radix: 16),
+];
+
+bool _magpieSession(String id, List<int> key) {
+  if (!_bridgeId.hasMatch(id)) return false;
+  final hex = id.replaceAll('-', '').toLowerCase();
+  return sha256
+      .convert([...key, ..._hexBytes(hex.substring(0, 20))])
+      .toString()
+      .startsWith(hex.substring(20));
+}
+
+List<ClaudeProjectSummary> _scan(
+  String root,
+  String cachePath,
+  String? magpie,
+) {
   final dir = Directory(root);
   if (!dir.existsSync()) return const [];
   final cache = _SummaryCache.load(cachePath, root);
+  final key = _magpieKey(magpie);
   final byCwd = <String, List<ClaudeSessionSummary>>{};
   for (final project in dir.listSync().whereType<Directory>()) {
     for (final file in project.listSync().whereType<File>()) {
       if (!file.path.endsWith('.jsonl')) continue;
+      if (key != null &&
+          _magpieSession(p.basenameWithoutExtension(file.path), key)) {
+        continue;
+      }
       final session = cache.summarize(file);
       if (session == null) continue;
       (byCwd[session.cwd] ??= []).add(session);

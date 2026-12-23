@@ -12,6 +12,7 @@ import '../../../keybindings/keybinding_service.dart';
 import '../../../l10n/l10n.dart';
 import '../../../theme/codicons.dart';
 import '../../../theme/workbench_theme.dart' show themeColors;
+import '../../../theme/theme_optical_widgets.dart';
 import '../../ide_hover.dart';
 import '../../ide_menu.dart';
 import '../../ide_modern_ui.dart';
@@ -301,11 +302,20 @@ class _ActivityItemState extends State<_ActivityItem> {
     ),
   );
 
-  Widget _icon() => Container(
+  Widget _icon() => OpticalControlSurface(
+    tier: OpticalControlTier.ghost,
+    hovered: _hover,
+    selected: widget.selected,
+    showLeftSelectionArc: widget.selected,
     width: IdeModernUI.activityItemSize - 4,
     height: IdeModernUI.activityItemSize - 4,
     alignment: Alignment.center,
-    decoration: BoxDecoration(
+    borderRadius: BorderRadius.circular(
+      WorkbenchStyle.islands
+          ? IdeModernUI.activityItemRadius
+          : IdeModernUI.flatActivityItemRadius,
+    ),
+    fallbackDecoration: BoxDecoration(
       color: widget.selected
           ? IdeModernUI.activityActiveBackground
           : _hover

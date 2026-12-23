@@ -6,6 +6,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/intl.dart' as intl;
 
 import 'app_localizations_en.dart';
+import 'app_localizations_vi.dart';
 import 'app_localizations_zh.dart';
 
 // ignore_for_file: type=lint
@@ -95,6 +96,7 @@ abstract class AppLocalizations {
   /// A list of this localizations delegate's supported locales.
   static const List<Locale> supportedLocales = <Locale>[
     Locale('en'),
+    Locale('vi'),
     Locale('zh'),
   ];
 
@@ -4502,6 +4504,42 @@ abstract class AppLocalizations {
   /// **'Edited'**
   String get toolEdited;
 
+  /// No description provided for @toolEditFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit failed'**
+  String get toolEditFailed;
+
+  /// No description provided for @toolEditDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit denied'**
+  String get toolEditDenied;
+
+  /// No description provided for @toolWriting.
+  ///
+  /// In en, this message translates to:
+  /// **'Writing'**
+  String get toolWriting;
+
+  /// No description provided for @toolWrote.
+  ///
+  /// In en, this message translates to:
+  /// **'Wrote'**
+  String get toolWrote;
+
+  /// No description provided for @toolWriteFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Write failed'**
+  String get toolWriteFailed;
+
+  /// No description provided for @toolWriteDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Write denied'**
+  String get toolWriteDenied;
+
   /// No description provided for @toolRunning.
   ///
   /// In en, this message translates to:
@@ -5138,6 +5176,12 @@ abstract class AppLocalizations {
   /// **'Copy reply'**
   String get turnCopy;
 
+  /// Context menu item on the copy reply button that copies the rendered markdown reply as an image.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy as Image'**
+  String get turnCopyAsImage;
+
   /// Hint of the button at the end of a finished turn that copies the conversation up to there into a new one.
   ///
   /// In en, this message translates to:
@@ -5749,6 +5793,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Reserved for compaction'**
   String get usageReservedForCompaction;
+
+  /// No description provided for @usageCompactContext.
+  ///
+  /// In en, this message translates to:
+  /// **'Compact context'**
+  String get usageCompactContext;
 
   /// No description provided for @usagePromptCache.
   ///
@@ -7208,6 +7258,12 @@ abstract class AppLocalizations {
   /// **'Select Color Theme'**
   String get themeSelectPlaceholder;
 
+  /// Display name of the built-in Obsidian Indigo dark theme.
+  ///
+  /// In en, this message translates to:
+  /// **'Obsidian Indigo (Alpha)'**
+  String get themeObsidianIndigo;
+
   /// A time within half a minute of now.
   ///
   /// In en, this message translates to:
@@ -7273,6 +7329,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Refresh'**
   String get commonRefresh;
+
+  /// No description provided for @scmRefreshCurrentRepository.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh Current Repository Status'**
+  String get scmRefreshCurrentRepository;
+
+  /// No description provided for @scmRescanProjectRepositories.
+  ///
+  /// In en, this message translates to:
+  /// **'Rescan Project Repositories'**
+  String get scmRescanProjectRepositories;
+
+  /// No description provided for @scmRescanningProjectRepositories.
+  ///
+  /// In en, this message translates to:
+  /// **'Scanning project repositories…'**
+  String get scmRescanningProjectRepositories;
+
+  /// No description provided for @scmRescanProjectRepositoriesTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Find Git repositories in the open project folders and update the repository list.'**
+  String get scmRescanProjectRepositoriesTooltip;
+
+  /// No description provided for @scmRescanRepositoriesFound.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Found 1 new repository.} other{Found {count} new repositories.}}'**
+  String scmRescanRepositoriesFound(int count);
+
+  /// No description provided for @scmRescanRepositoriesUpToDate.
+  ///
+  /// In en, this message translates to:
+  /// **'Repository list is up to date.'**
+  String get scmRescanRepositoriesUpToDate;
+
+  /// No description provided for @scmRescanRepositoriesUpdated.
+  ///
+  /// In en, this message translates to:
+  /// **'Repository list updated.'**
+  String get scmRescanRepositoriesUpdated;
+
+  /// No description provided for @scmRescanRepositoriesNone.
+  ///
+  /// In en, this message translates to:
+  /// **'No Git repositories found.'**
+  String get scmRescanRepositoriesNone;
+
+  /// No description provided for @scmRescanRepositoriesFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not rescan project repositories: {error}'**
+  String scmRescanRepositoriesFailed(String error);
 
   /// No description provided for @commonMoreActions.
   ///
@@ -7501,6 +7611,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Initialize Repository'**
   String get scmInitializeRepository;
+
+  /// No description provided for @scmRefusedOwnership.
+  ///
+  /// In en, this message translates to:
+  /// **'The folder currently open has a Git repository that Git refuses to read: its .git folder is owned by another user. This happens after reinstalling the system, switching accounts, or restoring from a backup. Git refuses such repositories for security (CVE-2022-24765).'**
+  String get scmRefusedOwnership;
+
+  /// No description provided for @scmMarkSafe.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark Repository as Safe'**
+  String get scmMarkSafe;
+
+  /// No description provided for @scmMarkSafeConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark this repository as safe?'**
+  String get scmMarkSafeConfirmTitle;
+
+  /// No description provided for @scmMarkSafeConfirmAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark as Safe'**
+  String get scmMarkSafeConfirmAction;
+
+  /// No description provided for @scmMarkSafeConfirmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Git will add this exact folder to its safe.directory list:\n\n{path}\n\nGit will then trust this repository\'s configuration and hooks. Only mark a folder you trust.'**
+  String scmMarkSafeConfirmDetail(String path);
+
+  /// No description provided for @scmGitUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Source Control needs Git, and Git could not be run.'**
+  String get scmGitUnavailable;
 
   /// No description provided for @scmChanges.
   ///
@@ -8619,6 +8765,18 @@ abstract class AppLocalizations {
   /// **'{kind, select, definition{No definition found for \'{word}\'} typeDefinition{No type definition found for \'{word}\'} implementation{No implementation found for \'{word}\'} other{No references found for \'{word}\'}}'**
   String langNoneFoundFor(String kind, String word);
 
+  /// No description provided for @langSourceReadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot read library source \'{name}\'.'**
+  String langSourceReadFailed(String name);
+
+  /// No description provided for @langSourceUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'No source or decompiled content is available.'**
+  String get langSourceUnavailable;
+
   /// No description provided for @langNavigationUnavailable.
   ///
   /// In en, this message translates to:
@@ -8900,6 +9058,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Stop All Running Tasks'**
   String get termStopAllTasks;
+
+  /// No description provided for @termStopTaskUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot stop directly; ask the agent to stop it'**
+  String get termStopTaskUnsupported;
 
   /// No description provided for @termRunInNewTerminal.
   ///
@@ -10785,6 +10949,12 @@ abstract class AppLocalizations {
   /// **'More…'**
   String get menuMore;
 
+  /// No description provided for @sidebarPlugins.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugins'**
+  String get sidebarPlugins;
+
   /// No description provided for @sidebarSearch.
   ///
   /// In en, this message translates to:
@@ -12021,276 +12191,6 @@ abstract class AppLocalizations {
   /// **'The key could not be kept: {error}'**
   String modelsApiKeyError(String error);
 
-  /// No description provided for @agyCli.
-  ///
-  /// In en, this message translates to:
-  /// **'Antigravity ACP'**
-  String get agyCli;
-
-  /// No description provided for @agyProtocolDescription.
-  ///
-  /// In en, this message translates to:
-  /// **'BaoCode drives the Antigravity CLI on this machine over ACP, the Agent Client Protocol: not through the local proxy.'**
-  String get agyProtocolDescription;
-
-  /// No description provided for @agyCliDescription.
-  ///
-  /// In en, this message translates to:
-  /// **'Google\'s own Antigravity CLI, which BaoCode installs and keeps up to date. BaoCode talks to it only over its official ACP, entirely within Google\'s ACP policy: no risk of an account ban.'**
-  String get agyCliDescription;
-
-  /// No description provided for @agyVersion.
-  ///
-  /// In en, this message translates to:
-  /// **'Version {version}'**
-  String agyVersion(String version);
-
-  /// No description provided for @agyNotInstalled.
-  ///
-  /// In en, this message translates to:
-  /// **'Not installed'**
-  String get agyNotInstalled;
-
-  /// No description provided for @agyUpdateAvailable.
-  ///
-  /// In en, this message translates to:
-  /// **'Version {version} is out'**
-  String agyUpdateAvailable(String version);
-
-  /// No description provided for @agyInstall.
-  ///
-  /// In en, this message translates to:
-  /// **'Install'**
-  String get agyInstall;
-
-  /// No description provided for @agyUpdate.
-  ///
-  /// In en, this message translates to:
-  /// **'Update'**
-  String get agyUpdate;
-
-  /// No description provided for @agyInstalling.
-  ///
-  /// In en, this message translates to:
-  /// **'Installing… {percent}%'**
-  String agyInstalling(int percent);
-
-  /// No description provided for @agyAccount.
-  ///
-  /// In en, this message translates to:
-  /// **'Google Account'**
-  String get agyAccount;
-
-  /// No description provided for @agyAccountDescription.
-  ///
-  /// In en, this message translates to:
-  /// **'Signing in opens the browser. The sign-in is the terminal\'s agy\'s too: signing out signs it out as well.'**
-  String get agyAccountDescription;
-
-  /// No description provided for @agySignIn.
-  ///
-  /// In en, this message translates to:
-  /// **'Sign In'**
-  String get agySignIn;
-
-  /// No description provided for @agySignOut.
-  ///
-  /// In en, this message translates to:
-  /// **'Sign Out'**
-  String get agySignOut;
-
-  /// No description provided for @agySigningIn.
-  ///
-  /// In en, this message translates to:
-  /// **'Waiting for the browser…'**
-  String get agySigningIn;
-
-  /// No description provided for @agyCheckingAccount.
-  ///
-  /// In en, this message translates to:
-  /// **'Checking account…'**
-  String get agyCheckingAccount;
-
-  /// No description provided for @agySignedIn.
-  ///
-  /// In en, this message translates to:
-  /// **'Signed in: {count} models'**
-  String agySignedIn(int count);
-
-  /// No description provided for @agySignedInAs.
-  ///
-  /// In en, this message translates to:
-  /// **'Signed in as {account} · {count} models'**
-  String agySignedInAs(String account, int count);
-
-  /// No description provided for @agyNotSignedIn.
-  ///
-  /// In en, this message translates to:
-  /// **'Not signed in'**
-  String get agyNotSignedIn;
-
-  /// No description provided for @agyQuotaTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Plan usage'**
-  String get agyQuotaTitle;
-
-  /// No description provided for @agyQuotaHowWeCheck.
-  ///
-  /// In en, this message translates to:
-  /// **'How do we check usage?'**
-  String get agyQuotaHowWeCheck;
-
-  /// No description provided for @agyQuotaHowWeCheckDetail.
-  ///
-  /// In en, this message translates to:
-  /// **'BaoCode runs the official unmodified Antigravity CLI command to fetch your quota. It executes the CLI\'s built-in local /usage command with zero model calls or token cost, never reads your keychain or extracts OAuth tokens, and never calls undocumented internal APIs. Results are cached locally and refreshed only on demand when you click Refresh or open the context panel—no background polling.'**
-  String get agyQuotaHowWeCheckDetail;
-
-  /// No description provided for @agyQuotaNotChecked.
-  ///
-  /// In en, this message translates to:
-  /// **'Quota has not been checked yet. Click Refresh to fetch.'**
-  String get agyQuotaNotChecked;
-
-  /// No description provided for @agyQuotaChecking.
-  ///
-  /// In en, this message translates to:
-  /// **'Checking quota…'**
-  String get agyQuotaChecking;
-
-  /// No description provided for @agyRemoteInstallTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Install Antigravity CLI on {host}'**
-  String agyRemoteInstallTitle(String host);
-
-  /// No description provided for @agyRemoteInstallHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Antigravity CLI was not found on {host} (~103 MB). It tries a direct download on the host first, and falls back to downloading here (cached per platform) and uploading if unreachable.'**
-  String agyRemoteInstallHint(String host);
-
-  /// No description provided for @agyRemoteInstallingTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Installing Antigravity CLI on {host}'**
-  String agyRemoteInstallingTitle(String host);
-
-  /// No description provided for @agyRemoteInstallProbing.
-  ///
-  /// In en, this message translates to:
-  /// **'Checking direct connection from {host}…'**
-  String agyRemoteInstallProbing(String host);
-
-  /// No description provided for @agyRemoteInstallDirect.
-  ///
-  /// In en, this message translates to:
-  /// **'Downloading directly on {host}…'**
-  String agyRemoteInstallDirect(String host);
-
-  /// No description provided for @agyRemoteInstallDirectProgress.
-  ///
-  /// In en, this message translates to:
-  /// **'Downloading directly on {host}… {percent}%'**
-  String agyRemoteInstallDirectProgress(String host, int percent);
-
-  /// No description provided for @agyRemoteInstallLocal.
-  ///
-  /// In en, this message translates to:
-  /// **'{host} could not reach Google directly. Downloading on this machine…'**
-  String agyRemoteInstallLocal(String host);
-
-  /// No description provided for @agyRemoteInstallLocalProgress.
-  ///
-  /// In en, this message translates to:
-  /// **'{host} could not reach Google directly. Downloading on this machine… {percent}%'**
-  String agyRemoteInstallLocalProgress(String host, int percent);
-
-  /// No description provided for @agyRemoteInstallUploading.
-  ///
-  /// In en, this message translates to:
-  /// **'Transferring Antigravity CLI to {host}… {percent}%'**
-  String agyRemoteInstallUploading(String host, int percent);
-
-  /// No description provided for @agyRemoteSignInTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Sign in to Antigravity on {host}'**
-  String agyRemoteSignInTitle(String host);
-
-  /// No description provided for @agyRemoteSignInPrompt.
-  ///
-  /// In en, this message translates to:
-  /// **'Antigravity CLI on {host} is not signed in yet. Open Google sign-in in your browser to continue.'**
-  String agyRemoteSignInPrompt(String host);
-
-  /// No description provided for @agyRemoteSignInPreparing.
-  ///
-  /// In en, this message translates to:
-  /// **'Preparing Google sign-in link…'**
-  String get agyRemoteSignInPreparing;
-
-  /// No description provided for @agyRemoteSignInWaitingBrowser.
-  ///
-  /// In en, this message translates to:
-  /// **'Google sign-in has been opened in your browser. Waiting for authorization to finish…'**
-  String get agyRemoteSignInWaitingBrowser;
-
-  /// No description provided for @agyRemoteSignInPasteHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Google sign-in has been opened in your browser. Complete authorization, then paste the authorization code or full callback URL below.'**
-  String get agyRemoteSignInPasteHint;
-
-  /// No description provided for @agyRemoteSignInStart.
-  ///
-  /// In en, this message translates to:
-  /// **'Sign In in Browser'**
-  String get agyRemoteSignInStart;
-
-  /// No description provided for @agyRemoteOpenLink.
-  ///
-  /// In en, this message translates to:
-  /// **'Open Link'**
-  String get agyRemoteOpenLink;
-
-  /// No description provided for @agyRemoteCopyLink.
-  ///
-  /// In en, this message translates to:
-  /// **'Copy Link'**
-  String get agyRemoteCopyLink;
-
-  /// No description provided for @agyRemoteLinkCopied.
-  ///
-  /// In en, this message translates to:
-  /// **'Copied'**
-  String get agyRemoteLinkCopied;
-
-  /// No description provided for @agyRemoteCodePlaceholder.
-  ///
-  /// In en, this message translates to:
-  /// **'Paste authorization code or callback URL'**
-  String get agyRemoteCodePlaceholder;
-
-  /// No description provided for @agyRemoteCodeSubmit.
-  ///
-  /// In en, this message translates to:
-  /// **'Finish Sign In'**
-  String get agyRemoteCodeSubmit;
-
-  /// No description provided for @agyRemoteErrorTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Antigravity on {host} is unavailable'**
-  String agyRemoteErrorTitle(String host);
-
-  /// No description provided for @agyRemoteRetry.
-  ///
-  /// In en, this message translates to:
-  /// **'Retry'**
-  String get agyRemoteRetry;
-
   /// No description provided for @modelsTest.
   ///
   /// In en, this message translates to:
@@ -13401,6 +13301,42 @@ abstract class AppLocalizations {
   /// **'Color theme: {theme}'**
   String appearanceSettingsColorThemeLabel(String theme);
 
+  /// No description provided for @appearanceSettingsPreferredLightTheme.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferred Light Theme'**
+  String get appearanceSettingsPreferredLightTheme;
+
+  /// No description provided for @appearanceSettingsPreferredLightThemeDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Used in Auto mode when your system is in light appearance.'**
+  String get appearanceSettingsPreferredLightThemeDescription;
+
+  /// No description provided for @appearanceSettingsPreferredLightThemeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferred light theme: {theme}'**
+  String appearanceSettingsPreferredLightThemeLabel(String theme);
+
+  /// No description provided for @appearanceSettingsPreferredDarkTheme.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferred Dark Theme'**
+  String get appearanceSettingsPreferredDarkTheme;
+
+  /// No description provided for @appearanceSettingsPreferredDarkThemeDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Used in Auto mode when your system is in dark appearance.'**
+  String get appearanceSettingsPreferredDarkThemeDescription;
+
+  /// No description provided for @appearanceSettingsPreferredDarkThemeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferred dark theme: {theme}'**
+  String appearanceSettingsPreferredDarkThemeLabel(String theme);
+
   /// No description provided for @appearanceSettingsChatWidth.
   ///
   /// In en, this message translates to:
@@ -13724,6 +13660,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Show when each message and reply was sent, and date dividers across days. Hover or click a time for the full date and time.'**
   String get appearanceSettingsMessageTimesDescription;
+
+  /// No description provided for @appearanceSettingsReplyImageBranding.
+  ///
+  /// In en, this message translates to:
+  /// **'Reply Image Branding'**
+  String get appearanceSettingsReplyImageBranding;
+
+  /// No description provided for @appearanceSettingsReplyImageBrandingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Show the BaoCode mark in the bottom-right corner when copying a reply as an image.'**
+  String get appearanceSettingsReplyImageBrandingDescription;
 
   /// A full date with year for a chat date divider: month is 1 to 12.
   ///
@@ -14222,36 +14170,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Sending Claude Code to {host}… {percent}%'**
   String remoteUploadingClaude(String host, int percent);
-
-  /// No description provided for @remoteStatusInstallingAgy.
-  ///
-  /// In en, this message translates to:
-  /// **'{kind}: {host} (installing Antigravity CLI {percent}%)'**
-  String remoteStatusInstallingAgy(String kind, String host, int percent);
-
-  /// The status bar while Antigravity CLI is installed on a host, its size not known yet (no percentage).
-  ///
-  /// In en, this message translates to:
-  /// **'{kind}: {host} (installing Antigravity CLI...)'**
-  String remoteStatusInstallingAgyUnsized(String kind, String host);
-
-  /// Shown while Antigravity CLI is installed on a remote host, size not known yet.
-  ///
-  /// In en, this message translates to:
-  /// **'Installing Antigravity CLI on {host}…'**
-  String remoteInstallingAgy(String host);
-
-  /// No description provided for @remoteInstallingAgyProgress.
-  ///
-  /// In en, this message translates to:
-  /// **'Installing Antigravity CLI on {host}… {percent}%'**
-  String remoteInstallingAgyProgress(String host, int percent);
-
-  /// The host cannot download Antigravity CLI itself: this machine downloaded it and sends it over the SSH connection.
-  ///
-  /// In en, this message translates to:
-  /// **'Sending Antigravity CLI to {host}… {percent}%'**
-  String remoteUploadingAgy(String host, int percent);
 
   /// No description provided for @remoteStatusTooltip.
   ///
@@ -17283,6 +17201,12 @@ abstract class AppLocalizations {
   /// **'Custom (drag to order)'**
   String get stashSortManual;
 
+  /// Grouping option in the stash panel sidebar: flat default list with drag ordering.
+  ///
+  /// In en, this message translates to:
+  /// **'Default'**
+  String get stashGroupingDefault;
+
   /// Sort option: the last edited stash first.
   ///
   /// In en, this message translates to:
@@ -19873,23 +19797,11 @@ abstract class AppLocalizations {
   /// **'Marked as unread'**
   String get stashNewsMarked;
 
-  /// No description provided for @stashNewsOther.
-  ///
-  /// In en, this message translates to:
-  /// **'{news} (not about you)'**
-  String stashNewsOther(String news);
-
   /// No description provided for @stashNewsSidebar.
   ///
   /// In en, this message translates to:
   /// **'{count, plural, =1{1 update about you} other{{count} updates about you}}'**
   String stashNewsSidebar(int count);
-
-  /// No description provided for @stashFilterAllNews.
-  ///
-  /// In en, this message translates to:
-  /// **'Any updates'**
-  String get stashFilterAllNews;
 
   /// No description provided for @stashMarkSeen.
   ///
@@ -23767,6 +23679,12 @@ abstract class AppLocalizations {
   /// **'How much of the plan\'s limits Claude Code\'s own models took in this time, from the limits as they stood after each call.'**
   String get ustatQuotaDetail;
 
+  /// No description provided for @ustatNextResetAt.
+  ///
+  /// In en, this message translates to:
+  /// **'Next reset: {value}'**
+  String ustatNextResetAt(String value);
+
   /// No description provided for @ustatQuotaFiveHour.
   ///
   /// In en, this message translates to:
@@ -27578,6 +27496,1266 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).'**
   String get generalSettingsAutoGuessEncodingDescription;
+
+  /// No description provided for @claudeSettingsGuardTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Claude Code Settings Were Modified'**
+  String get claudeSettingsGuardTitle;
+
+  /// No description provided for @claudeSettingsGuardLead.
+  ///
+  /// In en, this message translates to:
+  /// **'External takeover or override entries were found in your Claude Code settings file. Modifying this file directly (or letting third-party tools take it over) can cause context size, model, or reasoning options to stop working.'**
+  String get claudeSettingsGuardLead;
+
+  /// No description provided for @claudeSettingsGuardSourceNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Likely written by {source}. Manage upstreams in BaoCode\'s Settings → Models instead of modifying Claude Code\'s configuration file.'**
+  String claudeSettingsGuardSourceNote(String source);
+
+  /// No description provided for @claudeSettingsGuardGuidance.
+  ///
+  /// In en, this message translates to:
+  /// **'Avoid modifying Claude Code\'s configuration file directly. Add and switch custom upstreams in BaoCode\'s Settings → Models instead.'**
+  String get claudeSettingsGuardGuidance;
+
+  /// No description provided for @claudeSettingsGuardBackupNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Restoring defaults backs up the current file to settings.json.bak first and removes only the takeover and override entries above, keeping your plugins, permissions, hooks, and other settings intact.'**
+  String get claudeSettingsGuardBackupNote;
+
+  /// No description provided for @claudeSettingsGuardKindGateway.
+  ///
+  /// In en, this message translates to:
+  /// **'Gateway & auth takeover'**
+  String get claudeSettingsGuardKindGateway;
+
+  /// No description provided for @claudeSettingsGuardKindModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Model & picker takeover'**
+  String get claudeSettingsGuardKindModel;
+
+  /// No description provided for @claudeSettingsGuardKindBehavior.
+  ///
+  /// In en, this message translates to:
+  /// **'Context & reasoning override'**
+  String get claudeSettingsGuardKindBehavior;
+
+  /// No description provided for @claudeSettingsGuardRestore.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore Defaults'**
+  String get claudeSettingsGuardRestore;
+
+  /// No description provided for @claudeSettingsGuardOpenModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Model Settings'**
+  String get claudeSettingsGuardOpenModels;
+
+  /// No description provided for @claudeSettingsGuardIgnore.
+  ///
+  /// In en, this message translates to:
+  /// **'Ignore'**
+  String get claudeSettingsGuardIgnore;
+
+  /// No description provided for @claudeSettingsGuardRestoreFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not restore defaults: {error}'**
+  String claudeSettingsGuardRestoreFailed(String error);
+
+  /// No description provided for @claudeSettingsGuardBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 external override found in ~/.claude/settings.json, which may interfere with model or context choices.} other{{count} external overrides found in ~/.claude/settings.json, which may interfere with model or context choices.}}'**
+  String claudeSettingsGuardBanner(int count);
+
+  /// No description provided for @claudeSettingsGuardReview.
+  ///
+  /// In en, this message translates to:
+  /// **'Review & Restore'**
+  String get claudeSettingsGuardReview;
+
+  /// No description provided for @claudeSettingsGuardReviewEnv.
+  ///
+  /// In en, this message translates to:
+  /// **'View'**
+  String get claudeSettingsGuardReviewEnv;
+
+  /// No description provided for @claudeSettingsGuardEnvTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'System / shell environment variables'**
+  String get claudeSettingsGuardEnvTitle;
+
+  /// No description provided for @claudeSettingsGuardEnvNote.
+  ///
+  /// In en, this message translates to:
+  /// **'The entries above come from your OS or shell environment (such as Windows user/system environment variables or shell profiles). BaoCode cannot remove them automatically—remove them manually and restart BaoCode.'**
+  String get claudeSettingsGuardEnvNote;
+
+  /// No description provided for @claudeSettingsGuardEnvBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 external override found in system/shell environment variables, which may interfere with Claude Code.} other{{count} external overrides found in system/shell environment variables, which may interfere with Claude Code.}}'**
+  String claudeSettingsGuardEnvBanner(int count);
+
+  /// No description provided for @claudeSettingsGuardBannerBoth.
+  ///
+  /// In en, this message translates to:
+  /// **'{fileCount} in ~/.claude/settings.json and {envCount} in system environment variables may interfere with model or context choices.'**
+  String claudeSettingsGuardBannerBoth(int fileCount, int envCount);
+
+  /// No description provided for @remoteFilterConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Config'**
+  String get remoteFilterConfig;
+
+  /// No description provided for @remoteGitHostsCollapsed.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 Git host hidden} other{{count} Git hosts hidden}}'**
+  String remoteGitHostsCollapsed(int count);
+
+  /// No description provided for @remoteSourceConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'From ~/.ssh/config'**
+  String get remoteSourceConfig;
+
+  /// No description provided for @remoteSourceWsl.
+  ///
+  /// In en, this message translates to:
+  /// **'WSL Distribution'**
+  String get remoteSourceWsl;
+
+  /// No description provided for @remoteConfigManagedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection address and credentials are managed in ~/.ssh/config.'**
+  String get remoteConfigManagedHint;
+
+  /// No description provided for @remoteWslHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connects directly to this local WSL distribution without SSH credentials.'**
+  String get remoteWslHint;
+
+  /// No description provided for @remoteOpenSshConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Open ~/.ssh/config'**
+  String get remoteOpenSshConfig;
+
+  /// No description provided for @remoteDialogShortcutHint.
+  ///
+  /// In en, this message translates to:
+  /// **'↑↓ Switch · ↵ Connect'**
+  String get remoteDialogShortcutHint;
+
+  /// No description provided for @modelPickerBuiltin.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in'**
+  String get modelPickerBuiltin;
+
+  /// No description provided for @modelPickerManagePlugins.
+  ///
+  /// In en, this message translates to:
+  /// **'Manage Plugins…'**
+  String get modelPickerManagePlugins;
+
+  /// No description provided for @modelPickerDefaultModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Default'**
+  String get modelPickerDefaultModel;
+
+  /// No description provided for @modelPickerLoadingModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading models…'**
+  String get modelPickerLoadingModels;
+
+  /// No description provided for @modelPickerConfigurePlugin.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure plugin…'**
+  String get modelPickerConfigurePlugin;
+
+  /// No description provided for @pluginsInstallButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Install plugin'**
+  String get pluginsInstallButton;
+
+  /// No description provided for @pluginsUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugins are only available on the desktop app.'**
+  String get pluginsUnsupported;
+
+  /// No description provided for @pluginsSectionInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed'**
+  String get pluginsSectionInstalled;
+
+  /// No description provided for @pluginsSectionExtensions.
+  ///
+  /// In en, this message translates to:
+  /// **'Claude Code Extensions'**
+  String get pluginsSectionExtensions;
+
+  /// No description provided for @pluginsSectionAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Available'**
+  String get pluginsSectionAvailable;
+
+  /// No description provided for @pluginsEmptyInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'No plugins installed yet.'**
+  String get pluginsEmptyInstalled;
+
+  /// No description provided for @pluginsEmptyDetailTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Select a plugin'**
+  String get pluginsEmptyDetailTitle;
+
+  /// No description provided for @pluginsEmptyDetailHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Pick a plugin from the list to inspect or configure it, or install one from GitHub, npm, or a local folder.'**
+  String get pluginsEmptyDetailHint;
+
+  /// No description provided for @pluginsCatalogLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading available plugins…'**
+  String get pluginsCatalogLoading;
+
+  /// No description provided for @pluginsCatalogEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No plugins available right now.'**
+  String get pluginsCatalogEmpty;
+
+  /// No description provided for @pluginsNoMatches.
+  ///
+  /// In en, this message translates to:
+  /// **'No plugins match your search.'**
+  String get pluginsNoMatches;
+
+  /// No description provided for @pluginsSourceOfficial.
+  ///
+  /// In en, this message translates to:
+  /// **'Official'**
+  String get pluginsSourceOfficial;
+
+  /// No description provided for @pluginsSourceGitHub.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub'**
+  String get pluginsSourceGitHub;
+
+  /// No description provided for @pluginsSourceNpm.
+  ///
+  /// In en, this message translates to:
+  /// **'npm'**
+  String get pluginsSourceNpm;
+
+  /// No description provided for @pluginsSourceLocalLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Local link'**
+  String get pluginsSourceLocalLink;
+
+  /// No description provided for @pluginsSourceLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'Local'**
+  String get pluginsSourceLocal;
+
+  /// No description provided for @pluginsCliReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready'**
+  String get pluginsCliReady;
+
+  /// No description provided for @pluginsCliNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'CLI not found'**
+  String get pluginsCliNotFound;
+
+  /// No description provided for @pluginsCliSectionHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'CLI Status & Setup'**
+  String get pluginsCliSectionHeading;
+
+  /// No description provided for @pluginsCliInstallLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Install command'**
+  String get pluginsCliInstallLabel;
+
+  /// No description provided for @pluginsCliExecutable.
+  ///
+  /// In en, this message translates to:
+  /// **'Executable: {path}'**
+  String pluginsCliExecutable(String path);
+
+  /// No description provided for @pluginsCliOpenHomepage.
+  ///
+  /// In en, this message translates to:
+  /// **'Open homepage'**
+  String get pluginsCliOpenHomepage;
+
+  /// No description provided for @pluginsCliLoginHintLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in'**
+  String get pluginsCliLoginHintLabel;
+
+  /// No description provided for @pluginsHealthReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Healthy'**
+  String get pluginsHealthReady;
+
+  /// No description provided for @pluginsHealthStarting.
+  ///
+  /// In en, this message translates to:
+  /// **'Starting'**
+  String get pluginsHealthStarting;
+
+  /// No description provided for @pluginsHealthIdle.
+  ///
+  /// In en, this message translates to:
+  /// **'Idle'**
+  String get pluginsHealthIdle;
+
+  /// No description provided for @pluginsHealthFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Error'**
+  String get pluginsHealthFailed;
+
+  /// No description provided for @pluginsToggleSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable {name}'**
+  String pluginsToggleSemantic(String name);
+
+  /// No description provided for @pluginsConfigHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Configuration'**
+  String get pluginsConfigHeading;
+
+  /// No description provided for @pluginsConfigSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved'**
+  String get pluginsConfigSaved;
+
+  /// No description provided for @pluginsConfigInvalidNumber.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be a valid number.'**
+  String pluginsConfigInvalidNumber(String field);
+
+  /// No description provided for @pluginsConfigSelectPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Select…'**
+  String get pluginsConfigSelectPlaceholder;
+
+  /// No description provided for @pluginsSecretSavedPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved — leave blank to keep'**
+  String get pluginsSecretSavedPlaceholder;
+
+  /// No description provided for @pluginsSecretClearedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Will be removed on save'**
+  String get pluginsSecretClearedHint;
+
+  /// No description provided for @pluginsSecretClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get pluginsSecretClear;
+
+  /// No description provided for @pluginsActionCheckStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Check status'**
+  String get pluginsActionCheckStatus;
+
+  /// No description provided for @pluginsActionCheckingStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking status…'**
+  String get pluginsActionCheckingStatus;
+
+  /// No description provided for @pluginsActionReload.
+  ///
+  /// In en, this message translates to:
+  /// **'Reload'**
+  String get pluginsActionReload;
+
+  /// No description provided for @pluginsActionReloading.
+  ///
+  /// In en, this message translates to:
+  /// **'Reloading…'**
+  String get pluginsActionReloading;
+
+  /// No description provided for @pluginsActionUpdate.
+  ///
+  /// In en, this message translates to:
+  /// **'Update'**
+  String get pluginsActionUpdate;
+
+  /// No description provided for @pluginsActionUpdating.
+  ///
+  /// In en, this message translates to:
+  /// **'Updating…'**
+  String get pluginsActionUpdating;
+
+  /// No description provided for @pluginsActionLogs.
+  ///
+  /// In en, this message translates to:
+  /// **'Logs'**
+  String get pluginsActionLogs;
+
+  /// No description provided for @pluginsActionUninstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Uninstall'**
+  String get pluginsActionUninstall;
+
+  /// No description provided for @pluginsActionUninstalling.
+  ///
+  /// In en, this message translates to:
+  /// **'Uninstalling…'**
+  String get pluginsActionUninstalling;
+
+  /// No description provided for @pluginsCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied'**
+  String get pluginsCopied;
+
+  /// No description provided for @pluginsProtocolAcp.
+  ///
+  /// In en, this message translates to:
+  /// **'ACP'**
+  String get pluginsProtocolAcp;
+
+  /// No description provided for @pluginsProtocolNative.
+  ///
+  /// In en, this message translates to:
+  /// **'Native'**
+  String get pluginsProtocolNative;
+
+  /// No description provided for @pluginsCapabilitiesHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Capabilities'**
+  String get pluginsCapabilitiesHeading;
+
+  /// No description provided for @pluginsInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Install'**
+  String get pluginsInstall;
+
+  /// No description provided for @pluginsInstalling.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing…'**
+  String get pluginsInstalling;
+
+  /// No description provided for @pluginsStageRuntime.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing runtime…'**
+  String get pluginsStageRuntime;
+
+  /// No description provided for @pluginsStageFetching.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading plugin…'**
+  String get pluginsStageFetching;
+
+  /// No description provided for @pluginsStageExtracting.
+  ///
+  /// In en, this message translates to:
+  /// **'Extracting files…'**
+  String get pluginsStageExtracting;
+
+  /// No description provided for @pluginsStageDependencies.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing dependencies…'**
+  String get pluginsStageDependencies;
+
+  /// No description provided for @pluginsStageInstalling.
+  ///
+  /// In en, this message translates to:
+  /// **'Finalizing installation…'**
+  String get pluginsStageInstalling;
+
+  /// No description provided for @pluginsStageDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Done'**
+  String get pluginsStageDone;
+
+  /// No description provided for @pluginsRuntimeError.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugin runtime could not be prepared.'**
+  String get pluginsRuntimeError;
+
+  /// No description provided for @pluginsErrorGeneric.
+  ///
+  /// In en, this message translates to:
+  /// **'Something went wrong. Please try again.'**
+  String get pluginsErrorGeneric;
+
+  /// No description provided for @pluginsInstallDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Install Plugin'**
+  String get pluginsInstallDialogTitle;
+
+  /// No description provided for @pluginsInstallSourceLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugin source'**
+  String get pluginsInstallSourceLabel;
+
+  /// No description provided for @pluginsInstallSourcePlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'github:owner/repo, npm:pkg, or /path/to/plugin'**
+  String get pluginsInstallSourcePlaceholder;
+
+  /// No description provided for @pluginsInstallSourceHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Supports GitHub URLs (including /tree/<ref>/<subdir>), github:owner/repo[/subdir][#ref], npm:package, and local folders.'**
+  String get pluginsInstallSourceHint;
+
+  /// No description provided for @pluginsInstallBrowseFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose folder…'**
+  String get pluginsInstallBrowseFolder;
+
+  /// No description provided for @pluginsConfigBrowseFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose file…'**
+  String get pluginsConfigBrowseFile;
+
+  /// No description provided for @pluginsInstallSourceSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Source: {source}'**
+  String pluginsInstallSourceSummary(String source);
+
+  /// No description provided for @pluginsInstallLinkLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'Link local folder (for development)'**
+  String get pluginsInstallLinkLocal;
+
+  /// No description provided for @pluginsInstallUntrustedWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'This plugin will run on your computer with your current user permissions. Automatic install scripts are disabled. Only install plugins from sources you trust.'**
+  String get pluginsInstallUntrustedWarning;
+
+  /// No description provided for @pluginsInstallTrustCheckbox.
+  ///
+  /// In en, this message translates to:
+  /// **'I trust this source'**
+  String get pluginsInstallTrustCheckbox;
+
+  /// No description provided for @pluginsInstallTrustAndInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Trust & Install'**
+  String get pluginsInstallTrustAndInstall;
+
+  /// No description provided for @pluginsLogsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} Logs'**
+  String pluginsLogsTitle(String name);
+
+  /// No description provided for @pluginsLogsEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No logs have been recorded for this plugin yet.'**
+  String get pluginsLogsEmpty;
+
+  /// No description provided for @pluginsUninstallTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Uninstall {name}?'**
+  String pluginsUninstallTitle(String name);
+
+  /// No description provided for @pluginsUninstallBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Removes {name} and stops its running process if active.'**
+  String pluginsUninstallBody(String name);
+
+  /// No description provided for @pluginsUninstallLinkedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlinks {name} and stops its running process if active. Your source folder on disk will not be deleted.'**
+  String pluginsUninstallLinkedBody(String name);
+
+  /// No description provided for @pluginsUninstallDeleteData.
+  ///
+  /// In en, this message translates to:
+  /// **'Also remove plugin data and saved settings'**
+  String get pluginsUninstallDeleteData;
+
+  /// No description provided for @pluginsClose.
+  ///
+  /// In en, this message translates to:
+  /// **'Close Plugins'**
+  String get pluginsClose;
+
+  /// No description provided for @pluginsCreateWithChat.
+  ///
+  /// In en, this message translates to:
+  /// **'Build with Chat'**
+  String get pluginsCreateWithChat;
+
+  /// No description provided for @pluginsCreatePrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Help me build and connect a new BaoCode plugin for '**
+  String get pluginsCreatePrompt;
+
+  /// No description provided for @pluginsSearchPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Search plugins…'**
+  String get pluginsSearchPlaceholder;
+
+  /// No description provided for @pluginsRemoteOnlyNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Showing Claude Code extensions on this remote host. Agent plugins are managed on this computer.'**
+  String get pluginsRemoteOnlyNote;
+
+  /// No description provided for @pluginsEmptyWelcomeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Extend BaoCode with plugins'**
+  String get pluginsEmptyWelcomeTitle;
+
+  /// No description provided for @pluginsEmptyWelcomeBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Pick a plugin from the list to inspect or install it, add one from GitHub, npm, or a local folder, or build your own in chat.'**
+  String get pluginsEmptyWelcomeBody;
+
+  /// No description provided for @pluginsSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in'**
+  String get pluginsSignIn;
+
+  /// No description provided for @pluginsPromptConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm'**
+  String get pluginsPromptConfirm;
+
+  /// No description provided for @pluginsPromptShowSecret.
+  ///
+  /// In en, this message translates to:
+  /// **'Show'**
+  String get pluginsPromptShowSecret;
+
+  /// No description provided for @pluginsPromptHideSecret.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide'**
+  String get pluginsPromptHideSecret;
+
+  /// No description provided for @pluginsStatusHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Status'**
+  String get pluginsStatusHeading;
+
+  /// No description provided for @pluginsStatusLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading status…'**
+  String get pluginsStatusLoading;
+
+  /// No description provided for @pluginsStatusEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No status reported yet.'**
+  String get pluginsStatusEmpty;
+
+  /// No description provided for @pluginsStatusUpdatedAt.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated {time}'**
+  String pluginsStatusUpdatedAt(String time);
+
+  /// No description provided for @pluginsQuotaEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No usage data yet.'**
+  String get pluginsQuotaEmpty;
+
+  /// No description provided for @pluginsQuotaRemaining.
+  ///
+  /// In en, this message translates to:
+  /// **'{percent}% left'**
+  String pluginsQuotaRemaining(int percent);
+
+  /// No description provided for @pluginsQuotaResets.
+  ///
+  /// In en, this message translates to:
+  /// **'Resets {time}'**
+  String pluginsQuotaResets(String time);
+
+  /// No description provided for @pluginsActionsHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Actions'**
+  String get pluginsActionsHeading;
+
+  /// No description provided for @pluginsActionRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Running…'**
+  String get pluginsActionRunning;
+
+  /// No description provided for @pluginsActionConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm {action}'**
+  String pluginsActionConfirmTitle(String action);
+
+  /// No description provided for @pluginsActionCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Action cancelled.'**
+  String get pluginsActionCancelled;
+
+  /// No description provided for @pluginsActionFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Action failed.'**
+  String get pluginsActionFailed;
+
+  /// No description provided for @pluginsBundledHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Included'**
+  String get pluginsBundledHeading;
+
+  /// No description provided for @pluginsBundledSkills.
+  ///
+  /// In en, this message translates to:
+  /// **'Skills'**
+  String get pluginsBundledSkills;
+
+  /// No description provided for @pluginsBundledMcpServers.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 MCP server} other{{count} MCP servers}}'**
+  String pluginsBundledMcpServers(int count);
+
+  /// No description provided for @pluginsConfigOtherGroup.
+  ///
+  /// In en, this message translates to:
+  /// **'General'**
+  String get pluginsConfigOtherGroup;
+
+  /// No description provided for @pluginsRemoteSupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote'**
+  String get pluginsRemoteSupported;
+
+  /// No description provided for @pluginsCapSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Multi-agent swarm'**
+  String get pluginsCapSwarm;
+
+  /// No description provided for @pluginsCapSubagents.
+  ///
+  /// In en, this message translates to:
+  /// **'Subagents'**
+  String get pluginsCapSubagents;
+
+  /// No description provided for @pluginsCapQuota.
+  ///
+  /// In en, this message translates to:
+  /// **'Quota'**
+  String get pluginsCapQuota;
+
+  /// No description provided for @pluginsCapAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Multi-account'**
+  String get pluginsCapAccounts;
+
+  /// No description provided for @pluginsAccountUse.
+  ///
+  /// In en, this message translates to:
+  /// **'Use'**
+  String get pluginsAccountUse;
+
+  /// No description provided for @pluginsAccountActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Active'**
+  String get pluginsAccountActive;
+
+  /// No description provided for @pluginsAccountRenameTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename account'**
+  String get pluginsAccountRenameTitle;
+
+  /// No description provided for @pluginsAccountRenamePlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Account label'**
+  String get pluginsAccountRenamePlaceholder;
+
+  /// No description provided for @pluginsAccountMoveUp.
+  ///
+  /// In en, this message translates to:
+  /// **'Move up'**
+  String get pluginsAccountMoveUp;
+
+  /// No description provided for @pluginsAccountMoveDown.
+  ///
+  /// In en, this message translates to:
+  /// **'Move down'**
+  String get pluginsAccountMoveDown;
+
+  /// No description provided for @pluginsAccountRemoveConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove account \"{label}\"? Its stored credentials in BaoCode will be deleted.'**
+  String pluginsAccountRemoveConfirm(String label);
+
+  /// No description provided for @pluginsCapAuxiliary.
+  ///
+  /// In en, this message translates to:
+  /// **'Auxiliary prompts'**
+  String get pluginsCapAuxiliary;
+
+  /// No description provided for @pluginsCapRemote.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote hosts'**
+  String get pluginsCapRemote;
+
+  /// No description provided for @pluginsCapAuth.
+  ///
+  /// In en, this message translates to:
+  /// **'Authentication'**
+  String get pluginsCapAuth;
+
+  /// No description provided for @pluginsCapActions.
+  ///
+  /// In en, this message translates to:
+  /// **'Actions'**
+  String get pluginsCapActions;
+
+  /// No description provided for @pluginsCapStatusPanel.
+  ///
+  /// In en, this message translates to:
+  /// **'Status panel'**
+  String get pluginsCapStatusPanel;
+
+  /// No description provided for @pluginsCapSkills.
+  ///
+  /// In en, this message translates to:
+  /// **'Included skills'**
+  String get pluginsCapSkills;
+
+  /// No description provided for @pluginsCapMcpServers.
+  ///
+  /// In en, this message translates to:
+  /// **'Included MCP servers'**
+  String get pluginsCapMcpServers;
+
+  /// No description provided for @pluginsCapClaudeStream.
+  ///
+  /// In en, this message translates to:
+  /// **'Stream passthrough'**
+  String get pluginsCapClaudeStream;
+
+  /// No description provided for @pluginsCapModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Models'**
+  String get pluginsCapModel;
+
+  /// No description provided for @pluginsCapMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Modes'**
+  String get pluginsCapMode;
+
+  /// No description provided for @pluginsCapPermission.
+  ///
+  /// In en, this message translates to:
+  /// **'Permissions'**
+  String get pluginsCapPermission;
+
+  /// No description provided for @pluginsCapEffort.
+  ///
+  /// In en, this message translates to:
+  /// **'Reasoning effort'**
+  String get pluginsCapEffort;
+
+  /// No description provided for @pluginsCapContextSize.
+  ///
+  /// In en, this message translates to:
+  /// **'Context size'**
+  String get pluginsCapContextSize;
+
+  /// No description provided for @pluginsCapFast.
+  ///
+  /// In en, this message translates to:
+  /// **'Fast mode'**
+  String get pluginsCapFast;
+
+  /// No description provided for @pluginsCapCommands.
+  ///
+  /// In en, this message translates to:
+  /// **'Slash commands'**
+  String get pluginsCapCommands;
+
+  /// No description provided for @pluginsCapSuggestFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'File mentions'**
+  String get pluginsCapSuggestFiles;
+
+  /// No description provided for @pluginsCapContext.
+  ///
+  /// In en, this message translates to:
+  /// **'Context usage'**
+  String get pluginsCapContext;
+
+  /// No description provided for @pluginsCapUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Usage'**
+  String get pluginsCapUsage;
+
+  /// No description provided for @pluginsCapUsageLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Usage limits'**
+  String get pluginsCapUsageLimit;
+
+  /// No description provided for @pluginsCapBackgroundTasks.
+  ///
+  /// In en, this message translates to:
+  /// **'Background tasks'**
+  String get pluginsCapBackgroundTasks;
+
+  /// No description provided for @pluginsCapQueue.
+  ///
+  /// In en, this message translates to:
+  /// **'Message queue'**
+  String get pluginsCapQueue;
+
+  /// No description provided for @pluginsCapRevertChanges.
+  ///
+  /// In en, this message translates to:
+  /// **'Revert changes'**
+  String get pluginsCapRevertChanges;
+
+  /// No description provided for @pluginsCapWatchEdits.
+  ///
+  /// In en, this message translates to:
+  /// **'File edits'**
+  String get pluginsCapWatchEdits;
+
+  /// No description provided for @pluginsCapRewind.
+  ///
+  /// In en, this message translates to:
+  /// **'Rewind'**
+  String get pluginsCapRewind;
+
+  /// No description provided for @pluginsCapFork.
+  ///
+  /// In en, this message translates to:
+  /// **'Fork session'**
+  String get pluginsCapFork;
+
+  /// No description provided for @pluginsCapRename.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename session'**
+  String get pluginsCapRename;
+
+  /// No description provided for @pluginsCapImages.
+  ///
+  /// In en, this message translates to:
+  /// **'Images'**
+  String get pluginsCapImages;
+
+  /// No description provided for @pluginsCapLoadHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Session history'**
+  String get pluginsCapLoadHistory;
+
+  /// No description provided for @pluginsCapMcp.
+  ///
+  /// In en, this message translates to:
+  /// **'MCP servers'**
+  String get pluginsCapMcp;
+
+  /// No description provided for @pluginsCapConfirmModelSwitch.
+  ///
+  /// In en, this message translates to:
+  /// **'Model switch prompt'**
+  String get pluginsCapConfirmModelSwitch;
+
+  /// No description provided for @pluginsCapModelFallback.
+  ///
+  /// In en, this message translates to:
+  /// **'Model fallback'**
+  String get pluginsCapModelFallback;
+
+  /// No description provided for @pluginsCapStartPlans.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan mode'**
+  String get pluginsCapStartPlans;
+
+  /// No description provided for @pluginsCapCatalog.
+  ///
+  /// In en, this message translates to:
+  /// **'Sessions'**
+  String get pluginsCapCatalog;
+
+  /// No description provided for @pluginsFilterAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get pluginsFilterAll;
+
+  /// No description provided for @pluginsFilterEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Enabled'**
+  String get pluginsFilterEnabled;
+
+  /// No description provided for @pluginsFilterAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Available'**
+  String get pluginsFilterAvailable;
+
+  /// No description provided for @pluginsSectionEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Enabled'**
+  String get pluginsSectionEnabled;
+
+  /// No description provided for @pluginsEmptyEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'No plugins enabled yet.'**
+  String get pluginsEmptyEnabled;
+
+  /// No description provided for @pluginsClearSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear search'**
+  String get pluginsClearSearch;
+
+  /// No description provided for @pluginsCliPrerequisites.
+  ///
+  /// In en, this message translates to:
+  /// **'Prerequisites'**
+  String get pluginsCliPrerequisites;
+
+  /// No description provided for @pluginsCliToolHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Command-line tool'**
+  String get pluginsCliToolHeading;
+
+  /// No description provided for @pluginsCliMissingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{binary} not found'**
+  String pluginsCliMissingTitle(String binary);
+
+  /// No description provided for @pluginsCliRecheck.
+  ///
+  /// In en, this message translates to:
+  /// **'Recheck'**
+  String get pluginsCliRecheck;
+
+  /// No description provided for @pluginsCliSetupGuide.
+  ///
+  /// In en, this message translates to:
+  /// **'Install & sign-in guide'**
+  String get pluginsCliSetupGuide;
+
+  /// No description provided for @pluginsAdvancedHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Advanced options'**
+  String get pluginsAdvancedHeading;
+
+  /// No description provided for @pluginsAdvancedCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 option} other{{count} options}}'**
+  String pluginsAdvancedCount(int count);
+
+  /// No description provided for @pluginsMoreInfoHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'More info'**
+  String get pluginsMoreInfoHeading;
+
+  /// No description provided for @pluginsInfoVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Version'**
+  String get pluginsInfoVersion;
+
+  /// No description provided for @pluginsInfoSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Source'**
+  String get pluginsInfoSource;
+
+  /// No description provided for @pluginsInfoHomepage.
+  ///
+  /// In en, this message translates to:
+  /// **'Homepage'**
+  String get pluginsInfoHomepage;
+
+  /// No description provided for @pluginsDefaultPathHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Defaults to searching PATH'**
+  String get pluginsDefaultPathHint;
+
+  /// No description provided for @pluginsInstallSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Install {name}'**
+  String pluginsInstallSemantic(String name);
+
+  /// No description provided for @pluginsEnabledMissingCliToast.
+  ///
+  /// In en, this message translates to:
+  /// **'Enabled {name}, {binary} not found'**
+  String pluginsEnabledMissingCliToast(String name, String binary);
+
+  /// No description provided for @pluginsToastConfigure.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure'**
+  String get pluginsToastConfigure;
+
+  /// No description provided for @pluginsToastInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed {name}'**
+  String pluginsToastInstalled(String name);
+
+  /// No description provided for @pluginsToastUninstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Uninstalled {name}'**
+  String pluginsToastUninstalled(String name);
+
+  /// No description provided for @pluginsSandboxDangerHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Allows reading or writing outside the workspace and running commands without restrictions.'**
+  String get pluginsSandboxDangerHint;
+
+  /// No description provided for @customizeSearchKind.
+  ///
+  /// In en, this message translates to:
+  /// **'Search {kind}…'**
+  String customizeSearchKind(String kind);
+
+  /// No description provided for @customizeSaveIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Save in'**
+  String get customizeSaveIn;
+
+  /// No description provided for @customizeReadOnlyShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Read only'**
+  String get customizeReadOnlyShort;
+
+  /// No description provided for @mcpConnectionHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection'**
+  String get mcpConnectionHeading;
+
+  /// No description provided for @mcpToolsHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Tools'**
+  String get mcpToolsHeading;
+
+  /// No description provided for @stashResetFilters.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get stashResetFilters;
+
+  /// No description provided for @stashListHint.
+  ///
+  /// In en, this message translates to:
+  /// **'{modifier}-click to select multiple · Click status to mark done · Drag to reference'**
+  String stashListHint(String modifier);
 }
 
 class _AppLocalizationsDelegate
@@ -27591,7 +28769,7 @@ class _AppLocalizationsDelegate
 
   @override
   bool isSupported(Locale locale) =>
-      <String>['en', 'zh'].contains(locale.languageCode);
+      <String>['en', 'vi', 'zh'].contains(locale.languageCode);
 
   @override
   bool shouldReload(_AppLocalizationsDelegate old) => false;
@@ -27602,6 +28780,8 @@ AppLocalizations lookupAppLocalizations(Locale locale) {
   switch (locale.languageCode) {
     case 'en':
       return AppLocalizationsEn();
+    case 'vi':
+      return AppLocalizationsVi();
     case 'zh':
       return AppLocalizationsZh();
   }

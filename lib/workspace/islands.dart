@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
@@ -7,6 +8,8 @@ import 'package:flutter/rendering.dart' show RenderProxyBox;
 
 import '../ide/ide_modern_ui.dart';
 import '../theme/app_theme.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart';
 
 /// The window's parts as islands: cards of the editor's color on the
@@ -18,7 +21,7 @@ abstract final class Islands {
   static const gap = 6.0;
 
   /// A card's corners.
-  static const radius = 12.0;
+  static const radius = 16.0;
 
   /// What is on a card from its edges: its toolbar, its input, its
   /// buttons; the composer from the conversation's.
@@ -107,6 +110,7 @@ class Island extends StatelessWidget {
     required this.color,
     this.borderColor,
     this.topLeft = Islands.radius,
+    this.cardLink,
     required this.child,
   });
 
@@ -119,6 +123,11 @@ class Island extends StatelessWidget {
   /// edge, the first of which goes straight down into it (see
   /// [IslandTab.atStart], [IslandCornerRadius]).
   final double topLeft;
+
+  /// Link shared with the tabs directly above this card (see [IslandCorner])
+  /// so the active tab aligns its optical top aura with the card and opens a
+  /// gap in the card's top rim where the tab foot joins it.
+  final IslandCardLink? cardLink;
   final Widget child;
 
   static BorderRadius radiusOf({required double topLeft}) => BorderRadius.only(
@@ -132,6 +141,27 @@ class Island extends StatelessWidget {
   Widget build(BuildContext context) {
     if (!Islands.on(context)) return ColoredBox(color: color, child: child);
     final radius = radiusOf(topLeft: topLeft);
+    final style = ThemeSurfaceStyle.current;
+    if (style != null) {
+      final hasSync = OpticalSyncScope.maybeOf(context) != null;
+      final surface = OpticalHoverRim(
+        scale: SpecularScale.surface,
+        borderRadius: radius,
+        showStaticRim: true,
+        showTopHighlight: true,
+        outsetShadows: style.elev3Shadows,
+        syncWithScope: hasSync,
+        topBorderGap: cardLink?.tabFoot,
+        child: ClipRRect(
+          borderRadius: radius,
+          child: OpticalCardSurface(style: style, frosted: true, child: child),
+        ),
+      );
+      if (cardLink case final link?) {
+        return _IslandCardBinder(link: link, child: surface);
+      }
+      return surface;
+    }
     return DecoratedBox(
       // The outline over what is in it, at its edge.
       position: DecorationPosition.foreground,
@@ -175,17 +205,20 @@ class IslandTabbedCard extends StatefulWidget {
 }
 
 class _IslandTabbedCardState extends State<IslandTabbedCard> {
-  final _square = ValueNotifier(false);
+  final _link = IslandCardLink();
 
   @override
   void dispose() {
-    _square.dispose();
+    _link.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => IslandCorner(
-    square: _square,
+  Widget build(BuildContext context) => OpticalSyncScope(child: _buildCard());
+
+  Widget _buildCard() => IslandCorner(
+    square: _link.square,
+    link: _link,
     child: Stack(
       fit: StackFit.expand,
       children: [
@@ -193,10 +226,11 @@ class _IslandTabbedCardState extends State<IslandTabbedCard> {
           top: widget.tabsHeight,
           child: widget.card
               ? IslandCornerRadius(
-                  square: _square,
+                  square: _link.square,
                   builder: (context, topLeft, body) => Island(
                     color: widget.color,
                     topLeft: topLeft,
+                    cardLink: _link,
                     child: body!,
                   ),
                   child: widget.body,
@@ -216,20 +250,111 @@ class _IslandTabbedCardState extends State<IslandTabbedCard> {
   );
 }
 
+/// Shared geometry and top-rim gap link between a tabbed [Island] and the
+/// active tab above it.
+class IslandCardLink {
+  final ValueNotifier<bool> square = ValueNotifier(false);
+  final ValueNotifier<({double left, double right})?> tabFoot = ValueNotifier(
+    null,
+  );
+  GlobalKey? _cardKey;
+  Object? _footOwner;
+
+  RenderBox? get cardBox {
+    final ro = _cardKey?.currentContext?.findRenderObject();
+    return ro is RenderBox && ro.attached && ro.hasSize ? ro : null;
+  }
+
+  void bindCard(GlobalKey key) => _cardKey = key;
+
+  void unbindCard(GlobalKey key) {
+    if (identical(_cardKey, key)) _cardKey = null;
+  }
+
+  void claimFoot(Object owner, ({double left, double right}) span) {
+    _footOwner = owner;
+    if (tabFoot.value != span) tabFoot.value = span;
+  }
+
+  void releaseFoot(Object owner) {
+    if (!identical(_footOwner, owner)) return;
+    _footOwner = null;
+    try {
+      tabFoot.value = null;
+    } on FlutterError {
+      // The card went with it.
+    }
+  }
+
+  void dispose() {
+    square.dispose();
+    tabFoot.dispose();
+  }
+}
+
+class _IslandCardBinder extends StatefulWidget {
+  const _IslandCardBinder({required this.link, required this.child});
+
+  final IslandCardLink link;
+  final Widget child;
+
+  @override
+  State<_IslandCardBinder> createState() => _IslandCardBinderState();
+}
+
+class _IslandCardBinderState extends State<_IslandCardBinder> {
+  final GlobalKey _key = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.link.bindCard(_key);
+  }
+
+  @override
+  void didUpdateWidget(_IslandCardBinder oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.link, widget.link)) {
+      oldWidget.link.unbindCard(_key);
+      widget.link.bindCard(_key);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.link.unbindCard(_key);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      KeyedSubtree(key: _key, child: widget.child);
+}
+
 /// Whether the card under a strip of tabs has its top left corner square:
 /// while the tab in front is the first, flush with the card's edge, its
 /// side going straight down into the card's (see [IslandTab.atStart]).
 /// That tab says so ([IslandCornerClaim]); the card listens.
 class IslandCorner extends InheritedWidget {
-  const IslandCorner({super.key, required this.square, required super.child});
+  const IslandCorner({
+    super.key,
+    required this.square,
+    this.link,
+    required super.child,
+  });
 
   final ValueNotifier<bool> square;
+  final IslandCardLink? link;
 
   static ValueNotifier<bool>? of(BuildContext context) =>
       context.getInheritedWidgetOfExactType<IslandCorner>()?.square;
 
+  static IslandCardLink? linkOf(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<IslandCorner>()?.link;
+
   @override
-  bool updateShouldNotify(IslandCorner old) => old.square != square;
+  bool updateShouldNotify(IslandCorner old) =>
+      old.square != square || old.link != link;
 }
 
 /// [builder] given the top left corner's radius of the card under a strip
@@ -445,6 +570,32 @@ class _IslandTabState extends State<IslandTab> {
     ),
   );
 
+  Widget _surface(Widget label) {
+    final style = ThemeSurfaceStyle.current;
+    if (!widget.active) {
+      return OpticalControlSurface(
+        tier: OpticalControlTier.row,
+        hovered: _hovered,
+        margin: style != null ? const EdgeInsets.only(bottom: 3) : null,
+        borderRadius: const BorderRadius.all(Radius.circular(IslandTab.radius)),
+        child: label,
+      );
+    }
+    return IslandActiveTabPaint(
+      active: true,
+      fill: style?.cardFrostedTop ?? widget.color,
+      line: style?.tabActiveRimTop ?? Islands.border,
+      lineBottom: style?.tabActiveRimBottom,
+      flareLeft: !widget.atStart,
+      topGlowCore: style?.tabTopGlowCore,
+      topGlowFlank: style?.tabTopGlowFlank,
+      topAuraColor: style?.cardTopAuraColor,
+      specularPeak: style?.specularPeakColor,
+      specularMid: style?.specularMidColor,
+      child: label,
+    );
+  }
+
   Widget _box() => MouseRegion(
     cursor: SystemMouseCursors.click,
     onEnter: (_) => setState(() => _hovered = true),
@@ -452,21 +603,167 @@ class _IslandTabState extends State<IslandTab> {
     child: GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: widget.onTap,
-      child: CustomPaint(
-        painter: widget.active
-            ? IslandTabShape(
-                fill: widget.color,
-                line: Islands.border,
-                flareLeft: !widget.atStart,
-              )
-            : null,
-        child: widget.builder(
+      child: _surface(
+        widget.builder(
           context,
           IslandTab.foreground(active: widget.active, hovered: _hovered),
         ),
       ),
     ),
   );
+}
+
+/// Paints an active island tab with [IslandTabShape], syncing its optical aura
+/// and top-rim gap with the card below via [IslandCorner.linkOf].
+class IslandActiveTabPaint extends StatefulWidget {
+  const IslandActiveTabPaint({
+    super.key,
+    required this.active,
+    required this.fill,
+    required this.line,
+    this.lineBottom,
+    this.overhang = 1,
+    this.flareLeft = true,
+    this.topGlowCore,
+    this.topGlowFlank,
+    this.topAuraColor,
+    this.specularPeak,
+    this.specularMid,
+    required this.child,
+  });
+
+  final bool active;
+  final Color fill;
+  final Color line;
+  final Color? lineBottom;
+  final double overhang;
+  final bool flareLeft;
+  final Color? topGlowCore;
+  final Color? topGlowFlank;
+  final Color? topAuraColor;
+  final Color? specularPeak;
+  final Color? specularMid;
+  final Widget child;
+
+  @override
+  State<IslandActiveTabPaint> createState() => _IslandActiveTabPaintState();
+}
+
+class _IslandActiveTabPaintState extends State<IslandActiveTabPaint> {
+  final GlobalKey _paintKey = GlobalKey();
+  IslandCardLink? _link;
+  ({double left, double right})? _pendingFoot;
+  bool _footScheduled = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final link = IslandCorner.linkOf(context);
+    if (!identical(link, _link)) {
+      _releaseFoot();
+      _link = link;
+    }
+  }
+
+  @override
+  void didUpdateWidget(IslandActiveTabPaint oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.active && oldWidget.active) _releaseFoot();
+  }
+
+  @override
+  void dispose() {
+    _releaseFoot();
+    super.dispose();
+  }
+
+  void _releaseFoot() {
+    final link = _link;
+    if (link == null) return;
+    _pendingFoot = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      link.releaseFoot(this);
+    });
+  }
+
+  Offset? _localSyncCursor(OpticalSyncData? sync) {
+    final global = sync?.globalPointer.value;
+    if (global == null) return null;
+    final ro = _paintKey.currentContext?.findRenderObject();
+    if (ro is RenderBox && ro.attached && ro.hasSize) {
+      return ro.globalToLocal(global);
+    }
+    return null;
+  }
+
+  ({double tabLeft, double cardTop, double cardWidth})? _resolveCard() {
+    final tabBox = _paintKey.currentContext?.findRenderObject();
+    final cardBox = _link?.cardBox;
+    if (tabBox is! RenderBox || !tabBox.attached || !tabBox.hasSize) {
+      return null;
+    }
+    if (cardBox == null) return null;
+    final originInCard = tabBox.localToGlobal(Offset.zero, ancestor: cardBox);
+    return (
+      tabLeft: originInCard.dx,
+      cardTop: -originInCard.dy,
+      cardWidth: cardBox.size.width,
+    );
+  }
+
+  void _reportFoot(double left, double right) {
+    final link = _link;
+    if (link == null || !widget.active) return;
+    final span = (left: left, right: right);
+    if (link.tabFoot.value == span && _pendingFoot == null) return;
+    _pendingFoot = span;
+    if (_footScheduled) return;
+    _footScheduled = true;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        _footScheduled = false;
+        final next = _pendingFoot;
+        _pendingFoot = null;
+        if (mounted &&
+            widget.active &&
+            identical(_link, link) &&
+            next != null) {
+          link.claimFoot(this, next);
+        }
+      })
+      ..ensureVisualUpdate();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.active) return widget.child;
+    final sync = widget.topAuraColor != null
+        ? OpticalSyncScope.maybeOf(context)
+        : null;
+    return CustomPaint(
+      key: _paintKey,
+      painter: IslandTabShape(
+        fill: widget.fill,
+        line: widget.line,
+        lineBottom: widget.lineBottom,
+        overhang: widget.overhang,
+        flareLeft: widget.flareLeft,
+        topGlowCore: widget.topGlowCore,
+        topGlowFlank: widget.topGlowFlank,
+        topAuraColor: widget.topAuraColor,
+        resolveCard: widget.topAuraColor != null ? _resolveCard : null,
+        onFootMeasured: widget.topAuraColor != null ? _reportFoot : null,
+        syncRepaint: sync != null
+            ? Listenable.merge([sync.globalPointer, sync.opacity])
+            : null,
+        resolveCursor: sync != null ? () => _localSyncCursor(sync) : null,
+        resolveOpacity: sync != null ? () => sync.opacity.value : null,
+        specularPeak: widget.specularPeak,
+        specularMid: widget.specularMid,
+      ),
+      child: widget.child,
+    );
+  }
 }
 
 /// The tab in front: its box with rounded top corners, flaring at its foot
@@ -477,17 +774,41 @@ class IslandTabShape extends CustomPainter {
   IslandTabShape({
     required this.fill,
     required this.line,
+    this.seamCover,
+    this.lineBottom,
     this.overhang = 1,
     this.flareLeft = true,
-  });
+    this.topGlowCore,
+    this.topGlowFlank,
+    this.topAuraColor,
+    this.resolveCard,
+    this.onFootMeasured,
+    Listenable? syncRepaint,
+    this.resolveCursor,
+    this.resolveOpacity,
+    this.specularPeak,
+    this.specularMid,
+  }) : super(repaint: syncRepaint);
 
   final Color fill;
+  final Color? seamCover;
   final Color line;
+  final Color? lineBottom;
   final double overhang;
 
   /// Whether its foot flares out at the left too: not where the tab is
   /// flush with the card's edge, its side the card's there.
   final bool flareLeft;
+  final Color? topGlowCore;
+  final Color? topGlowFlank;
+  final Color? topAuraColor;
+  final ({double tabLeft, double cardTop, double cardWidth})? Function()?
+  resolveCard;
+  final void Function(double left, double right)? onFootMeasured;
+  final Offset? Function()? resolveCursor;
+  final double Function()? resolveOpacity;
+  final Color? specularPeak;
+  final Color? specularMid;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -525,22 +846,130 @@ class IslandTabShape extends CustomPainter {
       ..lineTo(w + f, h + overhang)
       ..lineTo(flareLeft ? -f : 0, h + overhang)
       ..close();
-    canvas.drawPath(shape, Paint()..color = fill);
-    canvas.drawPath(
-      outline,
-      Paint()
-        ..color = line
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1,
-    );
+    if (topAuraColor case final aura?) {
+      final card = resolveCard?.call();
+      if (card != null) {
+        onFootMeasured?.call(
+          flareLeft ? card.tabLeft - f + 0.5 : card.tabLeft + 1.0,
+          card.tabLeft + w + f - 0.5,
+        );
+      }
+      canvas
+        ..save()
+        ..clipPath(shape);
+      // Keep the translucent tab fill strictly above the card's top edge so
+      // it never double-composites over the frosted card surface.
+      if (card != null && card.cardTop < h + overhang) {
+        canvas.clipRect(Rect.fromLTRB(-f, 0, w + f, card.cardTop));
+      }
+      canvas.drawPath(shape, Paint()..color = fill);
+      // Paint the exact same top radial aura as OpticalCardSurface, aligned in
+      // card coordinates so the tab and card fuse with zero color step.
+      final cardW = card?.cardWidth ?? w;
+      final cx = card != null ? cardW * 0.5 - card.tabLeft : w * 0.5;
+      final cy = (card?.cardTop ?? h) - 28.0;
+      final rx = math.max(cardW * 0.66, 160.0);
+      const ry = 170.0;
+      final clear = aura.withValues(alpha: 0.0);
+      canvas
+        ..save()
+        ..translate(cx, cy)
+        ..scale(1, ry / rx)
+        ..drawRect(
+          Rect.fromCircle(center: Offset.zero, radius: rx),
+          Paint()
+            ..shader = ui.Gradient.radial(
+              Offset.zero,
+              rx,
+              [aura, clear, clear],
+              const [0.0, 0.74, 1.0],
+            ),
+        )
+        ..restore()
+        ..restore();
+    } else {
+      canvas.drawPath(shape, Paint()..color = fill);
+      if (seamCover != null && w > 4) {
+        canvas.drawRect(
+          Rect.fromLTRB(1.0, h - 0.5, w - 1.0, h + overhang + 0.5),
+          Paint()..color = seamCover!,
+        );
+      }
+    }
+    final strokePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    if (lineBottom != null) {
+      strokePaint.shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [line, lineBottom!],
+      ).createShader(Rect.fromLTWH(-f, 0, w + f * 2, h + overhang));
+    } else {
+      strokePaint.color = line;
+    }
+    canvas.drawPath(outline, strokePaint);
+
+    // Synchronized cursor-tracked specular refraction along the active tab's
+    // open-bottom contour (left, top, right + flares — zero bottom line).
+    final opacity = resolveOpacity?.call() ?? 0.0;
+    final cursor = opacity > 0.001 ? resolveCursor?.call() : null;
+    if (cursor != null && specularPeak != null && specularMid != null) {
+      final clearMid = specularMid!.withValues(alpha: 0.0);
+      canvas.drawPath(
+        outline,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.0
+          ..shader = RadialGradient(
+            center: Alignment.center,
+            radius: 0.5,
+            stops: const [0.0, 0.38, 0.74, 1.0],
+            colors: [
+              specularPeak!.withValues(alpha: 0.40 * opacity),
+              specularMid!.withValues(alpha: 0.24 * opacity),
+              clearMid,
+              clearMid,
+            ],
+          ).createShader(Rect.fromCircle(center: cursor, radius: 190.0)),
+      );
+    }
+
+    if (topGlowCore != null && topGlowFlank != null && w > r * 2 + 8) {
+      final glowRect = Rect.fromLTWH(r, 0.5, w - r * 2, 1.0);
+      canvas.drawLine(
+        Offset(r, 0.5),
+        Offset(w - r, 0.5),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.0
+          ..shader = LinearGradient(
+            stops: const [0.0, 0.22, 0.50, 0.78, 1.0],
+            colors: [
+              const Color(0x00FFFFFF),
+              topGlowFlank!,
+              topGlowCore!,
+              topGlowFlank!,
+              const Color(0x00FFFFFF),
+            ],
+          ).createShader(glowRect),
+      );
+    }
   }
 
   @override
   bool shouldRepaint(IslandTabShape old) =>
       old.fill != fill ||
+      old.seamCover != seamCover ||
       old.line != line ||
+      old.lineBottom != lineBottom ||
       old.overhang != overhang ||
-      old.flareLeft != flareLeft;
+      old.flareLeft != flareLeft ||
+      old.topGlowCore != topGlowCore ||
+      old.topGlowFlank != topGlowFlank ||
+      old.topAuraColor != topAuraColor ||
+      old.specularPeak != specularPeak ||
+      old.specularMid != specularMid;
 }
 
 /// A segment of a segmented control on a card (a panel's views): the one
@@ -586,6 +1015,33 @@ class _IslandSegmentState extends State<IslandSegment> {
     unawaited(Scrollable.ensureVisible(context));
   });
 
+  Widget _opticalBox(ThemeSurfaceStyle style) {
+    final hc = themeColors.highContrast;
+    return OpticalHoverRim(
+      scale: SpecularScale.compact,
+      borderRadius: BorderRadius.circular(Islands.controlRadius),
+      selected: widget.selected,
+      enabled: !hc,
+      showStaticRim: widget.selected,
+      showInnerTopHighlight: widget.selected || _hovered,
+      outsetShadows: widget.selected && !hc ? style.elev1Shadows : null,
+      height: IslandSegment.height,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      alignment: Alignment.center,
+      backgroundDuration: const Duration(milliseconds: 140),
+      backgroundGradient: widget.selected || _hovered
+          ? LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: widget.selected
+                  ? [style.activeTabTop, style.activeTabBottom]
+                  : [style.rowHoverTop, style.rowHoverBottom],
+            )
+          : null,
+      child: widget.child,
+    );
+  }
+
   @override
   Widget build(BuildContext context) => MouseRegion(
     cursor: SystemMouseCursors.click,
@@ -595,19 +1051,22 @@ class _IslandSegmentState extends State<IslandSegment> {
       behavior: HitTestBehavior.opaque,
       onTap: widget.onTap,
       child: Center(
-        child: Container(
-          height: IslandSegment.height,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: Islands.segmentFill(
-              selected: widget.selected,
-              hovered: _hovered,
+        child: switch (ThemeSurfaceStyle.current) {
+          final style? => _opticalBox(style),
+          null => Container(
+            height: IslandSegment.height,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: Islands.segmentFill(
+                selected: widget.selected,
+                hovered: _hovered,
+              ),
+              borderRadius: BorderRadius.circular(Islands.controlRadius),
             ),
-            borderRadius: BorderRadius.circular(Islands.controlRadius),
+            child: widget.child,
           ),
-          child: widget.child,
-        ),
+        },
       ),
     ),
   );
@@ -722,12 +1181,12 @@ class HeadedIsland extends StatefulWidget {
 }
 
 class _HeadedIslandState extends State<HeadedIsland> {
-  /// Its top left corner square (see [IslandCorner]).
-  final _square = ValueNotifier(false);
+  /// Its top left corner square & tab-card link (see [IslandCorner]).
+  final _link = IslandCardLink();
 
   @override
   void dispose() {
-    _square.dispose();
+    _link.dispose();
     super.dispose();
   }
 
@@ -785,12 +1244,13 @@ class _HeadedIslandState extends State<HeadedIsland> {
   }
 
   Widget _card() => IslandCorner(
-    square: _square,
+    square: _link.square,
+    link: _link,
     child: IslandSurface(
       color: widget.color,
       footer: widget.footer,
       child: IslandCornerRadius(
-        square: _square,
+        square: _link.square,
         builder: (context, topLeft, child) => Stack(
           fit: StackFit.expand,
           children: [
@@ -800,6 +1260,7 @@ class _HeadedIslandState extends State<HeadedIsland> {
               child: Island(
                 color: widget.color,
                 topLeft: topLeft,
+                cardLink: _link,
                 child: const SizedBox.expand(),
               ),
             ),

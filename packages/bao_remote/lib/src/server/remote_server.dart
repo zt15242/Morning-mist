@@ -2,10 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_agent/bao_agent.dart' show AgentPaths, isSafeId, randomId;
 import 'package:path/path.dart' as p;
 
-import '../acp/agy_release.dart';
-import '../acp/agy_transport_core.dart';
 import '../claude/claude_environment.dart';
 import '../claude/claude_sessions.dart';
 import '../claude/claude_settings_file.dart';
@@ -19,18 +18,20 @@ import '../platform/app_paths.dart';
 import '../platform/machine_platform.dart';
 import '../protocol.dart';
 import '../rpc/resumable_channel.dart';
+import '../rpc/rpc_error.dart';
 import '../rpc/rpc_peer.dart';
 import '../search/local_search.dart';
 import 'server_exthost.dart';
-import 'server_agy.dart';
 import 'server_lsp.dart';
 import 'server_claude.dart';
 import 'server_cli.dart';
+import 'server_plugins.dart';
 import 'server_pty.dart';
 import 'server_review.dart';
 import 'server_skills.dart';
 import 'server_streams.dart';
 import 'server_tcp.dart';
+import 'server_tools.dart';
 import '../platform/process_tree.dart';
 import '../platform/windows_executable.dart';
 
@@ -49,12 +50,10 @@ class RemoteServer {
   RemoteServer(
     this.peer, {
     required this.dataDir,
-    String? agyRoot,
     this.version = '',
     String? cliExecutable,
     void Function(String message)? log,
-  }) : agyRoot = agyRoot ?? p.join(dataDir, 'antigravity'),
-       _log = log ?? ((_) {}) {
+  }) : _log = log ?? ((_) {}) {
     _streams = ServerStreams(peer);
     _cli = ServerCli(
       peer,
@@ -85,12 +84,13 @@ class RemoteServer {
       managed: ManagedClaude(p.join(dataDir, 'claude')),
       platform: ClaudeRelease.platformOf(currentPlatform()),
     );
-    _agy = ServerAgy(
+    _plugins = ServerPlugins(
       peer,
       _streams,
-      managed: ManagedAgy(this.agyRoot),
+      dataDir: dataDir,
       platform: currentPlatform(),
     );
+    _tools = ServerTools(peer, dataDir: dataDir);
     _register();
     unawaited(peer.done.then((_) => shutdown()));
   }
@@ -99,9 +99,6 @@ class RemoteServer {
 
   /// Where the server keeps its state: `~/.baocode-server/data`.
   final String dataDir;
-
-  /// Where `ManagedAgy` keeps its binaries and `--gemini-dir` home.
-  final String agyRoot;
 
   /// The build of the server, said in [RemoteHello.version].
   final String version;
@@ -113,7 +110,8 @@ class RemoteServer {
   late final ServerExtHost _exthost;
   late final ServerLsp _lsp;
   late final ServerClaude _claude;
-  late final ServerAgy _agy;
+  late final ServerPlugins _plugins;
+  late final ServerTools _tools;
   late final ServerSkills _skills = ServerSkills();
   final Map<String, LocalFiles> _files = {};
   final Map<int, _ServerProcess> _processes = {};
@@ -422,19 +420,6 @@ class RemoteServer {
           ),
         );
       }
-      if (args['core'] == 'agy') {
-        return _track(
-          await _agy.startAgy(
-            cwd: cwd,
-            arguments: (args['arguments'] as List).cast<String>(),
-            settings: (args['settings'] as Map?)?.cast<String, Object?>(),
-            cleared: (args['cleared'] as List? ?? const []).cast<String>(),
-            environment:
-                (args['environment'] as Map?)?.cast<String, String>() ??
-                const {},
-          ),
-        );
-      }
       final cli = await _claude.locate();
       if (!Directory(cwd).existsSync()) {
         throw IdeFileNotFoundException(cwd);
@@ -506,16 +491,20 @@ class RemoteServer {
         _sessions.goal(paramsOf(params)['id'] as String);
     handlers[RemoteProtocol.claudeDelete] = (params, _) async {
       final id = paramsOf(params)['id'] as String;
-      if (RegExp(r'^[0-9a-zA-Z][0-9a-zA-Z_-]*$').hasMatch(id)) {
-        final configDir = await ClaudeEnvironment.configDir();
-        await AgyTransportCore.forget(
-          id,
-          configDir,
-          runtime: _agy.defaultRuntime,
-        );
+      var linked = const <String, List<String>>{};
+      try {
+        final found = await _sessions.linkedPluginSessions(id);
+        if (found.isNotEmpty) {
+          linked = {
+            for (final MapEntry(:key, :value) in found.entries)
+              key: value.toList(),
+          };
+        }
+      } on Object {
+        // The conversation goes all the same; `_sessions.delete` still checks id.
       }
       await _sessions.delete(id);
-      return null;
+      return linked.isEmpty ? null : {'linkedPlugins': linked};
     };
     handlers[RemoteProtocol.claudeFork] = (params, _) {
       final args = paramsOf(params);
@@ -533,6 +522,85 @@ class RemoteServer {
     };
     handlers[RemoteProtocol.claudeStageSkills] = (params, _) =>
         _skills.stage(paramsOf(params));
+    handlers[RemoteProtocol.claudeReadRaw] = (params, _) async {
+      final args = paramsOf(params);
+      final (cwd, sessionId) = _requireSessionTarget(args);
+      final path = await _claudeSessionFile(cwd, sessionId);
+      final file = File(path);
+      if (!await file.exists()) return null;
+      final bytes = await file.readAsBytes();
+      return {'file': path, 'text': utf8.decode(bytes, allowMalformed: true)};
+    };
+    handlers[RemoteProtocol.claudeAppend] = (params, _) async {
+      final args = paramsOf(params);
+      final (cwd, sessionId) = _requireSessionTarget(args);
+      final rawLines = args['lines'];
+      if (rawLines is! List || rawLines.any((item) => item is! String)) {
+        throw const RemoteException(
+          'lines must be a list of strings',
+          code: RpcError.invalidParams,
+        );
+      }
+      final lines = rawLines.cast<String>();
+      final replace = args['replace'] == true;
+      final path = await _claudeSessionFile(cwd, sessionId);
+      if (lines.isEmpty && !replace) return {'file': path};
+      final buffer = StringBuffer();
+      for (final line in lines) {
+        buffer.write(line);
+        if (!line.endsWith('\n')) buffer.write('\n');
+      }
+      final payload = buffer.toString();
+      final file = File(path);
+      await file.parent.create(recursive: true);
+      if (replace) {
+        final temp = File('$path.$pid.${randomId(6)}.tmp');
+        try {
+          await temp.writeAsString(payload, flush: true);
+          if (Platform.isWindows && await file.exists()) await file.delete();
+          await temp.rename(path);
+        } on Object {
+          try {
+            if (await temp.exists()) await temp.delete();
+          } on FileSystemException {
+            // Best-effort cleanup.
+          }
+          rethrow;
+        }
+      } else {
+        await file.writeAsString(payload, mode: FileMode.append, flush: true);
+      }
+      return {'file': path};
+    };
+  }
+
+  static (String, String) _requireSessionTarget(Map<String, Object?> args) {
+    final cwd = args['cwd'];
+    final sessionId = args['sessionId'];
+    if (cwd is! String || cwd.isEmpty) {
+      throw const RemoteException(
+        'cwd is required',
+        code: RpcError.invalidParams,
+      );
+    }
+    if (sessionId is! String || !isSafeId(sessionId)) {
+      throw const RemoteException(
+        'Invalid sessionId',
+        code: RpcError.invalidParams,
+      );
+    }
+    return (cwd, sessionId);
+  }
+
+  Future<String> _claudeSessionFile(String cwd, String sessionId) async {
+    final env = await ClaudeEnvironment.of();
+    final paths = AgentPaths.from({
+      ...env,
+      ...ClaudeEnvironment.stateDirectory(env),
+    });
+    final direct = paths.sessionFile(cwd, sessionId);
+    if (await File(direct).exists()) return direct;
+    return paths.findSession(sessionId) ?? direct;
   }
 
   ClaudeSessions get _sessions =>
@@ -601,7 +669,8 @@ class RemoteServer {
       _tcp.closeAll(),
       _exthost.stop(),
       _lsp.cancelAll(),
-      _agy.stopAll(),
+      _plugins.dispose(),
+      _tools.dispose(),
       _cli.close(),
       _skills.dispose(),
     ]);

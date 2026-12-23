@@ -64,6 +64,8 @@ class IdeDocument {
        openError = null,
        label = null,
        readRevision = null,
+       virtualDocument = null,
+       _canTailRevision = false,
        diff = null,
        isMedia = false,
        view = null,
@@ -80,6 +82,8 @@ class IdeDocument {
       openError = null,
       label = null,
       readRevision = null,
+      virtualDocument = null,
+      _canTailRevision = false,
       diff = null,
       isMedia = false,
       view = null,
@@ -96,6 +100,8 @@ class IdeDocument {
       openError = null,
       label = null,
       readRevision = null,
+      virtualDocument = null,
+      _canTailRevision = false,
       diff = null,
       isMedia = true,
       isUntitled = false,
@@ -112,6 +118,8 @@ class IdeDocument {
        encodingGuessed = false,
        label = null,
        readRevision = null,
+       virtualDocument = null,
+       _canTailRevision = false,
        diff = null,
        isMedia = false,
        view = null,
@@ -120,21 +128,47 @@ class IdeDocument {
 
   /// [path]'s text at a revision (Git's), read-only, titled with [label]
   /// (`Deleted`, `Index`): VS Code's editor of a `git:` document.
+  /// Set [canTail] for live read-only sources (such as LSP logs or read-only
+  /// local files) that can be monitored with `tail -f`.
   IdeDocument.revision(
     this.path,
     String text, {
     required String this.label,
     required Future<String> Function() this.readRevision,
     this.encoding = TextEncodings.utf8Id,
+    bool canTail = false,
   }) : model = EditorDocumentModel(text),
        encodingGuessed = false,
        openError = null,
+       virtualDocument = null,
+       _canTailRevision = canTail,
        diff = null,
        isMedia = false,
        view = null,
        isUntitled = false,
        forced = false,
        isLocal = false;
+
+  /// Library source read from its language server, not from the file service.
+  IdeDocument.virtual(
+    LspVirtualDocument source,
+    LspVirtualDocumentContent content,
+  ) : path = source.path,
+      model = EditorDocumentModel(content.text),
+      virtualDocument = source,
+      virtualVersion = content.version,
+      encoding = TextEncodings.utf8Id,
+      encodingGuessed = false,
+      openError = null,
+      label = null,
+      readRevision = null,
+      _canTailRevision = false,
+      diff = null,
+      isMedia = false,
+      view = null,
+      isUntitled = false,
+      forced = false,
+      isLocal = false;
 
   /// A diff tab: [diff]'s original against [model], [path]'s file (then
   /// shared with its other tabs) or, with [readRevision], its text at a
@@ -149,6 +183,8 @@ class IdeDocument {
     this.encodingGuessed = false,
   }) : encoding = TextEncodings.normalizeId(encoding),
        openError = null,
+       virtualDocument = null,
+       _canTailRevision = false,
        isMedia = false,
        view = null,
        isUntitled = false,
@@ -163,6 +199,8 @@ class IdeDocument {
       openError = null,
       label = null,
       readRevision = null,
+      virtualDocument = null,
+      _canTailRevision = false,
       diff = null,
       isMedia = false,
       view = null,
@@ -178,6 +216,8 @@ class IdeDocument {
       openError = null,
       label = null,
       readRevision = null,
+      virtualDocument = null,
+      _canTailRevision = false,
       diff = null,
       isMedia = false,
       view = null,
@@ -194,6 +234,8 @@ class IdeDocument {
       openError = document.openError,
       label = document.label,
       readRevision = document.readRevision,
+      virtualDocument = document.virtualDocument,
+      _canTailRevision = document._canTailRevision,
       diff = document.diff,
       isMedia = document.isMedia,
       view = document.view,
@@ -204,6 +246,8 @@ class IdeDocument {
 
   final String path;
   final EditorDocumentModel model;
+  final LspVirtualDocument? virtualDocument;
+  int virtualVersion = -1;
 
   /// Canonical character encoding id for this document (e.g. `utf8`, `utf8bom`,
   /// `utf16le`, `gbk`, `shiftjis`, `windows1252`).
@@ -223,6 +267,9 @@ class IdeDocument {
   /// Reads the text again, where it is at a revision, not the file's: the
   /// document is then read-only.
   final Future<String> Function()? readRevision;
+
+  /// Whether a [readRevision] tab supports live tail (`tail -f`) polling.
+  final bool _canTailRevision;
 
   /// The original side, for a diff tab.
   final IdeDiffOriginal? diff;
@@ -260,20 +307,28 @@ class IdeDocument {
   /// Whether the text is the file's: saved to it, and given to language
   /// servers.
   bool get isFile =>
-      readRevision == null && openError == null && !isMedia && !isUntitled;
+      readRevision == null &&
+      virtualDocument == null &&
+      openError == null &&
+      !isMedia &&
+      !isUntitled;
 
-  /// Whether this document can be tailed (a real text file tab, not a diff
-  /// or revision).
-  bool get canTail => isFile && diff == null;
+  /// Whether this document can be tailed (a real text file tab, or a
+  /// read-only revision backed by a live source such as a log).
+  bool get canTail =>
+      diff == null && (isFile || (readRevision != null && _canTailRevision));
   bool get readOnly =>
-      readRevision != null || tailing || (isMedia && ideIsDocumentPath(path));
+      readRevision != null ||
+      virtualDocument != null ||
+      tailing ||
+      (isMedia && ideIsDocumentPath(path));
 
   String get text => model.text;
   set text(String value) => model.replaceText(value);
   String get savedText => model.savedText;
   set savedText(String value) => model.markSaved(value);
 
-  String get name => hostBasename(path);
+  String get name => virtualDocument?.name ?? hostBasename(path);
 
   /// The tab's title: the name, and the [label].
   String get title => label?.isNotEmpty ?? false ? '$name ($label)' : name;
@@ -347,6 +402,7 @@ class IdeWorkspace extends ChangeNotifier
            },
        _watchLocalDirectory = watchLocal ?? watchDirectory {
     addListener(_watchOpenFiles);
+    _virtualChanges = _virtuals?.virtualDocumentChanges.listen(_sourceChanged);
     _setRoots(roots);
   }
 
@@ -392,14 +448,11 @@ class IdeWorkspace extends ChangeNotifier
       if (roots.contains(root)) continue;
       // The project's own repository stays its own.
       final gone = _repositories.remove(root);
-      if (!identical(gone, _git)) {
-        _unwatchRepository(gone);
-        gone?.dispose();
-      }
-      for (final (_, git)
-          in _found.remove(root) ?? const <(String, IdeGitRepository)>[]) {
-        _unwatchRepository(git);
-        git.dispose();
+      final found = _found.remove(root) ?? const <(String, IdeGitRepository)>[];
+      _repositoryScans.remove(root);
+      _releaseRepository(gone);
+      for (final (_, git) in found) {
+        _releaseRepository(git);
       }
     }
     _roots
@@ -474,33 +527,129 @@ class IdeWorkspace extends ChangeNotifier
   /// own folder's, for one folder), by path; empty while being looked for.
   final Map<String, List<(String path, IdeGitRepository git)>> _found = {};
 
+  final Map<String, Object> _repositoryScans = {};
+  Future<void>? _repositoryRescan;
+
+  List<String> get _repositoryFolders => isMultiRoot ? _roots : [root];
+
+  /// Rechecks the open folders, retaining existing repository objects and
+  /// selection. A failed folder keeps its last result; callers hear its error.
+  /// Repeated requests share the scan already in progress.
+  Future<void> rescanRepositories() {
+    if (_disposed || !hasFolder) return Future.value();
+    return _repositoryRescan ??= Future.wait([
+      for (final folder in _repositoryFolders.toSet())
+        _scanRepositoriesIn(folder, refreshFolder: true),
+    ]).then<void>((_) {}).whenComplete(() => _repositoryRescan = null);
+  }
+
   /// Looks for the repositories in [folder]'s subfolders, once.
   void _detectIn(String folder) {
-    final detection = _detection;
-    if (detection == null || _found.containsKey(folder)) return;
+    if (_detection == null || _found.containsKey(folder)) return;
     _found[folder] = const [];
-    unawaited(() async {
-      final List<String> foundPaths;
-      try {
-        foundPaths = await detection.find(folder);
-      } catch (_) {
+    unawaited(_scanRepositoriesIn(folder).catchError((Object _) {}));
+  }
+
+  Future<void> _scanRepositoriesIn(
+    String folder, {
+    bool refreshFolder = false,
+  }) async {
+    final scan = Object();
+    _repositoryScans[folder] = scan;
+    bool current() =>
+        !_disposed &&
+        identical(_repositoryScans[folder], scan) &&
+        _repositoryFolders.any((root) => paths.equals(root, folder));
+    if (refreshFolder) {
+      final own = _folderGit(folder);
+      await own?.refresh(force: true);
+      if (own?.error case final error?) throw error;
+    }
+    if (!current()) return;
+    final detection = _detection;
+    if (detection == null) return;
+    final foundPaths = await detection.find(folder);
+    if (!current()) return;
+    final found = <(String, IdeGitRepository)>[];
+    final opened = <IdeGitRepository>[];
+    try {
+      for (final path in foundPaths) {
+        if (_repositoryFolders.any((root) => paths.equals(root, path)) ||
+            found.any((entry) => paths.equals(entry.$1, path))) {
+          continue;
+        }
+        final existing = _foundRepository(path);
+        final git = existing ?? detection.open(path);
+        if (existing == null) opened.add(git);
+        found.add((path, git));
+      }
+      await Future.wait([for (final (_, git) in found) git.refresh()]);
+      if (!current()) {
+        for (final git in opened) {
+          _releaseRepository(git);
+        }
         return;
       }
-      // Gone meanwhile; or a workspace folder itself, with its own.
-      if (_disposed || !_found.containsKey(folder)) return;
-      final found = [
-        for (final path in foundPaths)
-          if (!_roots.any((root) => paths.equals(root, path)))
-            (path, detection.open(path)),
-      ];
-      if (found.isEmpty) return;
-      _found[folder] = found;
-      for (final (_, git) in found) {
-        _watchRepository(git);
+      for (final git in opened) {
+        if (git.error case final error?) throw error;
       }
-      _watchRepository(_folderGit(folder));
-      notifyListeners();
-    }());
+      found.removeWhere((entry) => entry.$2.loaded && !entry.$2.isRepository);
+      // Another overlapping folder may have published this path while its
+      // first status loaded. Keep that object rather than two copies.
+      for (var index = 0; index < found.length; index++) {
+        final (path, git) = found[index];
+        found[index] = (path, _foundRepository(path) ?? git);
+      }
+    } catch (_) {
+      for (final git in opened) {
+        _releaseRepository(git);
+      }
+      rethrow;
+    }
+    final previous = _found[folder] ?? const <(String, IdeGitRepository)>[];
+    _found[folder] = found;
+    for (final (_, git) in found) {
+      _watchRepository(git);
+    }
+    for (final git in [...opened, for (final (_, git) in previous) git]) {
+      _releaseRepository(git);
+    }
+    for (final own in [..._worktrees.keys]) {
+      if (!_ownRepositories.any((entry) => identical(entry.$2, own))) {
+        _worktrees.remove(own)?.dispose();
+      }
+    }
+    if (!_ownRepositories.any(
+      (entry) => identical(entry.$2, _activeRepository),
+    )) {
+      _activeRepository = null;
+    }
+    _watchRepository(_folderGit(folder));
+    notifyListeners();
+  }
+
+  IdeGitRepository? _foundRepository(String path) {
+    for (final entries in _found.values) {
+      for (final entry in entries) {
+        if (paths.equals(entry.$1, path)) return entry.$2;
+      }
+    }
+    return null;
+  }
+
+  /// Repositories found through overlapping folders may be shared.
+  void _releaseRepository(IdeGitRepository? git) {
+    if (git == null ||
+        identical(git, _git) ||
+        _repositories.values.any((value) => identical(value, git)) ||
+        _found.values.any(
+          (entries) => entries.any((entry) => identical(entry.$2, git)),
+        )) {
+      return;
+    }
+    _unwatchRepository(git);
+    _worktrees.remove(git)?.dispose();
+    git.dispose();
   }
 
   /// The repository of a workspace folder (the project's folder, for
@@ -520,16 +669,22 @@ class IdeWorkspace extends ChangeNotifier
       (folder, _worktrees[git] ?? git),
   ];
 
-  List<(String root, IdeGitRepository git)> get _ownRepositories =>
-      ideActiveRepositories([
-        for (final folder in isMultiRoot ? _roots : [root])
-          if (isMultiRoot || (_found[folder]?.isNotEmpty ?? false))
-            ...ideFolderRepositories(
-              folder,
-              _folderGit(folder),
-              _found[folder] ?? const [],
-            ),
-      ]);
+  List<(String root, IdeGitRepository git)> get _ownRepositories {
+    final unique = <(String, IdeGitRepository)>[];
+    for (final folder in _repositoryFolders) {
+      if (!isMultiRoot && (_found[folder]?.isEmpty ?? true)) continue;
+      for (final entry in ideFolderRepositories(
+        folder,
+        _folderGit(folder),
+        _found[folder] ?? const [],
+      )) {
+        if (!unique.any((other) => paths.equals(other.$1, entry.$1))) {
+          unique.add(entry);
+        }
+      }
+    }
+    return ideActiveRepositories(unique);
+  }
 
   IdeGitRepository? _activeRepository;
 
@@ -868,6 +1023,15 @@ class IdeWorkspace extends ChangeNotifier
     _ => null,
   };
 
+  LanguageVirtualDocuments? get _virtuals => switch (languages) {
+    final LanguageVirtualDocuments sources => sources,
+    _ => null,
+  };
+  StreamSubscription<String>? _virtualChanges;
+
+  /// The workbench reports source refresh failures in its current locale.
+  void Function(Object error)? onSourceError;
+
   /// Which of the workbench's parts show, for the window's header to toggle
   /// as well (see [IdeLayout]).
   final IdeLayout layout = IdeLayout();
@@ -979,6 +1143,11 @@ class IdeWorkspace extends ChangeNotifier
   /// this machine even when this workspace is remote.
   Future<void> open(String path, {bool local = false}) async {
     if (_disposed) return;
+    if (!local) {
+      if (_virtuals?.virtualDocumentFor(path) case final source?) {
+        return openVirtualDocument(source);
+      }
+    }
     final isLocal = local && files is IdeHostFiles;
     final pathContext = isLocal ? p.context : paths;
     path = pathContext.normalize(pathContext.absolute(path));
@@ -1018,6 +1187,83 @@ class IdeWorkspace extends ChangeNotifier
       }
     }
     _add(doc, select: request == _selection);
+  }
+
+  static const _maxVirtualReadAttempts = 4;
+
+  /// Reads source into a dedicated read-only model. Failures are propagated,
+  /// leaving the current editor intact rather than creating an empty tab.
+  Future<void> openVirtualDocument(LspVirtualDocument source) async {
+    final provider = _virtuals;
+    if (_disposed || provider == null) return;
+    final path = source.path;
+    _dropReveal(path);
+    final request = ++_selection;
+    for (var attempt = 0; attempt < _maxVirtualReadAttempts; attempt++) {
+      final existing = _documents.where((d) => d.key == path).firstOrNull;
+      if (existing != null) {
+        await _refreshSource(existing);
+        if (!_disposed &&
+            request == _selection &&
+            _documents.contains(existing)) {
+          select(path);
+        }
+        return;
+      }
+      final content = await provider.readVirtualDocument(path);
+      if (_disposed) return;
+      if (content.version == provider.virtualDocumentVersion(path)) {
+        _add(
+          IdeDocument.virtual(source, content),
+          select: request == _selection,
+        );
+        return;
+      }
+    }
+    throw LspSourceException(source.name);
+  }
+
+  Future<void> _refreshSource(IdeDocument doc) async {
+    final provider = _virtuals;
+    if (provider == null ||
+        doc.virtualVersion == provider.virtualDocumentVersion(doc.path)) {
+      return;
+    }
+    final content = await provider.readVirtualDocument(doc.path);
+    if (_disposed || !_documents.contains(doc)) return;
+    if (content.version != provider.virtualDocumentVersion(doc.path)) return;
+    if (doc.virtualVersion == content.version) return;
+    doc.virtualVersion = content.version;
+    if (content.text != doc.text) {
+      doc.text = content.text;
+      doc.savedText = content.text;
+    }
+    provider.openVirtualDocument(doc.path, content);
+    notifyListeners();
+  }
+
+  void _sourceChanged(String path) {
+    final doc = _documents.where((d) => d.path == path).firstOrNull;
+    if (_disposed || doc == null) return;
+    unawaited(
+      _refreshSource(doc).catchError((Object error) {
+        if (!_disposed && _documents.contains(doc)) onSourceError?.call(error);
+      }),
+    );
+  }
+
+  /// Source previews and navigation share the opened model when current.
+  /// Never pass a virtual source identity to the host file service.
+  Future<String> readDocumentText(String path) async {
+    final doc = _documents.where((d) => d.path == path).firstOrNull;
+    if (doc != null) {
+      if (doc.virtualDocument != null) await _refreshSource(doc);
+      return doc.text;
+    }
+    if (_virtuals?.virtualDocumentFor(path) != null) {
+      return (await _virtuals!.readVirtualDocument(path)).text;
+    }
+    return files.read(path);
   }
 
   /// Opens [path] as [open] does, for the workbench to reveal and select
@@ -1190,12 +1436,15 @@ class IdeWorkspace extends ChangeNotifier
 
   /// Opens [path]'s text at a revision, which [read] reads, read-only and
   /// titled with [label], or selects it. When [refresh] is true and the tab
-  /// is already open, [read] is called again to update its content.
+  /// is already open, [read] is called again to update its content. When
+  /// [canTail] is true, the tab supports live tail (`tail -f`) polling via
+  /// [read].
   Future<void> openRevision(
     String path, {
     required String label,
     required Future<String> Function() read,
     bool refresh = false,
+    bool canTail = false,
   }) async {
     if (_disposed) return;
     path = paths.normalize(paths.absolute(path));
@@ -1225,7 +1474,13 @@ class IdeWorkspace extends ChangeNotifier
       text = '';
     }
     _add(
-      IdeDocument.revision(path, text, label: label, readRevision: read),
+      IdeDocument.revision(
+        path,
+        text,
+        label: label,
+        readRevision: read,
+        canTail: canTail,
+      ),
       select: request == _selection,
     );
   }
@@ -1403,7 +1658,13 @@ class IdeWorkspace extends ChangeNotifier
     if (doc.tailing == tailing) return;
     doc.tailing = tailing;
     _syncTailPolling();
-    if (tailing) unawaited(reload([doc.path], local: doc.isLocal));
+    if (tailing) {
+      if (doc.readRevision != null) {
+        unawaited(_reloadRevisionDocs([doc]));
+      } else {
+        unawaited(reload([doc.path], local: doc.isLocal));
+      }
+    }
     notifyListeners();
   }
 
@@ -1479,6 +1740,28 @@ class IdeWorkspace extends ChangeNotifier
     }
   }
 
+  /// Re-reads the given revision documents (such as tailed LSP logs or
+  /// read-only local log files) and notifies listeners if any changed.
+  Future<void> _reloadRevisionDocs(Iterable<IdeDocument> docs) async {
+    var changed = false;
+    for (final doc in docs.toList()) {
+      final read = doc.readRevision;
+      if (read == null || _disposed || !_documents.contains(doc)) continue;
+      final String text;
+      try {
+        text = await read();
+      } catch (_) {
+        continue;
+      }
+      if (_disposed || !_documents.contains(doc)) continue;
+      if (text == doc.text) continue;
+      doc.text = text;
+      doc.savedText = text;
+      changed = true;
+    }
+    if (changed && !_disposed) notifyListeners();
+  }
+
   void _pollTailed() {
     if (_disposed || _tailReloading) return;
     final workspacePaths = [
@@ -1489,7 +1772,11 @@ class IdeWorkspace extends ChangeNotifier
       for (final doc in _documents)
         if (doc.tailing && doc.isFile && doc.isLocal) doc.path,
     ];
-    if (workspacePaths.isEmpty && localPaths.isEmpty) {
+    final revisionDocs = [
+      for (final doc in _documents)
+        if (doc.tailing && doc.readRevision != null) doc,
+    ];
+    if (workspacePaths.isEmpty && localPaths.isEmpty && revisionDocs.isEmpty) {
       _syncTailPolling();
       return;
     }
@@ -1498,6 +1785,7 @@ class IdeWorkspace extends ChangeNotifier
       Future.wait([
         if (workspacePaths.isNotEmpty) reload(workspacePaths),
         if (localPaths.isNotEmpty) reload(localPaths, local: true),
+        if (revisionDocs.isNotEmpty) _reloadRevisionDocs(revisionDocs),
       ]).whenComplete(() {
         _tailReloading = false;
       }),
@@ -1644,6 +1932,13 @@ class IdeWorkspace extends ChangeNotifier
   void _startSync(IdeDocument doc) {
     _startExtensionSync(doc);
     final sync = _sync;
+    if (doc.virtualDocument != null) {
+      _virtuals?.openVirtualDocument(
+        doc.path,
+        LspVirtualDocumentContent(doc.text, doc.virtualVersion),
+      );
+      return;
+    }
     if (sync == null ||
         !doc.isFile ||
         doc.isLocal ||
@@ -1710,6 +2005,10 @@ class IdeWorkspace extends ChangeNotifier
             _background.values.any(
               (background) => identical(background.model, doc.model),
             ))) {
+      return;
+    }
+    if (doc.virtualDocument != null) {
+      _virtuals?.closeVirtualDocument(doc.path);
       return;
     }
     final subscription = _syncing.remove(doc.model);
@@ -2054,6 +2353,7 @@ class IdeWorkspace extends ChangeNotifier
   @override
   void dispose() {
     _disposed = true;
+    unawaited(_virtualChanges?.cancel());
     _changesTimer?.cancel();
     _tailTimer?.cancel();
     _tailTimer = null;
@@ -2082,17 +2382,16 @@ class IdeWorkspace extends ChangeNotifier
       git.removeListener(listener);
     }
     _repositoryWatches.clear();
-    _git?.dispose();
-    for (final worktree in _worktrees.values) {
-      worktree.dispose();
-    }
-    for (final repository in _repositories.values) {
-      if (!identical(repository, _git)) repository?.dispose();
-    }
-    for (final found in _found.values) {
-      for (final (_, git) in found) {
-        git.dispose();
-      }
+    final repositories = Set<IdeGitRepository>.identity()
+      ..addAll([
+        ?_git,
+        ..._worktrees.values,
+        ..._repositories.values.whereType<IdeGitRepository>(),
+        for (final found in _found.values)
+          for (final (_, git) in found) git,
+      ]);
+    for (final repository in repositories) {
+      repository.dispose();
     }
     layout.dispose();
     editorViews.dispose();
