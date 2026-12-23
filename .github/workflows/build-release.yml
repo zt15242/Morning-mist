@@ -86,6 +86,7 @@ jobs:
 
       - name: Install dependencies
         run: |
+          softwareupdate --install-rosetta --agree-to-license > /dev/null 2>&1 || true
           brew install create-dmg
           flutter pub get
 
