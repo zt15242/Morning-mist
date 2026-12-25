@@ -294,6 +294,108 @@ void main() {
       expect(service.progress, isNull);
     });
 
+    test(
+      'serializes downloads when the release changes mid-download',
+      () async {
+        final oldGate = Completer<void>();
+        final newGate = Completer<void>();
+        final backend = FakeBackend(manifestOf('1.2.0'))..gate = oldGate;
+        final service = serviceOf(backend);
+        addTearDown(service.dispose);
+        await service.check(manual: true);
+        final oldDownload = service.download();
+        await pumpEventQueue();
+
+        backend.manifest = manifestOf('1.3.0');
+        await service.check(manual: true);
+        expect(service.status, UpdateStatus.available);
+        expect(service.progress, isNull);
+        backend.gate = newGate;
+        final newDownload = service.download();
+        final duplicate = service.download();
+        expect(backend.downloads, hasLength(1));
+
+        oldGate.complete();
+        expect(await oldDownload, contains('/1.2.0/'));
+        await pumpEventQueue();
+        expect(service.status, UpdateStatus.downloading);
+        expect(service.offer!.downloaded, isFalse);
+        expect(backend.downloads.map((r) => r.version.marketing), [
+          '1.2.0',
+          '1.3.0',
+        ]);
+
+        newGate.complete();
+        expect(await newDownload, contains('/1.3.0/'));
+        expect(await duplicate, await newDownload);
+        expect(service.status, UpdateStatus.ready);
+      },
+    );
+
+    testWidgets('offers a replacement package for the same version', (
+      tester,
+    ) async {
+      final original = manifestOf('1.2.0');
+      final backend = FakeBackend(original);
+      final service = serviceOf(backend)..start();
+      final offers = <UpdateOffer>[];
+      service.offers.listen(offers.add);
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pump();
+      expect(offers.single.release.asset.sha256, 'a' * 64);
+
+      final gate = Completer<void>();
+      backend.manifest = original.replaceAll('a' * 64, 'b' * 64);
+      backend.gate = gate;
+      await tester.pump(const Duration(minutes: 5));
+      await tester.pump();
+      expect(offers, hasLength(1));
+      expect(service.offer!.downloaded, isFalse);
+
+      gate.complete();
+      await tester.pump();
+      expect(offers, hasLength(2));
+      expect(offers.last.release.asset.sha256, 'b' * 64);
+      expect(offers.last.downloaded, isTrue);
+      service.dispose();
+    });
+
+    test('does not mark a withdrawn release as ready', () async {
+      final gate = Completer<void>();
+      final backend = FakeBackend(manifestOf('1.2.0'))..gate = gate;
+      final service = serviceOf(backend);
+      addTearDown(service.dispose);
+      await service.check(manual: true);
+      final download = service.download();
+      await pumpEventQueue();
+
+      backend.manifest = manifestOf('1.0.0+1');
+      await service.check(manual: true);
+      gate.complete();
+      await download;
+      expect(service.status, UpdateStatus.upToDate);
+      expect(service.offer, isNull);
+      expect(service.progress, isNull);
+    });
+
+    test('refuses a prepared installer if its release changed', () async {
+      final backend = FakeBackend(manifestOf('1.2.0'));
+      final installer = FakeInstaller();
+      final store = MemoryUpdateStore();
+      final service = serviceOf(backend, installer: installer, store: store);
+      addTearDown(service.dispose);
+      await service.check(manual: true);
+      final update = await service.prepare();
+      service.arm(update);
+
+      backend.manifest = manifestOf('1.3.0');
+      await service.check(manual: true);
+      expect(await service.launchArmed(), isFalse);
+      expect(installer.launches, 0);
+      expect(store.installingVersion, isNull);
+      expect(service.status, UpdateStatus.available);
+    });
+
     test('a failed download is told, and tried again when asked', () async {
       final backend = FakeBackend(manifestOf('1.2.0'))
         ..downloadError = const UpdateVerificationException('bad');

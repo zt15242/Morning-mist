@@ -10,7 +10,7 @@ on:
         type: boolean
         default: false
       artifact_run_id:
-        description: 'Reuse installers from a successful run for this release tag (optional)'
+        description: 'Reuse installers from a successful run for this release tag (optional; artifacts expire after 7 days)'
         type: string
         default: ''
 
@@ -62,6 +62,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: remote-server
+          retention-days: 7
           path: build/remote
 
   macos:
@@ -105,6 +106,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Morning-Mist-macOS
+          retention-days: 7
           if-no-files-found: error
           path: |
             build/installers/Morning-Mist-*.dmg
@@ -152,6 +154,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Morning-Mist-Windows
+          retention-days: 7
           if-no-files-found: error
           path: build/installers/Morning-Mist-*-setup*.exe
 

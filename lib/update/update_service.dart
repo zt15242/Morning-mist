@@ -70,6 +70,22 @@ abstract interface class PreparedUpdate {
   Future<void> launch();
 }
 
+/// A prepared installer and the exact release it was prepared for.
+class PreparedReleaseUpdate {
+  const PreparedReleaseUpdate._(this.release, this._installer);
+
+  final UpdateRelease release;
+  final PreparedUpdate _installer;
+}
+
+/// The release was replaced or withdrawn before the update could start.
+class UpdateReleaseChanged implements Exception {
+  const UpdateReleaseChanged();
+
+  @override
+  String toString() => 'The available update changed. Check for updates again.';
+}
+
 /// The app cannot update itself where it is (macOS: a folder it cannot
 /// write, a translocated app; Windows: not installed by its installer):
 /// the user downloads the new version from [downloadPage].
@@ -300,8 +316,8 @@ class UpdateService extends ChangeNotifier {
   /// to offer the user.
   Stream<UpdateOffer> get offers => _offers.stream;
 
-  /// The versions offered this run.
-  final Set<AppVersion> _offered = {};
+  /// The builds offered this run. A republished package can be offered again.
+  final Set<(AppVersion, String)> _offered = {};
 
   Timer? _firstCheck;
   Timer? _periodic;
@@ -407,6 +423,7 @@ class UpdateService extends ChangeNotifier {
       if (asset == null) {
         _release = null;
         _file = null;
+        _progress = null;
         _setStatus(UpdateStatus.upToDate);
         return const UpdateUpToDate();
       }
@@ -415,8 +432,9 @@ class UpdateService extends ChangeNotifier {
         platform: platform!,
         asset: asset,
       );
-      if (_release case final found? when !_same(found, release)) {
+      if (!_isCurrent(release)) {
         _file = null;
+        _progress = null;
       }
       _release = release;
       _setStatus(_foundStatus);
@@ -431,37 +449,56 @@ class UpdateService extends ChangeNotifier {
     }
   }
 
-  /// Whether [a] and [b] are the same download.
+  /// Whether [a] and [b] are the same verified download.
   static bool _same(UpdateRelease a, UpdateRelease b) =>
       a.version == b.version &&
       a.platform == b.platform &&
-      a.asset.sha256 == b.asset.sha256;
+      a.asset.size == b.asset.size &&
+      a.asset.sha256 == b.asset.sha256 &&
+      a.asset.signature == b.asset.signature;
+
+  bool _isCurrent(UpdateRelease release) =>
+      !_disposed && _release != null && _same(_release!, release);
+
+  void _requireCurrent(UpdateRelease release) {
+    if (!_isCurrent(release)) throw const UpdateReleaseChanged();
+  }
 
   /// With [release] found: downloaded, downloading, or neither yet.
-  UpdateStatus get _foundStatus => _file != null
-      ? UpdateStatus.ready
-      : _downloading != null
-      ? UpdateStatus.downloading
-      : UpdateStatus.available;
+  UpdateStatus get _foundStatus {
+    if (_file != null) return UpdateStatus.ready;
+    final flight = _downloading;
+    return flight != null && _isCurrent(flight.release)
+        ? UpdateStatus.downloading
+        : UpdateStatus.available;
+  }
 
   /// Downloads [release] in the background and offers it, unless skipped
   /// (and not mandatory) or offered already this run.
   Future<void> _downloadAndOffer(UpdateRelease release) async {
+    if (!_isCurrent(release)) return;
     final mandatory = isMandatory(release);
+    final key = (release.version, release.asset.sha256);
     if (!mandatory && store.skippedVersion == '${release.version}') return;
-    if (!mandatory && _offered.contains(release.version)) return;
+    if (!mandatory && _offered.contains(key)) return;
     try {
-      await download();
+      await _download(release);
+    } on UpdateReleaseChanged {
+      return;
     } on Object catch (error) {
       debugPrint('update: download failed: $error');
       return;
     }
-    if (_disposed || _release?.version != release.version) return;
-    _offered.add(release.version);
-    _offers.add(offer!);
+    if (!_isCurrent(release) || mode != UpdateMode.automatic) return;
+    final found = offer!;
+    if (!found.mandatory && store.skippedVersion == '${release.version}') {
+      return;
+    }
+    if (!_offered.add(key) && !found.mandatory) return;
+    _offers.add(found);
   }
 
-  Future<String>? _downloading;
+  ({UpdateRelease release, Future<String> file})? _downloading;
 
   /// Downloads the release found (once, however often asked), and gives
   /// the checked file's path. Throws when it fails.
@@ -470,36 +507,60 @@ class UpdateService extends ChangeNotifier {
     if (release == null) {
       return Future.error(StateError('No update to download'));
     }
-    if (_file case final file?) return Future.value(file);
-    return _downloading ??= () async {
+    return _download(release);
+  }
+
+  Future<String> _download(UpdateRelease release) async {
+    _requireCurrent(release);
+    if (_file case final file?) return file;
+    if (_downloading case final flight?) {
+      if (_same(flight.release, release)) return flight.file;
+      // The backend prunes other versions' folders, so different packages
+      // must not be downloaded concurrently or share each other's result.
+      try {
+        await flight.file;
+      } on Object {
+        // The previous release's failure is not this one's.
+      }
+      return _download(release);
+    }
+    final file = Future<String>.microtask(() => _downloadFile(release));
+    _downloading = (release: release, file: file);
+    return file;
+  }
+
+  Future<String> _downloadFile(UpdateRelease release) async {
+    try {
+      _requireCurrent(release);
       _error = null;
       _progress = 0;
       _setStatus(UpdateStatus.downloading);
-      try {
-        final file = await backend.download(
-          release,
-          onProgress: (received, total) {
-            final progress = total <= 0 ? null : received / total;
-            if (progress == _progress) return;
-            _progress = progress;
-            if (!_disposed) notifyListeners();
-          },
-        );
-        if (_release case final found? when _same(found, release)) {
-          _file = file;
-        }
+      final file = await backend.download(
+        release,
+        onProgress: (received, total) {
+          if (!_isCurrent(release)) return;
+          final progress = total <= 0 ? null : received / total;
+          if (progress == _progress) return;
+          _progress = progress;
+          notifyListeners();
+        },
+      );
+      if (_isCurrent(release)) {
+        _file = file;
         _progress = null;
         _setStatus(UpdateStatus.ready);
-        return file;
-      } on Object catch (error) {
+      }
+      return file;
+    } on Object catch (error) {
+      if (_isCurrent(release)) {
         _error = error;
         _progress = null;
         _setStatus(UpdateStatus.failed);
-        rethrow;
-      } finally {
-        _downloading = null;
       }
-    }();
+      rethrow;
+    } finally {
+      _downloading = null;
+    }
   }
 
   /// Not offered again by the checks the service makes itself.
@@ -508,58 +569,54 @@ class UpdateService extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  PreparedUpdate? _armed;
-
-  /// The version [_armed] installs.
-  AppVersion? _armedVersion;
+  PreparedReleaseUpdate? _armed;
 
   /// Whether an install waits for the app to quit.
   bool get armed => _armed != null;
 
   /// Downloads the release if need be and gets it ready to install. Throws
   /// a [ManualUpdateRequired] where the app cannot replace itself.
-  Future<PreparedUpdate> prepare() async {
+  Future<PreparedReleaseUpdate> prepare() async {
     final release = _release;
     if (release == null) throw StateError('No update to install');
-    final file = await download();
-    return installer.prepare(file, release);
+    final file = await _download(release);
+    _requireCurrent(release);
+    final update = await installer.prepare(file, release);
+    _requireCurrent(release);
+    return PreparedReleaseUpdate._(release, update);
   }
 
   /// Has [update] installed as the app quits ([launchArmed]).
-  void arm(PreparedUpdate update) {
+  void arm(PreparedReleaseUpdate update) {
+    _requireCurrent(update.release);
     _armed = update;
-    _armedVersion = _release?.version;
   }
 
   /// The quit was cancelled: nothing is installed.
-  void disarm() {
-    _armed = null;
-    _armedVersion = null;
-  }
+  void disarm() => _armed = null;
 
   /// The app is quitting: starts the install armed, if any. False when it
   /// could not start ([error] says why), and the app should stay.
   Future<bool> launchArmed() async {
     final update = _armed;
-    final version = _armedVersion;
     disarm();
     if (update == null) return true;
     try {
-      await update.launch();
+      _requireCurrent(update.release);
+      await update._installer.launch();
     } on Object catch (error) {
       debugPrint('update: install failed to start: $error');
       _error = error;
-      _setStatus(UpdateStatus.failed);
+      // A stale installer must not overwrite the replacement release's state.
+      if (error is! UpdateReleaseChanged) _setStatus(UpdateStatus.failed);
       _failures.add(error);
       return false;
     }
     // The next launch tells whether it got there (unfinishedInstall).
-    if (version != null) {
-      try {
-        await store.setInstallingVersion('$version');
-      } on Object catch (error) {
-        debugPrint('update: the install under way not kept: $error');
-      }
+    try {
+      await store.setInstallingVersion('${update.release.version}');
+    } on Object catch (error) {
+      debugPrint('update: the install under way not kept: $error');
     }
     return true;
   }

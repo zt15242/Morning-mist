@@ -47,13 +47,12 @@ class UpdateController {
     if (_restarting || service.release == null) return null;
     _restarting = true;
     try {
-      final PreparedUpdate update;
       try {
-        update = await service.prepare();
+        final update = await service.prepare();
+        service.arm(update);
       } on Object catch (error) {
         return error;
       }
-      service.arm(update);
       await quit();
       return null;
     } finally {
