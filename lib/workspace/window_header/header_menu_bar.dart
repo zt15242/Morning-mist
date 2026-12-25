@@ -5,6 +5,7 @@ import '../../chat/floating/floating_layer.dart';
 import '../../chat/floating/floating_placement.dart';
 import '../../chat/floating/floating_registry.dart';
 import '../../chat/widgets/hover_builder.dart';
+import '../../ide/ide_menu.dart' show IdeMenuColors;
 import '../../l10n/l10n.dart';
 import '../../sidebar/sidebar.dart';
 import '../../theme/app_theme.dart';
@@ -58,12 +59,23 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
   }
 
   void _close() {
+    FloatingRegistry.closePopover(this);
     if (_open == null && !_listOpen) return;
+    if (!mounted) {
+      _open = null;
+      _listOpen = false;
+      return;
+    }
     setState(() {
       _open = null;
       _listOpen = false;
     });
+  }
+
+  @override
+  void dispose() {
     FloatingRegistry.closePopover(this);
+    super.dispose();
   }
 
   @override
@@ -119,7 +131,7 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
       placement: (side: FloatingSide.right, align: FloatingAlign.start),
       gap: 6,
       tapRegionGroupId: _tapRegion,
-      builder: (context) => _buildCommands(menu),
+      builder: (context) => _buildCommands(menu, secondary: true),
       child: MouseRegion(
         onEnter: (_) => setState(() => _open = menu),
         child: _MenuRow(
@@ -211,8 +223,9 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
   }
 
   /// The menu's commands.
-  Widget _buildCommands(HeaderMenu menu) => _panel(
+  Widget _buildCommands(HeaderMenu menu, {bool secondary = false}) => _panel(
     width: 224,
+    secondary: secondary,
     children: [
       for (final item in widget.items(menu))
         if (item.rule)
@@ -229,15 +242,20 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
   );
 
   /// A panel of the same make as the app's other menus (see SidebarMenu).
-  Widget _panel({required double width, required List<Widget> children}) {
+  Widget _panel({
+    required double width,
+    required List<Widget> children,
+    bool secondary = false,
+  }) {
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
     return OpticalDialogSurface.wrap(
       width: width,
       padding: const EdgeInsets.all(4),
       borderRadius: BorderRadius.circular(8),
-      blurSigma: 18,
       showTopHighlight: false,
       showTopAura: false,
+      shadows: secondary ? style?.elev2Shadows : style?.menuShadows,
       fallbackDecoration: BoxDecoration(
         color: colors['menu.background'],
         borderRadius: BorderRadius.circular(8),
@@ -289,11 +307,17 @@ class _MenuRow extends StatelessWidget {
       builder: (context, hovered) {
         hovered = hovered || selected;
         final style = ThemeSurfaceStyle.current;
-        // As upstream's menus: the hovered item selected.
+        // As IdeMenu: hovered items use subtle list hover styling rather than
+        // saturated menu.selectionBackground, reserving selectionBorder for
+        // high contrast themes.
         final foreground = style != null && (hovered || item.checked)
             ? AppColors.textPrimary
-            : colors[hovered ? 'menu.selectionForeground' : 'menu.foreground'];
-        final outline = hovered ? colors.get('menu.selectionBorder') : null;
+            : hovered
+            ? IdeMenuColors.selectionForeground
+            : IdeMenuColors.foreground;
+        final outline = hovered && colors.highContrast
+            ? IdeMenuColors.selectionBorder
+            : null;
         Widget row = GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () => onSelected(item),
@@ -306,7 +330,7 @@ class _MenuRow extends StatelessWidget {
             borderRadius: BorderRadius.circular(6),
             fallbackDecoration: BoxDecoration(
               color: hovered
-                  ? colors['menu.selectionBackground']
+                  ? IdeMenuColors.selectionBackground
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(5),
             ),

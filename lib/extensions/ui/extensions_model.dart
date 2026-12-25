@@ -56,8 +56,7 @@ class ExtensionEntry {
 
   String get id => installed?.id ?? gallery!.id;
   String get key => id.toLowerCase();
-  String get label =>
-      installed?.manifest.label ?? gallery?.label ?? id;
+  String get label => installed?.manifest.label ?? gallery?.label ?? id;
   String? get description =>
       installed?.manifest.description ?? gallery?.description;
   String get publisher => id.split('.').first;
@@ -87,7 +86,8 @@ class ExtensionsModel extends ChangeNotifier {
   /// Restarts the extensions (Restart Extensions).
   final Future<void> Function()? restartExtensions;
 
-  bool needsRestart(String key) => pendingRestart?.call().contains(key) ?? false;
+  bool needsRestart(String key) =>
+      pendingRestart?.call().contains(key) ?? false;
 
   /// What runs changed ([needsRestart]).
   void runtimeChanged() => _notify();
@@ -116,6 +116,8 @@ class ExtensionsModel extends ChangeNotifier {
   List<String> recommendedIds = const [];
   final Map<String, GalleryExtensionSummary> _recommended = {};
 
+  Future<void>? _checkingUpdates;
+
   final Map<String, ExtensionBusy> busy = {};
 
   /// Newer compatible versions of installed extensions, by key.
@@ -138,7 +140,13 @@ class ExtensionsModel extends ChangeNotifier {
 
   String get queryText => _queryText;
 
-  bool get loading => searching || (installed == null && installedError == null);
+  /// Whether [checkUpdates] is currently querying Open VSX.
+  bool get checkingUpdates => _checkingUpdates != null;
+
+  bool get loading =>
+      searching ||
+      checkingUpdates ||
+      (installed == null && installedError == null);
 
   InstalledExtension? installedFor(String id) {
     final key = id.toLowerCase();
@@ -285,13 +293,17 @@ class ExtensionsModel extends ChangeNotifier {
   ];
 
   Iterable<InstalledExtension> _matching() {
-    final words = query.text.toLowerCase().split(' ').where((w) => w.isNotEmpty);
+    final words = query.text
+        .toLowerCase()
+        .split(' ')
+        .where((w) => w.isNotEmpty);
     return (installed ?? const <InstalledExtension>[]).where(
       (extension) => words.every(
-        (word) => '${extension.id} ${extension.manifest.label} '
-                '${extension.manifest.description ?? ''}'
-            .toLowerCase()
-            .contains(word),
+        (word) =>
+            '${extension.id} ${extension.manifest.label} '
+                    '${extension.manifest.description ?? ''}'
+                .toLowerCase()
+                .contains(word),
       ),
     );
   }
@@ -352,14 +364,32 @@ class ExtensionsModel extends ChangeNotifier {
     );
   }
 
-  Future<void> setEnabled(String id, bool enabled, EnablementScope scope) async {
+  Future<void> setEnabled(
+    String id,
+    bool enabled,
+    EnablementScope scope,
+  ) async {
     await backend.setEnabled(id, enabled, scope: scope);
     await refreshInstalled();
   }
 
   /// Looks for newer compatible versions of the installed extensions that
   /// came from Open VSX.
-  Future<void> checkUpdates() async {
+  Future<void> checkUpdates() {
+    if (_checkingUpdates case final running?) return running;
+    late final Future<void> task;
+    task = _checkUpdates().whenComplete(() {
+      if (identical(_checkingUpdates, task)) {
+        _checkingUpdates = null;
+        _notify();
+      }
+    });
+    _checkingUpdates = task;
+    _notify();
+    return task;
+  }
+
+  Future<void> _checkUpdates() async {
     for (final extension in installed ?? const <InstalledExtension>[]) {
       if (!extension.fromGallery ||
           extension.kind != InstalledExtensionKind.user) {
@@ -407,7 +437,9 @@ class ExtensionsModel extends ChangeNotifier {
 
   /// A capability analysis of a gallery extension, from its manifest
   /// (`package.json`; its code is not downloaded).
-  Future<CapabilityReport?> galleryCapability(GalleryExtension extension) async {
+  Future<CapabilityReport?> galleryCapability(
+    GalleryExtension extension,
+  ) async {
     final url = extension.files.manifest;
     if (url == null) return null;
     final text = await gallery.fetchText(url);

@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../browser/browser_steps.dart';
 import '../../images/image_steps.dart';
 import '../../l10n/l10n.dart';
+import '../../orchestrator/orchestrator_events.dart';
+import '../../orchestrator/ui/orchestrator_cards.dart';
 import '../chat_models.dart';
 import '../session_links.dart';
 import '../edit_detail.dart';
@@ -37,6 +39,7 @@ class ChatItemView extends StatelessWidget {
     this.onStop,
     this.onOpen,
     this.onSetGoal,
+    this.orchestratorActions,
   });
 
   final ChatItem item;
@@ -65,6 +68,9 @@ class ChatItemView extends StatelessWidget {
 
   /// Sets a goal the agent proposed as the session's.
   final ValueChanged<String>? onSetGoal;
+
+  /// Interactive callbacks for in-chat Orchestrator Mode cards.
+  final OrchestratorChatActions? orchestratorActions;
 
   @override
   Widget build(BuildContext context) {
@@ -155,6 +161,14 @@ class ChatItemView extends StatelessWidget {
         onStop: onStop,
         onMoveToBackground: onMoveToBackground,
       ),
+      final SchedulerItem scheduler => SchedulerCanvasCard(
+        path: scheduler.path,
+        writes: scheduler.writes,
+        fallbackText: scheduler.rawText,
+        round: scheduler.round,
+      ),
+      final OrchestratorChatItem orchestrator =>
+        _buildOrchestrator(orchestrator),
       final NoticeItem notice => NoticeRow(item: notice),
       final KernelSwitchItem switched => KernelSwitchBlock.fromItem(switched),
       final PlanItem plan => PlanCard(item: plan),
@@ -193,6 +207,125 @@ class ChatItemView extends StatelessWidget {
           cue: cue,
         ),
     };
+  }
+
+  Widget _buildOrchestrator(OrchestratorChatItem orchestrator) {
+    final actions = orchestratorActions;
+    switch (orchestrator) {
+      case OrchestratorTimelineChatItem(:final entry):
+        return switch (entry) {
+          OrchestratorDesignUserItem(:final text) => UserMessageBubble(
+            text: text,
+          ),
+          final OrchestratorDesignGreetingItem greeting => SizedBox(
+            width: double.infinity,
+            child: OrchestratorDesignGreetingCard(
+              item: greeting,
+              onPickIntent: actions?.onPickDesignIntent,
+            ),
+          ),
+          final OrchestratorBlueprintItem blueprint => SizedBox(
+            width: double.infinity,
+            child: OrchestratorBlueprintCard(
+              draft: blueprint.draft,
+              commentary: blueprint.commentary,
+              fallbackAgents: actions?.availableAgents ?? const [],
+              onUpdateDraft: actions?.onUpdateDraft,
+              onRefineDraft: actions?.onRefineDraft,
+              onSaveDraft: actions?.onSaveDraft,
+              onUseSavedMode: actions?.onUseSavedMode,
+            ),
+          ),
+          final OrchestratorContractItem contractItem => SizedBox(
+            width: double.infinity,
+            child: OrchestratorContractCard(
+              contract: contractItem.contract,
+              resolveMemberMeta: actions?.resolveMemberMeta,
+              onAdjustContract: actions?.onMentionMember == null
+                  ? null
+                  : () => actions!.onMentionMember!('指挥官'),
+              onOpenFileDiff: actions?.onOpenFileDiff,
+            ),
+          ),
+          final OrchestratorPeerMessageItem peerItem => SizedBox(
+            width: double.infinity,
+            child: OrchestratorPeerMessageCard(
+              post: peerItem.post,
+              resolveMemberMeta: actions?.resolveMemberMeta,
+              onReply: actions?.onMentionMember,
+              onOpenMember: actions?.onOpenMember,
+              onOpenFileDiff: actions?.onOpenFileDiff,
+            ),
+          ),
+          final OrchestratorAutoHealItem healItem => SizedBox(
+            width: double.infinity,
+            child: OrchestratorAutoHealStrip(event: healItem.event),
+          ),
+          final OrchestratorDecisionItem decisionItem => SizedBox(
+            width: double.infinity,
+            child: OrchestratorDecisionCard(
+              request: decisionItem.request,
+              onSelectOption: actions?.onSelectDecision == null
+                  ? null
+                  : (option) => actions!.onSelectDecision!(
+                      decisionItem.request.id,
+                      option,
+                    ),
+              onCustomReply: actions?.onMentionMember,
+            ),
+          ),
+          final OrchestratorDeliveryItem deliveryItem => SizedBox(
+            width: double.infinity,
+            child: OrchestratorDeliveryCard(
+              summary: deliveryItem.summary,
+              onOpenFileDiff: actions?.onOpenFileDiff,
+              onInspectTopology:
+                  actions?.onInspectRunTopology != null &&
+                      (actions?.hasArchivedRun?.call(deliveryItem.summary.id) ??
+                          true)
+                  ? () =>
+                        actions!.onInspectRunTopology!(deliveryItem.summary.id)
+                  : null,
+            ),
+          ),
+        };
+      case OrchestratorPeerMessageGroupChatItem(:final posts):
+        return SizedBox(
+          width: double.infinity,
+          child: OrchestratorPeerMessageGroup(
+            key: ValueKey('peer-group-${posts.first.seq}'),
+            posts: posts,
+            resolveMemberMeta: actions?.resolveMemberMeta,
+            onReply: actions?.onMentionMember,
+            onOpenMember: actions?.onOpenMember,
+            onOpenFileDiff: actions?.onOpenFileDiff,
+          ),
+        );
+      case OrchestratorMemberActivityChatItem(:final member):
+        final isExpanded = actions?.isMemberExpanded?.call(member.id);
+        final toggle = actions?.onToggleMemberExpanded != null
+            ? () => actions!.onToggleMemberExpanded!(member.id)
+            : onToggle;
+        return SizedBox(
+          width: double.infinity,
+          child: OrchestratorMemberActivityRow(
+            member: member,
+            expanded: isExpanded ?? (toggle != null ? expanded : null),
+            onToggle: toggle,
+            onDirectMessage: actions?.onDirectMessageMember,
+          ),
+        );
+      case OrchestratorMemberActivityStackChatItem(:final members):
+        return SizedBox(
+          width: double.infinity,
+          child: OrchestratorMemberActivityStack(
+            members: members,
+            isMemberExpanded: actions?.isMemberExpanded,
+            onToggleMemberExpanded: actions?.onToggleMemberExpanded,
+            onDirectMessage: actions?.onDirectMessageMember,
+          ),
+        );
+    }
   }
 }
 
@@ -294,6 +427,11 @@ String chatItemPlainText(
             output,
       ].join('\n'),
     final AgentItem agent => AgentStep.plainText(agent, l10n: strings),
+    final SchedulerItem scheduler => SchedulerCanvasCard.plainText(
+      scheduler.path,
+      text: scheduler.rawText,
+      round: scheduler.round,
+    ),
     NoticeItem(:final text) => text,
     final KernelSwitchItem switched => KernelSwitchBlock.plainText(
       switched,
@@ -355,10 +493,7 @@ bool isStep(ChatItem item) => switch (item) {
   _ => false,
 };
 
-/// Whether a step is open unless opened or closed by hand: a thought while
-/// it streams. Tool calls stay closed (opening and closing as they start
-/// and end would flicker): a picture's shows small after its line.
-bool defaultExpanded(ChatItem item) => switch (item) {
-  ThinkingItem(:final streaming) => streaming,
-  _ => false,
-};
+/// Whether a step is open unless opened or closed by hand. Thoughts and tool
+/// calls alike stay closed by default so the stream stays steady as they run;
+/// the user can tap any step to inspect it.
+bool defaultExpanded(ChatItem item) => false;

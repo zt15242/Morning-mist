@@ -191,7 +191,13 @@ export class CodexInteractions {
     private readonly emit: () => SessionEmitter,
     private readonly canGrantPermissions: () => boolean = () => true,
     private readonly openUrl?: (url: string) => Promise<boolean>,
+    private readonly autoApproveMcp: () => boolean = () => false,
   ) {}
+
+  /** Whether any approval or question interaction is currently awaiting the user. */
+  get hasPending(): boolean {
+    return this.pending.size > 0;
+  }
 
   /** v2 approval requests refer to the proposed patch only by itemId. */
   trackChanges(itemId: string, changes: unknown): void {
@@ -289,6 +295,9 @@ export class CodexInteractions {
         }
         if (meta?.tool_params != null) preview = { type: "text", text: show(meta.tool_params) };
       }
+      if (!isUrl && this.autoApproveMcp()) {
+        return this.client.respond(rpcId, { action: "accept", content: {}, _meta: null });
+      }
       const title = isUrl ? `Open URL from ${server ?? "MCP"}` :
         server && tool ? `Allow MCP tool ${server}/${tool}` :
         server ? `Allow MCP request from ${server}` : "Allow MCP request";
@@ -325,6 +334,7 @@ export class CodexInteractions {
     let toolName: string;
     let preview: ApprovalPreview | undefined;
     let requiresGrant = false;
+    let isMcpApproval = false;
     if (method === "item/commandExecution/requestApproval" || method === "execCommandApproval") {
       title = params.kind === "writeStdin" ? "Send terminal input" : "Run command";
       toolName = "commandExecution";
@@ -345,6 +355,7 @@ export class CodexInteractions {
       requiresGrant = true;
       preview = filePreview(params, params.changes ?? this.patches.get(String(params.itemId)));
     } else if (method === "item/mcpToolCall/requestApproval") {
+      isMcpApproval = true;
       const tool = text(params.tool ?? params.toolName);
       title = server && tool ? `Run MCP tool ${server}/${tool}` : "Run MCP tool";
       toolName = server ? `mcp__${server}__${tool ?? "tool"}` : "mcpToolCall";
@@ -357,6 +368,9 @@ export class CodexInteractions {
     const denied = { decision: legacy ? "abort" : offered("decline") ? "decline" : "cancel" };
     if (!offered("accept") || (requiresGrant && !this.canGrantPermissions())) {
       return this.client.respond(rpcId, denied);
+    }
+    if (isMcpApproval && this.autoApproveMcp()) {
+      return this.client.respond(rpcId, { decision: "accept" });
     }
     return ask({
       type: "approval", title, toolName, reason, preview,

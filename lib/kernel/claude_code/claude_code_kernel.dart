@@ -23,6 +23,7 @@ import '../../models/model_providers.dart';
 import '../../models/model_runtime.dart';
 import '../../models/plugin_quota_windows.dart'
     show isPluginQuotaEmpty, maskPluginAccount, pluginQuotaToLimits;
+import '../../orchestrator/scheduler_file.dart' show SchedulerFile;
 import '../../remote/port_forwards.dart';
 import '../../remote/remote_claude.dart' show remoteCoreOf;
 import '../../remote/remote_location.dart';
@@ -167,6 +168,7 @@ class ClaudeCodeKernel
     this._codex,
     ProviderEnvironment? providerEnvironment,
     Future<bool> Function(String url)? openLink,
+    this.interruptTimeout = const Duration(seconds: 8),
   }) : _openLink = openLink ?? openExternal,
        _usageOffBy = usageOffBy ?? _usageOn,
        _providers = providers ?? ModelProviders.current,
@@ -319,6 +321,8 @@ class ClaudeCodeKernel
   /// The ChatGPT providers' accounts: the app's when null.
   final CodexService? _codex;
   final ProviderEnvironment _providerEnvironment;
+  final Duration interruptTimeout;
+  Timer? _cancelWatchdog;
 
   static Future<String?> _usageOn() async => null;
 
@@ -364,6 +368,16 @@ class ClaudeCodeKernel
   /// first discovery so [loadEarlier] interleaves earlier pages' board posts
   /// and populates earlier worker cards in place.
   SwarmSnapshot? _restoredSwarm;
+
+  /// Whether at least one live `swarm_update` has already arrived in this
+  /// kernel instance, so the resumed-session fallback only evaluates the first
+  /// live snapshot.
+  bool _liveSwarmSeen = false;
+
+  /// UTC timestamp of the first user turn sent in this kernel instance, used
+  /// to distinguish pre-existing swarm history from a swarm newly started
+  /// after resuming a conversation.
+  DateTime? _firstSentAt;
 
   /// Earliest entry UTC timestamp loaded so far, used as the upper bound when
   /// interleaving swarm board posts into an earlier page.
@@ -419,6 +433,7 @@ class ClaudeCodeKernel
   DateTime? _turnStarted;
   final Map<String, KernelTurn> _sent = {};
   final Set<String> _queued = {};
+  int _rewindingCount = 0;
 
   /// Turns stopped here: the CLI's word that it took one up (sent just
   /// before, it may not have yet) does not start it again.
@@ -752,6 +767,11 @@ class ClaudeCodeKernel
   /// says (`interrupt_send_now_v1`).
   bool _sendsNow = false;
 
+  /// Whether a plain `interrupt` stops only the running turn and leaves
+  /// background tasks running, as its init says
+  /// (`interrupt_spares_background_v1`).
+  bool _interruptSparesBackground = false;
+
   /// When the usage limit the last turn hit resets (see
   /// [ReportsUsageLimit]): the account's own plan's, or every ChatGPT
   /// account of a provider out of quota; another provider's limits are
@@ -1047,9 +1067,11 @@ class ClaudeCodeKernel
           instructions: workspace?.instructions,
           ownPrompt: workspace?.ownPrompt ?? false,
           approvesAll: workspace?.approvesAll ?? false,
+          noQuestions: workspace?.noQuestions ?? false,
           tools: workspace?.tools,
           userServers: workspace?.userServers ?? false,
           allowed: workspace?.allowedTools ?? const [],
+          disallowedTools: workspace?.disallowedTools ?? const [],
           models: switch (custom) {
             (final provider, _) => _requestedModels(provider),
             null => const [],
@@ -1231,7 +1253,13 @@ class ClaudeCodeKernel
     );
   }
 
+  void _clearCancelWatchdog() {
+    _cancelWatchdog?.cancel();
+    _cancelWatchdog = null;
+  }
+
   void _teardown() {
+    _clearCancelWatchdog();
     _usage?.close();
     _usage = null;
     unawaited(_subscription?.cancel());
@@ -1247,6 +1275,8 @@ class ClaudeCodeKernel
       transport.close();
     }
     _transport = null;
+    _sendsNow = false;
+    _interruptSparesBackground = false;
     _cliWorking = false;
     _releaseWanted = false;
   }
@@ -1448,6 +1478,7 @@ class ClaudeCodeKernel
       }
     }
     _sent[turn.id] = turn;
+    _firstSentAt ??= DateTime.now().toUtc();
     if (_turn != null && _running && _providerKey != _launchedProvider) {
       // Another upstream picked while a turn runs (one retrying a provider
       // out of its usage, say): the message is for it, not for the process
@@ -1520,6 +1551,7 @@ class ClaudeCodeKernel
   /// Gives the CLI the messages held for it, as far as [_holds] lets it: one
   /// waiting there was taken up, or taken back.
   void _release() {
+    if (_rewindingCount > 0) return;
     while (_held.isNotEmpty && !_holds) {
       final MapEntry(key: id, value: ask) = _held.entries.first;
       _held.remove(id);
@@ -1684,13 +1716,19 @@ class ClaudeCodeKernel
         model: usage.model,
       );
     }
-    for (final MapEntry(key: id, value: permission) in _permissions.entries) {
+    for (final MapEntry(key: id, value: permission) in [
+      ..._permissions.entries,
+    ]) {
+      if (_interruptSparesBackground &&
+          permission.request?['agent_id'] != null) {
+        continue;
+      }
+      _permissions.remove(id);
       emit(InteractionResolved(nextSeq, id));
       if (permission.sdk case final sdk? when !sdk.isCompleted) {
         sdk.complete(null);
       }
     }
-    _permissions.clear();
     // Stopped too: its work folds all the same (the session file tells it
     // was stopped). Unprompted turns have no prompt uuid in the session file,
     // so key them by the final assistant message's uuid instead — unless they
@@ -1740,8 +1778,72 @@ class ClaudeCodeKernel
     final turn = _turn;
     if (turn == null) return;
     _stoppedTurns.add(turn);
-    _tell('interrupt');
     _endTurn(interrupted: true);
+    _interruptAndRecover();
+  }
+
+  /// Sends `interrupt` with a bounded timeout and tears down the underlying
+  /// process if it fails to acknowledge or remains stuck in `running` state
+  /// past [_interruptTimeout], re-dispatching any follow-up turn onto a fresh
+  /// process.
+  void _interruptAndRecover() {
+    final transport = _transport;
+    final control = _control;
+    if (!_running || transport == null || control == null) return;
+    _clearCancelWatchdog();
+    unawaited(
+      control
+          .request('interrupt', const {}, interruptTimeout)
+          .then(
+            (_) {
+              if (_disposed ||
+                  !identical(_transport, transport) ||
+                  !_cliWorking) {
+                return;
+              }
+              _clearCancelWatchdog();
+              _cancelWatchdog = Timer(interruptTimeout, () {
+                if (_disposed ||
+                    !identical(_transport, transport) ||
+                    !_cliWorking) {
+                  return;
+                }
+                _recoverFromStuckInterrupt(transport);
+              });
+            },
+            onError: (Object _) {
+              if (_disposed || !identical(_transport, transport)) return;
+              _recoverFromStuckInterrupt(transport);
+            },
+          ),
+    );
+  }
+
+  void _recoverFromStuckInterrupt(ClaudeCodeTransport stuck) {
+    if (_disposed || !identical(_transport, stuck)) return;
+    final activeTurn = _turn;
+    final inFlightQueued = [
+      for (final id in _queued)
+        if (!_held.containsKey(id)) id,
+    ];
+    _teardown();
+    _translator.endTasks();
+    _setHealth(KernelHealth.idle);
+    if (inFlightQueued.isNotEmpty) {
+      final restoredHeld = <String, bool>{
+        for (final id in inFlightQueued) id: _inAsk,
+        ..._held,
+      };
+      _held
+        ..clear()
+        ..addAll(restoredHeld);
+    }
+    if (activeTurn != null) {
+      if (_sent[activeTurn] case final turn?) {
+        _write(turn, ask: _inAsk);
+      }
+    }
+    _release();
   }
 
   /// Completes as the turn's calls of the app's own tools are given up
@@ -1917,6 +2019,8 @@ class ClaudeCodeKernel
     String? lastSeen,
   }) {
     final rewound = Completer<bool>();
+    final queuedAtRequest = [..._queued];
+    _rewindingCount++;
     _writes = _writes
         .then(
           (_) => _request('rewind_conversation', {
@@ -1935,6 +2039,14 @@ class ClaudeCodeKernel
               'rewind_conversation',
               '${response['error'] ?? response['reason'] ?? 'turned down'}',
             );
+          }
+          final qIdx = queuedAtRequest.indexOf(itemId);
+          final dropped = qIdx >= 0
+              ? queuedAtRequest.sublist(qIdx)
+              : queuedAtRequest;
+          for (final id in dropped) {
+            _queued.remove(id);
+            _held.remove(id);
           }
           final at = _turnKernels.indexWhere((t) => t.promptId == itemId);
           if (at >= 0) _turnKernels.removeRange(at, _turnKernels.length);
@@ -1960,6 +2072,10 @@ class ClaudeCodeKernel
             ),
           );
           rewound.complete(false);
+        })
+        .whenComplete(() {
+          if (_rewindingCount > 0) _rewindingCount--;
+          if (!_disposed) _release();
         });
     return rewound.future;
   }
@@ -2056,6 +2172,9 @@ class ClaudeCodeKernel
   @override
   void moveToBackground(String toolUseId) =>
       _tell('background_tasks', {'tool_use_id': toolUseId});
+
+  @override
+  bool get interruptStopsBackgroundTasks => !_interruptSparesBackground;
 
   // --- MCP servers ------------------------------------------------------------------
 
@@ -2273,6 +2392,19 @@ class ClaudeCodeKernel
       });
       return;
     }
+    // Tools explicitly disallowed for this workspace (e.g. AskUserQuestion /
+    // EnterPlanMode / ExitPlanMode in unattended Design Studio or orchestrator
+    // workers) are denied immediately with actionable guidance.
+    if (_workspace?.disallowedTools.contains(tool) ?? false) {
+      _control!.respond(requestId, {
+        'behavior': 'deny',
+        'message':
+            tool == 'AskUserQuestion' || (_workspace?.noQuestions ?? false)
+            ? _noQuestions
+            : _toolDisabled,
+      });
+      return;
+    }
     // The plan is put to the user without waiting on them: its card
     // awaits, the turn ends, and their next message starts it (see
     // startBuilding) or says what should change. The CLI stays in Plan.
@@ -2280,6 +2412,13 @@ class ClaudeCodeKernel
       _control!.respond(requestId, {
         'behavior': 'deny',
         'message': ClaudeTranslator.planPresented,
+      });
+      return;
+    }
+    if (tool == 'AskUserQuestion' && (_workspace?.noQuestions ?? false)) {
+      _control!.respond(requestId, {
+        'behavior': 'deny',
+        'message': _noQuestions,
       });
       return;
     }
@@ -2531,9 +2670,12 @@ class ClaudeCodeKernel
         _reportedModel = message['model'] as String?;
         // Started again on the model picked, not on the one in its place.
         if (_reportedModel != _fallback) _fallback = null;
-        _sendsNow = (message['capabilities'] as List? ?? const []).contains(
-          'interrupt_send_now_v1',
-        );
+        if (message['capabilities'] case final List<Object?> capabilities) {
+          _sendsNow = capabilities.contains('interrupt_send_now_v1');
+          _interruptSparesBackground = capabilities.contains(
+            'interrupt_spares_background_v1',
+          );
+        }
         if (message.containsKey('effort')) {
           _appliedEffort = message['effort'] as String?;
         }
@@ -2587,6 +2729,7 @@ class ClaudeCodeKernel
         _translator.translate(message);
       case 'system' when message['subtype'] == 'session_state_changed':
         _cliWorking = message['state'] != 'idle';
+        if (!_cliWorking) _clearCancelWatchdog();
         // A turn's checks of the goal are all kept by now.
         if (!_cliWorking) _syncGoal();
         if (!_cliWorking && _releaseWanted) release();
@@ -2618,6 +2761,20 @@ class ClaudeCodeKernel
       case 'system' when message['subtype'] == 'swarm_update':
         if (message['swarm'] case final Map<Object?, Object?> raw) {
           final snapshot = SwarmSnapshot.fromJson(raw.cast<String, Object?>());
+          if (!_liveSwarmSeen &&
+              _context.resume != null &&
+              _restoredSwarm == null) {
+            if (_firstSentAt case final firstSentAt?) {
+              final cutoff = firstSentAt.subtract(const Duration(seconds: 5));
+              if (_translator.recordSwarmHistoryBefore(snapshot, cutoff)) {
+                _restoredSwarm = snapshot;
+              }
+            } else {
+              _restoredSwarm = snapshot;
+              _translator.recordSwarmHistory(snapshot);
+            }
+          }
+          _liveSwarmSeen = true;
           _translator.applySwarm(snapshot);
           emit(SwarmReported(nextSeq, snapshot));
         }
@@ -2798,11 +2955,12 @@ class ClaudeCodeKernel
     }
     final path = tool?['file_path'] ?? tool?['notebook_path'];
     final watch = _editWatch;
-    // A plan is not a change to review.
+    // A plan or `.scheduler` file is not a change to review.
     if (watch != null &&
         path is String &&
         path.isNotEmpty &&
-        !ClaudeTranslator.isPlanPath(path)) {
+        !ClaudeTranslator.isPlanPath(path) &&
+        !SchedulerFile.isSchedulerPath(path)) {
       final told = switch (request['callback_id']) {
         _beforeEdit => watch.beforeEdit(path),
         _afterEdit => watch.afterEdit(path),
@@ -2883,6 +3041,10 @@ class ClaudeCodeKernel
   /// link to visit as leave to open it. Asked in any mode, as a question
   /// of the agent's is: it is not an action the approvals cover.
   void _elicitation(String requestId, Map<String, Object?> request) {
+    if (_workspace?.noQuestions ?? false) {
+      _control!.respond(requestId, {'action': 'decline'});
+      return;
+    }
     final server =
         request['display_name'] as String? ??
         request['mcp_server_name'] as String? ??
@@ -2922,6 +3084,7 @@ class ClaudeCodeKernel
     if (id == null) return;
     switch (message['state']) {
       case 'started':
+        _clearCancelWatchdog();
         if (_queued.remove(id)) {
           emit(
             ItemUpserted(nextSeq, id, switch (_sent[id]) {
@@ -2943,6 +3106,7 @@ class ClaudeCodeKernel
   }
 
   void _result(Map<String, Object?> message) {
+    _clearCancelWatchdog();
     // The session's cost so far: the turn's is what it grew by (all of it
     // when it fell, the CLI having started over).
     double? turnCost;
@@ -4026,7 +4190,8 @@ class ClaudeCodeKernel
         ..keptTurns = kept
         ..prepareReplayKernels(page.entries);
       var counted = false;
-      var whole = page.earlier == null;
+      final indexedResults = page.toolResultTokens;
+      var whole = page.earlier == null || indexedResults != null;
       final agentToolUseIds = <String>{};
       final subagentConvIds = <String, String>{};
       _replayedEarliestUtc = _translator.replayEntriesWithSwarm(
@@ -4042,7 +4207,9 @@ class ClaudeCodeKernel
           } else if (line['type'] == 'user') {
             _collectSubagentConvIds(line, agentToolUseIds, subagentConvIds);
           }
-          _results.add(line);
+          if (indexedResults == null) {
+            _results.add(line);
+          }
           // What the model told before it is no longer what it holds.
           if (line case {'type': 'system', 'subtype': 'compact_boundary'}) {
             _toldContext = null;
@@ -4050,6 +4217,9 @@ class ClaudeCodeKernel
           }
         },
       );
+      if (indexedResults != null) {
+        _results.seed(indexedResults);
+      }
       if (restoredSwarm != null) {
         emit(SwarmReported(nextSeq, restoredSwarm));
       }
@@ -4279,6 +4449,12 @@ class ClaudeCodeKernel
   // --- Options ------------------------------------------------------------------------
 
   void _applyInitialize(Map<String, Object?> response) {
+    if (response['capabilities'] case final List<Object?> capabilities) {
+      _sendsNow = capabilities.contains('interrupt_send_now_v1');
+      _interruptSparesBackground = capabilities.contains(
+        'interrupt_spares_background_v1',
+      );
+    }
     // Claude Code's own models are those it lists set up as the user has
     // it: one on a provider lists what the provider's names stand in for.
     final own = _launchedProvider.isEmpty;
@@ -5363,6 +5539,19 @@ class ClaudeCodeKernel
       'messages. Ask them in your reply instead, briefly, and wait for '
       'their answer.';
 
+  /// The answer to a question when asking the user is strictly forbidden
+  /// (e.g. Orchestrator Design Studio or unattended background workers).
+  static const _noQuestions =
+      'Questions are disabled in this unattended session: do NOT call '
+      'AskUserQuestion and do NOT ask the user clarifying questions in your '
+      'reply. Proceed immediately with sensible defaults based on the '
+      'available context and tools.';
+
+  /// The answer when a disallowed tool is somehow requested by an external CLI.
+  static const _toolDisabled =
+      'This tool is disabled in this session. Proceed directly without '
+      'calling it.';
+
   /// The answer to what would be asked in Don't ask.
   static const _notAsked =
       'The user is not asked in this mode, and this is not pre-approved.';
@@ -5377,12 +5566,9 @@ class ClaudeCodeKernel
   /// The CLI's mode for the approvals picked. Full access is not the
   /// CLI's bypassPermissions, which it refuses as root and cannot switch
   /// to unless started allowing it: it accepts edits, and what it asks
-  /// about otherwise is approved in [_permission]. Local plugins keep that
-  /// mapping for the same reason, while remote-workspace plugins receive the
-  /// real `bypassPermissions` mode so their remote MCP server tracks it.
-  String get _cliApproval =>
-      !(_onPlugin && RemoteLocation.isRemote(_cwd)) &&
-          _approval == 'bypassPermissions'
+  /// about otherwise is approved in [_permission]. Plugins do not share
+  /// that CLI restriction and receive the real `bypassPermissions` mode.
+  String get _cliApproval => !_onPlugin && _approval == 'bypassPermissions'
       ? 'acceptEdits'
       : _approval;
 

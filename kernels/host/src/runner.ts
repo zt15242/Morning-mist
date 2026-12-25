@@ -102,7 +102,7 @@ const RPC_REQUEST_CANCELLED = -32800;
 const HOST_REQUEST_TIMEOUT_MS = 30_000;
 const HOST_LOOPBACK_TIMEOUT_MS = 60_000;
 const HOST_LONG_REQUEST_TIMEOUT_MS = 15 * 60_000;
-const HOST_MCP_TIMEOUT_MS = 60 * 60_000;
+const HOST_MCP_TIMEOUT_MS = 11 * 60_000;
 
 class RpcMethodError extends Error {
   constructor(
@@ -619,13 +619,59 @@ async function main(): Promise<void> {
     sendNotification("host/log", params);
   }
 
+  const PROXY_ENV_KEYS = [
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+  ] as const;
+
+  const baseEnv: Record<string, string | undefined> = {
+    ...(process.env as Record<string, string | undefined>),
+  };
+  const appliedProxyKeys = new Set<string>();
+
   function buildMergedEnv(
     proxyEnv: Record<string, string>,
   ): Record<string, string | undefined> {
     return {
-      ...(process.env as Record<string, string | undefined>),
+      ...baseEnv,
       ...proxyEnv,
     };
+  }
+
+  function applyProxyEnv(
+    nextProxyEnv: Record<string, string>,
+    resetManaged: boolean,
+  ): void {
+    const keys = Object.keys(nextProxyEnv);
+    if (resetManaged) {
+      for (const k of PROXY_ENV_KEYS) {
+        delete baseEnv[k];
+        delete process.env[k];
+      }
+      for (const k of appliedProxyKeys) {
+        delete baseEnv[k];
+        delete process.env[k];
+      }
+      appliedProxyKeys.clear();
+    }
+    if (resetManaged || keys.length > 0) {
+      for (const [k, v] of Object.entries(nextProxyEnv)) {
+        appliedProxyKeys.add(k);
+        if (v === "") {
+          delete process.env[k];
+        } else {
+          process.env[k] = v;
+        }
+      }
+    }
+    hostCtx.proxyEnv = nextProxyEnv;
+    hostCtx.env = buildMergedEnv(nextProxyEnv);
   }
 
   const hostCtx: KernelHostContext = {
@@ -790,13 +836,26 @@ async function main(): Promise<void> {
         entry: note,
       });
     },
-    async readStoreChain(instanceId: string): Promise<{
+    async readStoreChain(
+      instanceId: string,
+      options?: {
+        knownLeaf?: string | null;
+        knownLength?: number;
+      },
+    ): Promise<{
       chain: Record<string, unknown>[];
+      unchanged?: boolean;
+      extras?: Record<string, unknown>[];
       file?: string | null;
       sessionId?: string | null;
       leaf?: string | null;
     }> {
-      const result = await requestHost("host/readStoreChain", { instanceId });
+      const params: Record<string, unknown> = { instanceId };
+      if (options && typeof options.knownLength === "number") {
+        params.knownLength = options.knownLength;
+        if (options.knownLeaf !== undefined) params.knownLeaf = options.knownLeaf;
+      }
+      const result = await requestHost("host/readStoreChain", params);
       const rec = asRecord(result);
       const chain = Array.isArray(rec.chain)
         ? (rec.chain.filter(
@@ -805,10 +864,18 @@ async function main(): Promise<void> {
         : [];
       const out: {
         chain: Record<string, unknown>[];
+        unchanged?: boolean;
+        extras?: Record<string, unknown>[];
         file?: string | null;
         sessionId?: string | null;
         leaf?: string | null;
       } = { chain };
+      if (rec.unchanged === true) out.unchanged = true;
+      if (Array.isArray(rec.extras)) {
+        out.extras = rec.extras.filter(
+          (entry) => entry && typeof entry === "object" && !Array.isArray(entry),
+        ) as Record<string, unknown>[];
+      }
       if (typeof rec.file === "string" || rec.file === null) out.file = rec.file;
       if (typeof rec.sessionId === "string" || rec.sessionId === null) {
         out.sessionId = rec.sessionId;
@@ -1100,8 +1167,7 @@ async function main(): Promise<void> {
         }
         hostCtx.config = asRecord(params.config);
         hostCtx.secrets = asStringMap(params.secrets);
-        hostCtx.proxyEnv = asStringMap(params.proxyEnv);
-        hostCtx.env = buildMergedEnv(hostCtx.proxyEnv);
+        applyProxyEnv(asStringMap(params.proxyEnv), false);
         hostCtx.hostInfo = parseHostInfo(
           params.hostInfo,
           hostCtx.platform,
@@ -1149,8 +1215,7 @@ async function main(): Promise<void> {
         if ("config" in params) hostCtx.config = asRecord(params.config);
         if ("secrets" in params) hostCtx.secrets = asStringMap(params.secrets);
         if ("proxyEnv" in params) {
-          hostCtx.proxyEnv = asStringMap(params.proxyEnv);
-          hostCtx.env = buildMergedEnv(hostCtx.proxyEnv);
+          applyProxyEnv(asStringMap(params.proxyEnv), true);
         }
         const update: ConfigUpdateEvent = {
           config: hostCtx.config,
@@ -1946,18 +2011,19 @@ async function main(): Promise<void> {
 
   // Stream NDJSON from stdin with arbitrary chunk splitting & large-line support
   const decoder = new TextDecoder("utf-8");
-  let buffer = "";
+  const parts: string[] = [];
   let stdinClosed = false;
+  const flush = (tail: string) => {
+    if (parts.length === 0) return handleLine(tail);
+    if (tail.length > 0) parts.push(tail);
+    handleLine(parts.splice(0).join(""));
+  };
 
   const onStdinEnded = () => {
     if (stdinClosed) return;
     stdinClosed = true;
-    buffer += decoder.decode();
-    if (buffer.length > 0) {
-      const remaining = buffer;
-      buffer = "";
-      handleLine(remaining);
-    }
+    const tail = decoder.decode();
+    if (parts.length > 0 || tail.length > 0) flush(tail);
     void handleExitSignal();
   };
 
@@ -1966,14 +2032,14 @@ async function main(): Promise<void> {
       typeof chunk === "string"
         ? chunk
         : decoder.decode(chunk, { stream: true });
-    buffer += text;
-    let newlineIndex = buffer.indexOf("\n");
+    let start = 0;
+    let newlineIndex = text.indexOf("\n");
     while (newlineIndex !== -1) {
-      const line = buffer.slice(0, newlineIndex);
-      buffer = buffer.slice(newlineIndex + 1);
-      handleLine(line);
-      newlineIndex = buffer.indexOf("\n");
+      flush(text.slice(start, newlineIndex));
+      start = newlineIndex + 1;
+      newlineIndex = text.indexOf("\n", start);
     }
+    if (start < text.length) parts.push(text.slice(start));
   });
   process.stdin.on("end", onStdinEnded);
   process.stdin.on("close", onStdinEnded);

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
+import 'package:flutter_math_fork/tex.dart' show MacroDefinition;
 import 'package:markdown/markdown.dart' as md;
 
 import '../../theme/app_theme.dart';
@@ -57,6 +58,15 @@ class InlineMathSyntax extends md.InlineSyntax {
       );
 
   @override
+  bool tryMatch(md.InlineParser parser, [int? startMatchPos]) {
+    final pos = startMatchPos ?? parser.pos;
+    if (pos >= parser.source.length) return false;
+    final code = parser.source.codeUnitAt(pos);
+    if (code != 0x24 /* $ */ && code != 0x5C /* \ */) return false;
+    return super.tryMatch(parser, startMatchPos);
+  }
+
+  @override
   bool onMatch(md.InlineParser parser, Match match) {
     final display = match[1] != null;
     parser.addNode(
@@ -78,6 +88,25 @@ class MathView extends StatelessWidget {
   static TextStyle get _style =>
       TextStyle(color: AppColors.textPrimary, fontSize: 14.5);
 
+  // flutter_math_fork's \operatorname handler consumes the following group with
+  // greediness 1, rejecting \left, \bigl, and nested \operatorname (all
+  // greediness 1). Expanding to \mathop{\mathrm{#1}} bypasses that handler
+  // while keeping op spacing and script/limit attachment.
+  static final _displaySettings = TexParserSettings(
+    macros: {
+      r'\operatorname': MacroDefinition.fromString(r'\mathop{\mathrm{#1}}'),
+      r'\operatorname*':
+          MacroDefinition.fromString(r'\mathop{\mathrm{#1}}\limits'),
+    },
+  );
+
+  static final _inlineSettings = TexParserSettings(
+    macros: {
+      r'\operatorname': MacroDefinition.fromString(r'\mathop{\mathrm{#1}}'),
+      r'\operatorname*': MacroDefinition.fromString(r'\mathop{\mathrm{#1}}'),
+    },
+  );
+
   /// What a selection of it copies: its source, between its delimiters
   /// (#587).
   @visibleForTesting
@@ -95,6 +124,7 @@ class MathView extends StatelessWidget {
         child: Math.tex(
           tex,
           mathStyle: display ? MathStyle.display : MathStyle.text,
+          settings: display ? _displaySettings : _inlineSettings,
           textStyle: _style,
           onErrorFallback: (_) => Text(
             display ? tex : '\$$tex\$',

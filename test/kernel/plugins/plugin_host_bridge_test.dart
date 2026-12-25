@@ -70,6 +70,19 @@ class _MockChannel implements PluginTransportChannel {
     }
   }
 
+  void sendRequest(Object id, String method, Object? params) {
+    if (!_stdout.isClosed) {
+      _stdout.add(
+        jsonEncode({
+          'jsonrpc': '2.0',
+          'id': id,
+          'method': method,
+          'params': params,
+        }),
+      );
+    }
+  }
+
   @override
   void writeLine(String line) {
     final decoded = jsonDecode(line) as Map<String, Object?>;
@@ -2971,6 +2984,524 @@ void main() {
         'fast',
         'standard',
       ]);
+    });
+
+    test('claude-stream rewind_conversation awaits in-flight raw user message before sending control', () async {
+      final order = <String>[];
+      final rawMsgStarted = Completer<void>();
+      final rawMsgGate = Completer<void>();
+      final proc = makeProcess((ch, msg) {
+        final id = msg['id'];
+        if (id == null) return;
+        switch (msg['method']) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            ch.sendResult(id, {'ok': true});
+          case 'session/rawMessage':
+            order.add('rawMessage:start');
+            if (!rawMsgStarted.isCompleted) rawMsgStarted.complete();
+            rawMsgGate.future.then((_) {
+              order.add('rawMessage:done');
+              ch.sendResult(id, {'ok': true});
+            });
+          case 'session/rawControl':
+            final params = (msg['params']! as Map).cast<String, Object?>();
+            order.add('rawControl:${params['subtype']}');
+            ch.sendResult(
+              id,
+              params['subtype'] == 'rewind_conversation'
+                  ? {'rewound': true}
+                  : const <String, Object?>{},
+            );
+          case 'session/dispose':
+          case 'shutdown':
+            ch.sendResult(id, const <String, Object?>{});
+        }
+      });
+      addTearDown(proc.stop);
+
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd),
+        pluginId: 'antigravity',
+        label: 'Antigravity',
+        protocolMode: 'claude-stream',
+        store: SessionStore(sessionId: 's-rw-order', cwd: cwd),
+        environment: env,
+        brief: const ForeignBrief(),
+        mcpServersLoader: () async => const [],
+        createKernel: (ctx) => makeKernel(ctx, proc),
+      );
+      addTearDown(() async {
+        if (!rawMsgGate.isCompleted) rawMsgGate.complete();
+        transport.close();
+        await transport.exited;
+      });
+
+      final initDone = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'i1',
+      );
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'i1',
+        'request': {'subtype': 'initialize'},
+      });
+      await initDone;
+      order.clear();
+
+      final rewindReply = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'rw1',
+      );
+
+      transport.write({
+        'type': 'user',
+        'uuid': 'u1',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'hello'},
+          ],
+        },
+      });
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'rw1',
+        'request': {
+          'subtype': 'rewind_conversation',
+          'target_message_uuid': 'u1',
+          'interrupt_if_running': true,
+        },
+      });
+
+      await rawMsgStarted.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(order, ['rawMessage:start']);
+
+      rawMsgGate.complete();
+      final reply = await rewindReply;
+      expect(
+        ((reply['response']! as Map)['response']! as Map)['rewound'],
+        isTrue,
+      );
+      expect(order, [
+        'rawMessage:start',
+        'rawMessage:done',
+        'rawControl:rewind_conversation',
+      ]);
+    });
+
+    test('claude-stream interrupt and cancel_async_message await in-flight raw user message', () async {
+      final order = <String>[];
+      final rawMsgStarted = Completer<void>();
+      final rawMsgGate = Completer<void>();
+      final proc = makeProcess((ch, msg) {
+        final id = msg['id'];
+        if (id == null) return;
+        switch (msg['method']) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            ch.sendResult(id, {'ok': true});
+          case 'session/rawMessage':
+            order.add('rawMessage:start');
+            if (!rawMsgStarted.isCompleted) rawMsgStarted.complete();
+            rawMsgGate.future.then((_) {
+              order.add('rawMessage:done');
+              ch.sendResult(id, {'ok': true});
+            });
+          case 'session/rawControl':
+            final params = (msg['params']! as Map).cast<String, Object?>();
+            final sub = params['subtype'];
+            order.add('rawControl:$sub');
+            ch.sendResult(
+              id,
+              sub == 'cancel_async_message'
+                  ? {'cancelled': true}
+                  : const <String, Object?>{},
+            );
+          case 'session/dispose':
+          case 'shutdown':
+            ch.sendResult(id, const <String, Object?>{});
+        }
+      });
+      addTearDown(proc.stop);
+
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd),
+        pluginId: 'antigravity',
+        label: 'Antigravity',
+        protocolMode: 'claude-stream',
+        store: SessionStore(sessionId: 's-int-order', cwd: cwd),
+        environment: env,
+        brief: const ForeignBrief(),
+        mcpServersLoader: () async => const [],
+        createKernel: (ctx) => makeKernel(ctx, proc),
+      );
+      addTearDown(() async {
+        if (!rawMsgGate.isCompleted) rawMsgGate.complete();
+        transport.close();
+        await transport.exited;
+      });
+
+      final interruptReply = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'int1',
+      );
+      final cancelReply = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'can1',
+      );
+
+      // Even before initialize (when _plugin is still null), interrupt and
+      // cancel_async_message must wait for the in-flight user message so they
+      // do not return early and let the message start afterwards.
+      transport.write({
+        'type': 'user',
+        'uuid': 'u1',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'hello'},
+          ],
+        },
+      });
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'int1',
+        'request': {'subtype': 'interrupt'},
+      });
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'can1',
+        'request': {'subtype': 'cancel_async_message', 'message_uuid': 'u1'},
+      });
+
+      await rawMsgStarted.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(order, ['rawMessage:start']);
+
+      rawMsgGate.complete();
+      await interruptReply;
+      final cReply = await cancelReply;
+      expect(
+        ((cReply['response']! as Map)['response']! as Map)['cancelled'],
+        isTrue,
+      );
+      expect(order, [
+        'rawMessage:start',
+        'rawMessage:done',
+        'rawControl:interrupt',
+        'rawControl:cancel_async_message',
+      ]);
+    });
+
+    test('host/readStoreChain returns unchanged:true without chain when knownLength and knownLeaf match', () async {
+      final store = SessionStore(sessionId: 's-cond-read', cwd: cwd);
+      store.append({
+        'type': 'user',
+        'uuid': 'u1',
+        'message': {'role': 'user', 'content': 'hello'},
+      });
+      final responses = <Object, Completer<Map<String, Object?>>>{};
+      Future<Map<String, Object?>> callHost(
+        _MockChannel ch,
+        String reqId,
+        Map<String, Object?> params,
+      ) {
+        final completer = Completer<Map<String, Object?>>();
+        responses[reqId] = completer;
+        ch.sendRequest(reqId, 'host/readStoreChain', params);
+        return completer.future;
+      }
+
+      Map<String, Object?>? fullRes;
+      Map<String, Object?>? unchangedRes;
+      Map<String, Object?>? staleRes;
+      final proc = makeProcess((ch, msg) {
+        final id = msg['id'];
+        if (id == null) return;
+        if (msg['method'] == null) {
+          final pending = responses.remove(id);
+          if (pending != null && !pending.isCompleted) {
+            pending.complete((msg['result']! as Map).cast<String, Object?>());
+          }
+          return;
+        }
+        switch (msg['method']) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            ch.sendResult(id, {'ok': true});
+          case 'session/rawControl':
+            final params = (msg['params']! as Map).cast<String, Object?>();
+            final instanceId = params['instanceId']! as String;
+            () async {
+              fullRes = await callHost(ch, 'h-full', {
+                'instanceId': instanceId,
+              });
+              unchangedRes = await callHost(ch, 'h-same', {
+                'instanceId': instanceId,
+                'knownLength': 1,
+                'knownLeaf': 'u1',
+              });
+              staleRes = await callHost(ch, 'h-stale', {
+                'instanceId': instanceId,
+                'knownLength': 1,
+                'knownLeaf': 'u-old',
+              });
+              ch.sendResult(id, const <String, Object?>{});
+            }();
+          case 'session/dispose':
+          case 'shutdown':
+            ch.sendResult(id, const <String, Object?>{});
+        }
+      });
+      addTearDown(proc.stop);
+
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd),
+        pluginId: 'antigravity',
+        label: 'Antigravity',
+        protocolMode: 'claude-stream',
+        store: store,
+        environment: env,
+        brief: const ForeignBrief(),
+        mcpServersLoader: () async => const [],
+        createKernel: (ctx) => makeKernel(ctx, proc),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
+
+      final done = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'probe1',
+      );
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'probe1',
+        'request': {'subtype': 'initialize'},
+      });
+      await done;
+
+      expect(fullRes?['unchanged'], isNull);
+      expect((fullRes?['chain'] as List?)?.length, 1);
+      expect(unchangedRes?['unchanged'], isTrue);
+      expect(unchangedRes?.containsKey('chain'), isFalse);
+      expect(unchangedRes?['leaf'], 'u1');
+      expect(staleRes?['unchanged'], isNull);
+      expect((staleRes?['chain'] as List?)?.length, 1);
+    });
+
+    test('host/readStoreChain projects pre-compaction stubs, strips toolUseResult, filters extras, and restores on rewind', () async {
+      final store = SessionStore(sessionId: 's-proj-read', cwd: cwd);
+      store.append({
+        'type': 'user',
+        'uuid': 'u0',
+        'message': {'role': 'user', 'content': 'old pre-compaction prompt'},
+      });
+      store.append({
+        'type': 'attachment',
+        'uuid': 'goal0',
+        'attachment': {
+          'type': 'goal_status',
+          'condition': 'keep all tests green',
+          'sentinel': true,
+          'met': false,
+        },
+      });
+      store.append({
+        'type': 'user',
+        'uuid': 'tr0',
+        'message': {
+          'role': 'user',
+          'content': [
+            {
+              'type': 'tool_result',
+              'tool_use_id': 'toolu_0',
+              'content': 'edited',
+            },
+          ],
+        },
+        'toolUseResult': {'originalFile': 'HUGE_OLD_FILE_CONTENT'},
+      });
+      store.append({
+        'type': 'system',
+        'subtype': 'compact_boundary',
+        'uuid': 'cb1',
+        'content': 'Conversation compacted',
+      });
+      store.append({
+        'type': 'user',
+        'uuid': 'sum1',
+        'message': {'role': 'user', 'content': 'compact summary'},
+        'isCompactSummary': true,
+      });
+      store.append({
+        'type': 'user',
+        'uuid': 'tr1',
+        'message': {
+          'role': 'user',
+          'content': [
+            {
+              'type': 'tool_result',
+              'tool_use_id': 'toolu_1',
+              'content': 'edited post',
+            },
+          ],
+        },
+        'toolUseResult': {'originalFile': 'HUGE_POST_FILE_CONTENT'},
+      });
+      store.note({'type': 'custom-title', 'customTitle': 'Big Session'});
+      store.note({
+        'type': PluginClaudeTransport.legacyAgySyncType,
+        'agySessionId': 'agy-s1',
+        'syncedUuid': 'tr1',
+      });
+      store.note({
+        'type': PluginClaudeTransport.syncType,
+        'kernelId': 'codex',
+        'remoteSessionId': 'codex-s1',
+      });
+      store.note({
+        'type': 'file-history-snapshot',
+        'snapshot': {'giant': 'blob'},
+      });
+      store.note({'type': 'progress', 'data': 'noise'});
+
+      final responses = <Object, Completer<Map<String, Object?>>>{};
+      Future<Map<String, Object?>> callHost(
+        _MockChannel ch,
+        String reqId,
+        Map<String, Object?> params,
+      ) {
+        final completer = Completer<Map<String, Object?>>();
+        responses[reqId] = completer;
+        ch.sendRequest(reqId, 'host/readStoreChain', params);
+        return completer.future;
+      }
+
+      Map<String, Object?>? projectedRes;
+      Map<String, Object?>? rewoundRes;
+      final proc = makeProcess((ch, msg) {
+        final id = msg['id'];
+        if (id == null) return;
+        if (msg['method'] == null) {
+          final pending = responses.remove(id);
+          if (pending != null && !pending.isCompleted) {
+            pending.complete((msg['result']! as Map).cast<String, Object?>());
+          }
+          return;
+        }
+        switch (msg['method']) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            ch.sendResult(id, {'ok': true});
+          case 'session/rawControl':
+            final params = (msg['params']! as Map).cast<String, Object?>();
+            final instanceId = params['instanceId']! as String;
+            () async {
+              projectedRes = await callHost(ch, 'h-proj', {
+                'instanceId': instanceId,
+              });
+              // Rewind past compact_boundary and re-read: pre-compaction entries
+              // become active again and are returned in full (minus toolUseResult).
+              ch.sendNotification('host/storeNote', {
+                'instanceId': instanceId,
+                'op': 'note',
+                'entry': {
+                  'op': 'rewindTo',
+                  'entry': {'uuid': 'cb1'},
+                },
+              });
+              rewoundRes = await callHost(ch, 'h-rewound', {
+                'instanceId': instanceId,
+              });
+              ch.sendResult(id, const <String, Object?>{});
+            }();
+          case 'session/dispose':
+          case 'shutdown':
+            ch.sendResult(id, const <String, Object?>{});
+        }
+      });
+      addTearDown(proc.stop);
+
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd),
+        pluginId: 'antigravity',
+        label: 'Antigravity',
+        protocolMode: 'claude-stream',
+        store: store,
+        environment: env,
+        brief: const ForeignBrief(),
+        mcpServersLoader: () async => const [],
+        createKernel: (ctx) => makeKernel(ctx, proc),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
+
+      final done = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'probe-proj',
+      );
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'probe-proj',
+        'request': {'subtype': 'initialize'},
+      });
+      await done;
+
+      final chain = (projectedRes!['chain']! as List)
+          .cast<Map<String, Object?>>();
+      expect(chain.length, 6);
+      // Pre-compaction ordinary entries are minimal stubs without message/toolUseResult.
+      expect(chain[0], {'_agyStub': true, 'uuid': 'u0', 'type': 'user'});
+      expect(chain[2], {'_agyStub': true, 'uuid': 'tr0', 'type': 'user'});
+      // Pre-compaction goal_status attachment is preserved for Codex /goal restore.
+      expect(chain[1]['uuid'], 'goal0');
+      expect((chain[1]['attachment']! as Map)['type'], 'goal_status');
+      // Post-compaction entries keep message content but strip toolUseResult.
+      expect(chain[3]['uuid'], 'cb1');
+      expect(chain[4]['uuid'], 'sum1');
+      expect(chain[5]['uuid'], 'tr1');
+      expect(chain[5].containsKey('toolUseResult'), isFalse);
+      expect(chain[5]['message'], isNotNull);
+
+      // Filtered extras keep title & sync markers, drop snapshots/progress.
+      final extras = (projectedRes!['extras']! as List)
+          .cast<Map<String, Object?>>();
+      expect(extras.map((e) => e['type']).toList(), [
+        'custom-title',
+        PluginClaudeTransport.legacyAgySyncType,
+        PluginClaudeTransport.syncType,
+      ]);
+
+      // After rewinding past cb1, u0 and tr0 return with full message content
+      // (still stripping toolUseResult), while host SessionStore keeps originalFile intact.
+      final rewoundChain = (rewoundRes!['chain']! as List)
+          .cast<Map<String, Object?>>();
+      expect(rewoundChain.length, 3);
+      expect(rewoundChain[0]['_agyStub'], isNull);
+      expect(
+        (rewoundChain[0]['message']! as Map)['content'],
+        'old pre-compaction prompt',
+      );
+      expect(rewoundChain[2].containsKey('toolUseResult'), isFalse);
+      expect(store.chain[2]['toolUseResult'], {
+        'originalFile': 'HUGE_OLD_FILE_CONTENT',
+      });
     });
   });
 }

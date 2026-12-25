@@ -20,6 +20,10 @@ import '../ide/ide_menu.dart';
 import '../ide/ide_motion.dart';
 import '../ide/selection_bubble.dart';
 import '../l10n/l10n.dart';
+import '../orchestrator/orchestrator_events.dart' show OrchestratorMemberStatus;
+import '../orchestrator/orchestrator_runtime.dart'
+    show OrchestratorPhase, OrchestratorRuntime, OrchestratorRuntimeRegistry;
+import '../orchestrator/ui/orchestrator_chat_actions.dart';
 import '../theme/app_theme.dart';
 import '../theme/pixel_snapped_text_scaler.dart';
 import '../theme/svg_icons.dart';
@@ -49,6 +53,7 @@ import 'side_panel/file_open.dart';
 import 'steadiness.dart';
 import 'step_folds.dart';
 import 'user_message_style.dart';
+import 'widgets/agent_message_block.dart' show ChatKernelScope;
 import 'widgets/chat_item_view.dart';
 import 'widgets/chat_minimap.dart';
 import 'widgets/edge_fade_mask.dart';
@@ -59,6 +64,9 @@ import 'widgets/hover_builder.dart';
 import 'widgets/message_time.dart';
 import 'widgets/turn_footer.dart';
 import 'widgets/user_message_bubble.dart';
+
+export '../orchestrator/ui/orchestrator_chat_actions.dart'
+    show OrchestratorChatActions, OrchestratorMemberMeta;
 
 /// Virtualized, selectable conversation history followed by the live turn.
 /// Sticks to the bottom while the user is there.
@@ -71,6 +79,9 @@ class ChatHistoryView extends StatefulWidget {
     this.minimapRoom,
     this.onOpenAgent,
     this.onSetGoal,
+    this.orchestratorActions,
+    this.orchestratorRuntime,
+    this.orchestratorLive = false,
     this.onFindClosed,
     this.after,
     this.forkAfter,
@@ -98,6 +109,19 @@ class ChatHistoryView extends StatefulWidget {
 
   /// Sets a goal the agent proposed as the session's, from its card.
   final ValueChanged<String>? onSetGoal;
+
+  /// Interactive callbacks for in-chat Orchestrator Mode cards.
+  final OrchestratorChatActions? orchestratorActions;
+
+  /// The [OrchestratorRuntime] this conversation participates in (for member
+  /// worker sessions rendered outside the coordinator session). When null,
+  /// falls back to the feed's own coordinator runtime or registry binding.
+  final OrchestratorRuntime? orchestratorRuntime;
+
+  /// True while the owning orchestration has not stopped (e.g. coordinator or
+  /// teammates are still active), suppressing completion summary footers and
+  /// premature work folds on the trailing turn.
+  final bool orchestratorLive;
 
   /// Where the focus goes once its find bar closes (see [find]).
   final VoidCallback? onFindClosed;
@@ -172,7 +196,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   );
 
   /// Steps the user opened (true) or closed (false). Others follow
-  /// [defaultExpanded]: open while they stream or run, closed once done.
+  /// [defaultExpanded] (closed by default).
   final Map<int, bool> _expanded = {};
 
   // --- Folds ---------------------------------------------------------------
@@ -203,15 +227,22 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Whether a turn was under way, as last seen: to tell when it ends.
   bool _wasLive = false;
 
+  /// External [OrchestratorRuntime] listened to when viewing a member worker
+  /// session (coordinator sessions already forward their own runtime changes).
+  OrchestratorRuntime? _boundOrchestrator;
+
   /// Date dividers keyed by the item index above which each appears, populated
   /// when a conversation spans at least two local calendar days.
   Map<int, DateTime> _dateDividers = const {};
 
   void _refold() {
+    final orchLive = _isOrchestrationActive;
     _folds = StepFolds.of(
       _feed.itemCount,
       _feed.itemAt,
-      live: _feed.isStreaming,
+      live: _feed.isStreaming || orchLive,
+      mergeAgentMessages: _isOrchestratorConversation,
+      orchestrationLive: orchLive,
     );
     _computeDateDividers();
     _liveFoldSummaries.clear();
@@ -270,9 +301,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   int? _liveStart;
 
   /// What shows of the turn under way only while it lasts, steadied: a
-  /// closed run's step under way, a thought open as it streams. What is
-  /// done in a blink never shows, rather than flash; what showed stays a
-  /// moment before it folds away.
+  /// closed run's step under way. What is done in a blink never shows,
+  /// rather than flash; what showed stays a moment before it folds away.
   late final Steadiness _steady = Steadiness(
     onChange: () {
       if (mounted) setState(() {});
@@ -315,6 +345,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   StepRow _rowAt(int index) {
     final item = _shownAt(index);
     final row = _folds.rowAt(index, item, _isFoldOpen);
+    if (item is OrchestratorChatItem || item is SchedulerItem) {
+      return (work: row.work, steps: row.steps, item: true);
+    }
     if (!_isLive(index) || !isQuickStep(item) || row.work != null) return row;
     final steps = _folds.stepsAt(index);
     if (steps != null && _foldOpen.containsKey(steps.key)) return row;
@@ -394,7 +427,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   Future<void> _loadUsageCalls(String id) async {
     final ledger = UsageLedger.current;
     final version = ledger.sessionVersion(id);
-    final calls = await ledger.ofSession(id);
+    final calls = await ledger.ofSessionCosts(id);
     if (!mounted || id != _usageSessionId) return;
     _usageSessionVersion = version;
     _usageCalls = calls;
@@ -461,10 +494,96 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     return false;
   }
 
+  OrchestratorRuntime? _resolveOrchestratorRuntime() {
+    if (widget.orchestratorRuntime case final explicit?) return explicit;
+    final session = _session;
+    if (session == null) return null;
+    return session.orchestratorOrNull ??
+        OrchestratorRuntimeRegistry.resolveBySession(session.sessionId);
+  }
+
+  void _syncOrchestratorBinding() {
+    final runtime = _resolveOrchestratorRuntime();
+    // Coordinator sessions already forward their own orchestrator updates via
+    // ChatSession.notifyListeners(); only listen directly for worker sessions.
+    final external =
+        runtime != null && !identical(runtime, _session?.orchestratorOrNull)
+        ? runtime
+        : null;
+    if (identical(external, _boundOrchestrator)) return;
+    _boundOrchestrator?.removeListener(_handleOrchestratorChanged);
+    _boundOrchestrator = external;
+    _boundOrchestrator?.addListener(_handleOrchestratorChanged);
+  }
+
+  void _handleOrchestratorChanged() {
+    if (!mounted) return;
+    setState(_refold);
+  }
+
+  /// Whether this history belongs to an orchestrated run (either the active
+  /// coordinator conversation or an orchestrated member worker session).
+  bool get _isOrchestratorConversation {
+    if (widget.orchestratorRuntime != null || widget.orchestratorLive) {
+      return true;
+    }
+    final runtime = _resolveOrchestratorRuntime();
+    if (runtime == null) return false;
+    final session = _session;
+    if (session != null && identical(runtime, session.orchestratorOrNull)) {
+      return runtime.isV2Enabled ||
+          runtime.nodes.isNotEmpty ||
+          runtime.members.isNotEmpty;
+    }
+    return true;
+  }
+
+  /// Whether the orchestration owning this conversation has not stopped yet
+  /// (either running members/nodes, or coordinator/team still live).
+  bool get _isOrchestrationActive {
+    if (widget.orchestratorLive) return true;
+    final runtime = _resolveOrchestratorRuntime();
+    if (runtime == null) return false;
+    if (runtime.phase == OrchestratorPhase.completed) return false;
+    final session = _session;
+    if (session != null && identical(runtime, session.orchestratorOrNull)) {
+      if (!session.isOrchestratorSwarmActive) return false;
+      return runtime.runningNodeCount > 0 || runtime.hasRunningMembers;
+    }
+    // Worker session participating in an orchestration: once this member has
+    // been explicitly killed, treat its own conversation as stopped.
+    final memberId = OrchestratorRuntimeRegistry.resolveWorkerMemberId(
+      session?.sessionId,
+    );
+    if (memberId != null) {
+      final nodeStatus = runtime.nodeByNameOrSession(memberId)?.status ??
+          runtime.memberByIdOrName(memberId)?.status;
+      if (nodeStatus == OrchestratorMemberStatus.killed) {
+        return false;
+      }
+    }
+    return runtime.runningNodeCount > 0 || runtime.hasRunningMembers;
+  }
+
+  /// Whether [index] is part of the trailing (most recent) human turn in the
+  /// conversation. Peer `UserMessageItem(fromAgent: ...)` handoffs stay inside
+  /// the same orchestration turn rather than starting a new human turn.
+  bool _isInTrailingTurn(int index) {
+    final mergePeers = _isOrchestratorConversation;
+    for (var i = index + 1; i < _feed.itemCount; i++) {
+      final item = _feed.itemAt(i);
+      if (item is UserMessageItem && (!mergePeers || item.fromAgent == null)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// The footer under item [index], when it ends a finished turn: its
   /// answer to copy, a fork from there, how fast, how long, and what it
   /// cost.
   Widget? _turnFooter(int index) {
+    if (_isOrchestrationActive && _isInTrailingTurn(index)) return null;
     final prompt = _folds.turnEndingAt(index);
     if (prompt == null) return null;
     final message = _feed.itemAt(prompt);
@@ -482,6 +601,32 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         break;
       }
     }
+    var worked = message.worked;
+    var usage = message.usage;
+    UsageCost? cost = _turnCosts[prompt];
+    if (_isOrchestratorConversation) {
+      UsageCost? mergedCost;
+      if (cost != null) {
+        mergedCost = UsageCost()..addAll(cost);
+      }
+      for (var i = prompt + 1; i <= index; i++) {
+        if (_feed.itemAt(i) case UserMessageItem(
+          queued: false,
+          fromAgent: != null,
+          worked: final extraWorked,
+          usage: final extraUsage,
+        )) {
+          if (extraWorked != null) {
+            worked = (worked ?? Duration.zero) + extraWorked;
+          }
+          usage = TurnUsage.merge(usage, extraUsage);
+          if (_turnCosts[i] case final extraCost?) {
+            (mergedCost ??= UsageCost()).addAll(extraCost);
+          }
+        }
+      }
+      cost = mergedCost;
+    }
     return TurnFooter(
       answer: words.isEmpty ? null : words.join('\n\n'),
       onRetry: _canRetry(prompt, index)
@@ -489,9 +634,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           : null,
       onFork: widget.forkAfter?.call(index),
       at: _turnFinishedAt(prompt, index, message),
-      worked: message.worked,
-      usage: message.usage,
-      cost: _turnCosts[prompt],
+      worked: worked,
+      usage: usage,
+      cost: cost,
     );
   }
 
@@ -500,6 +645,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     for (var i = end; i > prompt; i--) {
       if (_feed.itemAt(i) case AssistantTextItem(at: final at?)) {
         return at;
+      }
+    }
+    if (_isOrchestratorConversation) {
+      for (var i = end; i > prompt; i--) {
+        if (_feed.itemAt(i) case UserMessageItem(
+          queued: false,
+          fromAgent: != null,
+          finishedAt: final finished?,
+        )) {
+          return finished;
+        }
       }
     }
     if (message.finishedAt case final finished?) return finished;
@@ -514,13 +670,23 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// older reply whose prompt has no recorded duration): copy, fork, timestamp,
   /// and any duration, usage, or cost recorded on the reply itself.
   Widget? _standaloneFooter(int index) {
+    if (_isOrchestrationActive && _isInTrailingTurn(index)) return null;
     final item = _feed.itemAt(index);
     if (item is! AssistantTextItem) return null;
     final finalized = item.finalReply || item.worked != null;
+    final mergePeers = _isOrchestratorConversation;
     var hasFollowUp = false;
     for (var i = index + 1; i < _feed.itemCount; i++) {
       final next = _feed.itemAt(i);
       if (next is ThinkingItem || next is LiveStatusItem) continue;
+      if (next is OrchestratorChatItem ||
+          next is SchedulerItem ||
+          (mergePeers && next is UserMessageItem && next.fromAgent != null)) {
+        // Intermediate commentary before another orchestrator step or peer
+        // message is part of the same ongoing team turn — suppress duplicate
+        // footers.
+        return null;
+      }
       if (next is AssistantTextItem) {
         if (next.worked == null) {
           // Consecutive assistant prose belongs to the same reply; show the
@@ -1157,6 +1323,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _wasLive = _feed.isStreaming;
     _prependedSeen = _session?.prependedCount ?? 0;
     _long = _longFeeds[_feed] ?? false;
+    _syncOrchestratorBinding();
     _refold();
     _syncUsageSession();
     _seeItems();
@@ -1258,7 +1425,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _long = _longFeeds[widget.feed] ?? false;
       _noteLeft(oldWidget.feed);
       _shownFirst = null;
-      oldWidget.feed.removeListener(_handleSessionChanged);
+      if (oldWidget.feed case final ChatSession s when s.isDisposed) {
+        // Already disposed before unmount/swap.
+      } else {
+        oldWidget.feed.removeListener(_handleSessionChanged);
+      }
       widget.feed.addListener(_handleSessionChanged);
       _statusIndex = _lastStatusIndex();
       _find.feed = widget.feed;
@@ -1282,11 +1453,16 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _usageSessionVersion = -1;
       _usageCalls = const [];
       _turnCosts = const {};
+      _syncOrchestratorBinding();
       _refold();
       _syncUsageSession();
       _seeItems();
       _resumeEditing();
       _goBack();
+    } else if (oldWidget.orchestratorRuntime != widget.orchestratorRuntime ||
+        oldWidget.orchestratorLive != widget.orchestratorLive) {
+      _syncOrchestratorBinding();
+      _refold();
     }
   }
 
@@ -1352,7 +1528,13 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _noteLeft(_feed);
     _steady.dispose();
     _wordsCooldown?.cancel();
-    _feed.removeListener(_handleSessionChanged);
+    if (_feed case final ChatSession s when s.isDisposed) {
+      // Already disposed before unmount.
+    } else {
+      _feed.removeListener(_handleSessionChanged);
+    }
+    _boundOrchestrator?.removeListener(_handleOrchestratorChanged);
+    _boundOrchestrator = null;
     _find
       ..removeListener(_findChanged)
       ..dispose();
@@ -1382,15 +1564,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     super.dispose();
   }
 
-  /// Open as the user left it; else items follow [defaultExpanded] (steadied
-  /// for streaming thoughts).
-  bool _isExpanded(int index) {
-    if (_expanded[index] case final open?) return open;
-    final item = _shownAt(index);
-    final open = defaultExpanded(item);
-    if (!_isLive(index) || item is! ThinkingItem) return open;
-    return _steady.shows((#open, index), wanted: open);
-  }
+  /// Open as the user left it; else items follow [defaultExpanded].
+  bool _isExpanded(int index) =>
+      _expanded[index] ?? defaultExpanded(_shownAt(index));
 
   /// What row [index] shows: a run of thoughts as one (see [StepFolds]).
   ChatItem _shownAt(int index) => _folds.shownAt(index, _feed.itemAt(index));
@@ -3156,6 +3332,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     // A turn the agent took up on its own (a background task's report)
     // leaves the user reading where they are, the turns they read open.
     final sent = _feed.isStreaming && !_feed.isUnprompted;
+    _syncOrchestratorBinding();
     _refold();
     // Once folded: what of them is hidden takes no room.
     if (moved > 0) {
@@ -4249,6 +4426,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           _ => null,
         },
         onSetGoal: widget.onSetGoal,
+        orchestratorActions: widget.orchestratorActions,
       );
       shown = switch (item) {
         // Meanwhile over the item it gave way to.
@@ -4285,6 +4463,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                         tally: summary.tally,
                         edits: summary.edits,
                         images: summary.images,
+                        imageFiles: summary.imageFiles,
                         webIcons: summary.webIcons,
                         expanded: _isFoldOpen(fold),
                         onToggle: () => _toggleFold(fold),
@@ -4300,6 +4479,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       return StepsFoldLine(
                         tally: summary.tally,
                         images: summary.images,
+                        imageFiles: summary.imageFiles,
                         webIcons: summary.webIcons,
                         expanded: _isFoldOpen(fold),
                         onToggle: () => _toggleFold(fold),
@@ -4459,6 +4639,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
     if (item is KernelSwitchItem) return 22;
     if (previous is UserMessageItem) return 14;
+    if (previous is OrchestratorMemberActivityChatItem &&
+        item is OrchestratorMemberActivityChatItem) {
+      return 5;
+    }
     // Steps follow one another as a list.
     if (isStep(item) && isStep(previous)) return 0;
     return 10;
@@ -4517,6 +4701,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// shown each frame.
   Widget? _built;
 
+  String? get _feedKernelId => switch (widget.feed) {
+    final ChatSession s => s.kernel.id,
+    final SubagentFeed f => f.session.kernel.id,
+    _ => null,
+  };
+
   @override
   Widget build(BuildContext context) {
     _built = null;
@@ -4529,34 +4719,37 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     final inset = _inset = ChatColumnInset.of(context);
     final insetLeft = _insetLeft = ChatColumnInset.leftOf(context);
     // A picture shown whole goes on to the others: ← and →.
-    return ChatImages(
-      all: _images,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final gutter = chatGutter(constraints.maxWidth);
-          final right = math.max(0.0, inset - gutter);
-          final left = math.max(0.0, insetLeft - gutter);
-          final minimapFits =
-              widget.minimap &&
-              ChatMinimap.besides(
-                    _columnIn(constraints.maxWidth),
-                    width: constraints.maxWidth,
-                    side: ChatMinimap.side.value,
-                  ) !=
-                  null;
-          if (_built == null ||
-              gutter != _gutter ||
-              right != _columnRight ||
-              left != _columnLeft ||
-              minimapFits != _minimapFits) {
-            _gutter = gutter;
-            _columnRight = right;
-            _columnLeft = left;
-            _minimapFits = minimapFits;
-            _built = _buildHistory(context);
-          }
-          return _built!;
-        },
+    return ChatKernelScope(
+      kernelId: _feedKernelId,
+      child: ChatImages(
+        all: _images,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final gutter = chatGutter(constraints.maxWidth);
+            final right = math.max(0.0, inset - gutter);
+            final left = math.max(0.0, insetLeft - gutter);
+            final minimapFits =
+                widget.minimap &&
+                ChatMinimap.besides(
+                      _columnIn(constraints.maxWidth),
+                      width: constraints.maxWidth,
+                      side: ChatMinimap.side.value,
+                    ) !=
+                    null;
+            if (_built == null ||
+                gutter != _gutter ||
+                right != _columnRight ||
+                left != _columnLeft ||
+                minimapFits != _minimapFits) {
+              _gutter = gutter;
+              _columnRight = right;
+              _columnLeft = left;
+              _minimapFits = minimapFits;
+              _built = _buildHistory(context);
+            }
+            return _built!;
+          },
+        ),
       ),
     );
   }
@@ -4773,6 +4966,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       // Another conversation's: its glass not sprung over
                       // from where the last one's was.
                       key: ObjectKey(_feed),
+                      cacheKey: _feed,
                       rowCount: _feed.itemCount,
                       rowAt: _minimapRow,
                       span: _spanInView,
@@ -4903,55 +5097,84 @@ class _JumpToBottomButton extends StatelessWidget {
               const {'listFocus': true, 'inputFocus': false},
             ),
             position: IdeHoverPosition.above,
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: onTap,
-                child: switch (ThemeSurfaceStyle.current) {
-                  final style? => OpticalHoverRim(
-                    scale: SpecularScale.micro,
-                    borderRadius: BorderRadius.circular(14),
-                    showStaticRim: true,
-                    showInnerTopHighlight: true,
-                    outsetShadows: style.elev2Shadows,
-                    child: OpticalFrostedSurface(
+            child: Semantics(
+              button: true,
+              label: context.l10n.cmdTerminalScrollToBottom,
+              child: switch (ThemeSurfaceStyle.current) {
+                final style? => HoverBuilder(
+                  cursor: SystemMouseCursors.click,
+                  builder: (context, hovered) => GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onTap,
+                    child: OpticalHoverRim(
+                      scale: SpecularScale.micro,
                       borderRadius: BorderRadius.circular(14),
-                      blurSigma: 14,
-                      topColor: style.composerFrostedTop,
-                      bottomColor: style.composerFrostedBottom,
-                      child: SizedBox.square(
-                        dimension: 28,
-                        child: Icon(
-                          Icons.arrow_downward_rounded,
-                          size: 15,
-                          color: AppColors.text,
+                      enabled: !themeColors.highContrast,
+                      showStaticRim: true,
+                      staticRimTopColor: hovered ? style.hoverRimTop : null,
+                      staticRimBottomColor: hovered
+                          ? style.hoverRimBottom
+                          : null,
+                      showInnerTopHighlight: false,
+                      outsetShadows: themeColors.highContrast
+                          ? null
+                          : style.elev2Shadows,
+                      child: OpticalFrostedSurface(
+                        borderRadius: BorderRadius.circular(14),
+                        topColor: hovered
+                            ? Color.alphaBlend(
+                                style.hoverFillStart,
+                                style.composerFrostedTop,
+                              )
+                            : style.composerFrostedTop,
+                        bottomColor: hovered
+                            ? Color.alphaBlend(
+                                style.hoverFillEnd,
+                                style.composerFrostedBottom,
+                              )
+                            : style.composerFrostedBottom,
+                        child: SizedBox.square(
+                          dimension: 28,
+                          child: Icon(
+                            Icons.arrow_downward_rounded,
+                            size: 15,
+                            color: hovered
+                                ? AppColors.textPrimary
+                                : AppColors.text,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                  null => Container(
-                    width: 28,
-                    height: 28,
-                    decoration: BoxDecoration(
-                      color: AppColors.surfaceRaised,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: AppColors.borderStrong),
-                      boxShadow: [
-                        BoxShadow(
-                          color: themeColors['widget.shadow'],
-                          blurRadius: 12,
-                        ),
-                      ],
-                    ),
-                    child: Icon(
-                      Icons.arrow_downward_rounded,
-                      size: 15,
-                      color: AppColors.text,
+                ),
+                null => MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onTap,
+                    child: Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceRaised,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AppColors.borderStrong),
+                        boxShadow: [
+                          BoxShadow(
+                            color: themeColors['widget.shadow'],
+                            blurRadius: 12,
+                          ),
+                        ],
+                      ),
+                      child: Icon(
+                        Icons.arrow_downward_rounded,
+                        size: 15,
+                        color: AppColors.text,
+                      ),
                     ),
                   ),
-                },
-              ),
+                ),
+              },
             ),
           ),
         ),

@@ -17,7 +17,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { PromptInputOptions } from "@baocode/kernel-sdk";
-import { usesFileTokenStorage } from "./credentials.ts";
+import { ensurePrimaryFileToken, usesFileTokenStorage } from "./credentials.ts";
 import {
   AGY_EFFORTS,
   AgyUnavailable,
@@ -283,6 +283,7 @@ export async function withAgyGeminiHome<T>(opts: {
   let geminiLink: string | null = null;
   try {
     await mkdir(target, { recursive: true });
+    if (!baseEnv.GEMINI_API_KEY) ensurePrimaryFileToken(target, win);
     tempHome = await mkdtemp(path.join(tmpdir(), "baocode-agy-home-"));
     geminiLink = path.join(tempHome, ".gemini");
     await symlink(target, geminiLink, win ? "junction" : undefined);
@@ -340,6 +341,7 @@ async function execCli(opts: {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
+      windowsHide: true,
     });
   } catch (error) {
     throw new AgyUnavailable("Antigravity could not start", {
@@ -1586,6 +1588,7 @@ export function killProcessBestEffort(
         stdin: "ignore",
         stdout: "ignore",
         stderr: "ignore",
+        windowsHide: true,
       });
     } else {
       proc.kill("SIGTERM");
@@ -1605,24 +1608,31 @@ async function readLines(
 ): Promise<void> {
   const reader = stream.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: false });
-  let buffer = "";
+  const parts: string[] = [];
+  const emit = (raw: string) => {
+    onLine(raw.endsWith("\r") ? raw.slice(0, -1) : raw);
+  };
+  const flush = (tail: string) => {
+    if (parts.length === 0) return emit(tail);
+    if (tail.length > 0) parts.push(tail);
+    emit(parts.splice(0).join(""));
+  };
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let idx = buffer.indexOf("\n");
+      const text = decoder.decode(value, { stream: true });
+      let start = 0;
+      let idx = text.indexOf("\n");
       while (idx !== -1) {
-        const raw = buffer.slice(0, idx);
-        onLine(raw.endsWith("\r") ? raw.slice(0, -1) : raw);
-        buffer = buffer.slice(idx + 1);
-        idx = buffer.indexOf("\n");
+        flush(text.slice(start, idx));
+        start = idx + 1;
+        idx = text.indexOf("\n", start);
       }
+      if (start < text.length) parts.push(text.slice(start));
     }
-    buffer += decoder.decode();
-    if (buffer.length > 0) {
-      onLine(buffer.endsWith("\r") ? buffer.slice(0, -1) : buffer);
-    }
+    const tail = decoder.decode();
+    if (parts.length > 0 || tail.length > 0) flush(tail);
   } catch {
     // Stream cancelled on kill.
   } finally {
@@ -1674,6 +1684,7 @@ export async function runHeadlessRemoteSignIn(
         stdin: "pipe",
         stdout: "pipe",
         stderr: "pipe",
+        windowsHide: true,
       },
     );
   } catch (error) {

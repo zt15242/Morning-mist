@@ -34,6 +34,8 @@ import type {
 } from "@baocode/kernel-sdk";
 import {
   AgyAccountStore,
+  type AgyFailoverErrorKind,
+  DEFAULT_QUOTA_COOLDOWN_MS,
   type StoredAgyAccount,
   readGeminiDirTokenIdentity,
 } from "./accounts.ts";
@@ -60,6 +62,7 @@ import {
   applyRemoteLocalCredentials,
   buildProcessEnvironment,
   clearSignedOut,
+  ensurePrimaryFileToken,
   exportLocalCredentials,
   hasSignedOutMarker,
   isKeychainSignedOutBlocked,
@@ -101,6 +104,7 @@ import {
   verifySha512,
 } from "./release.ts";
 import {
+  type AgyCliSource,
   type AgyStatusState,
   buildAgyQuotaSnapshot,
   buildAgyStatusPanel,
@@ -122,6 +126,25 @@ export {
 } from "./credentials.ts";
 export type { AgyModel, AgyQuota } from "./cli.ts";
 export type { AgyBuild } from "./release.ts";
+export type {
+  AgyFailoverClassification,
+  AgyFailoverErrorKind,
+} from "./accounts.ts";
+
+export interface AgyAccountFailoverResult {
+  readonly switched: boolean;
+  readonly fromAccountId: string | null;
+  readonly fromAccount: string | null;
+  readonly toAccountId: string | null;
+  readonly toAccount: string | null;
+  readonly toFingerprint: string | null;
+  readonly reason?:
+    | "manual"
+    | "api_key_mode"
+    | "no_available_account"
+    | "already_healthy";
+  readonly nextRecoveryMs?: number | null;
+}
 
 // --- Detachable ACP Process Transport & Connection ---------------------------
 
@@ -340,56 +363,52 @@ export class AgyProcessTransport {
     this.pushStderr(line);
   }
 
-  private async readStdout(stream: ReadableStream<Uint8Array>): Promise<void> {
+  private async readStreamLines(
+    stream: ReadableStream<Uint8Array>,
+    onLine: (line: string) => void,
+  ): Promise<void> {
     const reader = stream.getReader();
     const decoder = new TextDecoder("utf-8", { fatal: false });
-    let buffer = "";
+    const parts: string[] = [];
+    const flush = (tail: string) => {
+      if (parts.length === 0) return onLine(tail);
+      if (tail.length > 0) parts.push(tail);
+      onLine(parts.splice(0).join(""));
+    };
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let idx = buffer.indexOf("\n");
+        const text = decoder.decode(value, { stream: true });
+        let start = 0;
+        let idx = text.indexOf("\n");
         while (idx !== -1) {
-          this.handleLine(buffer.slice(0, idx));
-          buffer = buffer.slice(idx + 1);
-          idx = buffer.indexOf("\n");
+          flush(text.slice(start, idx));
+          start = idx + 1;
+          idx = text.indexOf("\n", start);
         }
+        if (start < text.length) parts.push(text.slice(start));
       }
-      buffer += decoder.decode();
-      if (buffer.length > 0) this.handleLine(buffer);
+      const tail = decoder.decode();
+      if (parts.length > 0 || tail.length > 0) flush(tail);
     } catch {
       // Stream cancelled on kill.
     } finally {
       reader.releaseLock();
+    }
+  }
+
+  private async readStdout(stream: ReadableStream<Uint8Array>): Promise<void> {
+    try {
+      await this.readStreamLines(stream, (line) => this.handleLine(line));
+    } finally {
       this.stdoutClosed = true;
       this.tryFinish();
     }
   }
 
   private async readStderr(stream: ReadableStream<Uint8Array>): Promise<void> {
-    const reader = stream.getReader();
-    const decoder = new TextDecoder("utf-8", { fatal: false });
-    let buffer = "";
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let idx = buffer.indexOf("\n");
-        while (idx !== -1) {
-          this.pushStderr(buffer.slice(0, idx));
-          buffer = buffer.slice(idx + 1);
-          idx = buffer.indexOf("\n");
-        }
-      }
-      buffer += decoder.decode();
-      if (buffer.length > 0) this.pushStderr(buffer);
-    } catch {
-      // Ignore.
-    } finally {
-      reader.releaseLock();
-    }
+    await this.readStreamLines(stream, (line) => this.pushStderr(line));
   }
 
   private tryFinish(): void {
@@ -785,6 +804,7 @@ export interface AgyRuntimeOptions {
   readLocalCredentials?: () => Promise<Record<string, unknown> | null>;
   now?: () => Date;
   binaryPath?: string;
+  preferSystemCli?: boolean;
   autoWarm?: boolean;
   authMode?: AgyAuthMode;
   apiKey?: string;
@@ -845,6 +865,8 @@ export class AgyRuntimeManager {
   private lastCredentialAccount: string | null = null;
   private effectiveFingerprint: string | null = null;
   private lastTokenHash: string | null = null;
+  private failoverQueue: Promise<void> = Promise.resolve();
+  private readonly backgroundQuotaControllers = new Set<AbortController>();
 
   // Status tracking for `buildAgyStatusPanel`.
   private _version: string | null = null;
@@ -860,7 +882,10 @@ export class AgyRuntimeManager {
   private _checkingUpdate = false;
   private _syncingCredentials = false;
   private _error: string | null = null;
+  private _cliError: string | null = null;
   private _quotaError: string | null = null;
+  private _cliSource: AgyCliSource = "none";
+  private _resolvedExecutablePath: string | null = null;
 
   constructor(ctx: KernelHostContext, options: AgyRuntimeOptions = {}) {
     this.ctx = ctx;
@@ -1007,6 +1032,35 @@ export class AgyRuntimeManager {
     if (typeof raw !== "string") return null;
     const trimmed = raw.trim();
     return trimmed.length > 0 ? trimmed : null;
+  }
+
+  get preferSystemCli(): boolean {
+    if (this.options.preferSystemCli !== undefined) {
+      return this.options.preferSystemCli;
+    }
+    return Boolean(this.ctx.config.preferSystemCli);
+  }
+
+  private get shouldUseSystemCli(): boolean {
+    return this.isRemote || this.preferSystemCli;
+  }
+
+  /**
+   * Called when `binaryPath` or `preferSystemCli` changes in plugin config.
+   * Drops any pre-warmed process, clears CLI errors, and re-probes version/source.
+   */
+  handleCliConfigChanged(): void {
+    this.dropSpare();
+    this._cliError = null;
+    this._checked = false;
+    this.emitStatus();
+    void this.version()
+      .then(() => {
+        this.emitStatus();
+      })
+      .catch(() => {
+        this.emitStatus();
+      });
   }
 
   get authMode(): AgyAuthMode {
@@ -1191,12 +1245,11 @@ export class AgyRuntimeManager {
 
   private createRelease(probeTimeoutMs?: number): AgyRelease {
     if (this.options.release) return this.options.release;
-    const proxyUrl = resolveProxyUrl(this.ctx.proxyEnv);
     return new AgyRelease({
       feed: this.options.feed,
       downloadsPrefix: this.options.downloadsPrefix,
       probeTimeoutMs,
-      proxyUrl,
+      proxyEnv: this.ctx.proxyEnv,
     });
   }
 
@@ -1299,7 +1352,7 @@ export class AgyRuntimeManager {
       }
       return hit;
     }
-    return this.isRemote
+    return this.shouldUseSystemCli
       ? this.managed.resolveExecutable(resolvedEnv)
       : this.managed.executable();
   }
@@ -1307,19 +1360,44 @@ export class AgyRuntimeManager {
   async version(): Promise<string | null> {
     const env = await this.runEnvironment();
     let result: string | null;
+    let source: AgyCliSource = "none";
+    let executablePath: string | null = null;
+
     if (this.binaryPathOverride) {
+      source = "custom";
       const hit = this.resolveConfiguredBinary(env);
       if (!hit) {
         result = null;
       } else {
+        executablePath = hit;
         result = (await runVersionCommand(hit, env)) ?? "custom";
       }
-    } else if (this.isRemote) {
-      result = await this.managed.resolvedVersion(env);
+    } else if (this.shouldUseSystemCli) {
+      const system = this.managed.locateSystem(env);
+      if (system !== null) {
+        source = "system";
+        executablePath = system;
+        result = (await runVersionCommand(system, env)) ?? "system";
+      } else {
+        const managedVersion = await this.managed.version();
+        if (managedVersion !== null) {
+          source = "managed";
+          executablePath = this.managed.executableOf(managedVersion);
+        }
+        result = managedVersion;
+      }
     } else {
-      result = await this.managed.version();
+      const managedVersion = await this.managed.version();
+      if (managedVersion !== null) {
+        source = "managed";
+        executablePath = this.managed.executableOf(managedVersion);
+      }
+      result = managedVersion;
     }
+
     this._version = result;
+    this._cliSource = source;
+    this._resolvedExecutablePath = executablePath;
     this._checked = true;
     return result;
   }
@@ -1383,8 +1461,14 @@ export class AgyRuntimeManager {
     }
   }
 
-  async latestVersion(signal?: AbortSignal): Promise<string> {
+  async latestVersion(
+    signal?: AbortSignal,
+    opts?: { silent?: boolean },
+  ): Promise<string> {
     this._checkingUpdate = true;
+    if (!opts?.silent) {
+      this._cliError = null;
+    }
     this.emitStatus();
     try {
       const release = this.createRelease(
@@ -1395,7 +1479,22 @@ export class AgyRuntimeManager {
         probeTimeoutMs: this.isRemote ? this.remoteProbeTimeoutMs : undefined,
       });
       this._latestVersion = build.version;
+      this._cliError = null;
       return build.version;
+    } catch (error) {
+      if (
+        !opts?.silent &&
+        !(error instanceof AgyUnavailable && error.cancelled) &&
+        !signal?.aborted
+      ) {
+        this._cliError =
+          error instanceof AgyUnavailable
+            ? error.toString()
+            : error instanceof Error
+              ? error.message
+              : String(error);
+      }
+      throw error;
     } finally {
       this._checkingUpdate = false;
       this.emitStatus();
@@ -1438,7 +1537,7 @@ export class AgyRuntimeManager {
           zh: "正在下载 Antigravity CLI…",
           vi: "Đang tải Antigravity CLI…",
         };
-    this._error = null;
+    this._cliError = null;
     this.ctx.reportActionProgress?.(actionId, 0, this._installMessage);
     this.emitStatus();
 
@@ -1461,6 +1560,7 @@ export class AgyRuntimeManager {
       });
       const targetExe = this.managed.executableOf(build.version);
       let partPath = this.managed.partOf(build);
+      await this.managed.pruneStaleParts(partPath);
 
       if (!existsSync(targetExe)) {
         if (this.isRemote) {
@@ -1469,6 +1569,7 @@ export class AgyRuntimeManager {
             await release.download(build, partPath, {
               signal,
               probeTimeoutMs: probeMs,
+              failFastBeforeFirstByte: Boolean(this.downloadAssetFn),
               onProgress: (received, total) => {
                 if (total > 0) {
                   const frac = Math.max(0, Math.min(1, received / total));
@@ -1557,14 +1658,19 @@ export class AgyRuntimeManager {
         prunePrevious: this.live.size === 0,
       });
       this.dropSpare();
-      this._version = build.version;
       this._latestVersion = build.version;
-      this._checked = true;
+      this._cliError = null;
+      await this.version();
       report(1);
       return build;
     } catch (error) {
       if (!(error instanceof AgyUnavailable && error.cancelled)) {
-        this._error = error instanceof Error ? error.message : String(error);
+        this._cliError =
+          error instanceof AgyUnavailable
+            ? error.toString()
+            : error instanceof Error
+              ? error.message
+              : String(error);
       }
       throw error;
     } finally {
@@ -1651,6 +1757,10 @@ export class AgyRuntimeManager {
     const geminiDir = opts?.geminiDir ?? this.home;
     await mkdir(geminiDir, { recursive: true });
     await this.syncProviderSettings(geminiDir);
+    const processEnv = opts?.processEnvironment ?? resolvedEnv;
+    if (!this.isApiKeyMode && usesFileTokenStorage(processEnv, this.isWindows)) {
+      ensurePrimaryFileToken(geminiDir, this.isWindows);
+    }
     let proc: ReturnType<typeof Bun.spawn>;
     try {
       proc = Bun.spawn(
@@ -1661,10 +1771,11 @@ export class AgyRuntimeManager {
         ],
         {
           cwd,
-          env: opts?.processEnvironment ?? resolvedEnv,
+          env: processEnv,
           stdin: "pipe",
           stdout: "pipe",
           stderr: "pipe",
+          windowsHide: true,
         },
       );
     } catch (error) {
@@ -2486,10 +2597,11 @@ export class AgyRuntimeManager {
       if (baseUrl) {
         const gatewayFetcher =
           this.options.fetchGatewayModels ?? fetchGeminiGatewayModels;
+        const modelsEndpoint = `${baseUrl.trim().replace(/\/+$/, "")}/v1beta/models`;
         const gatewayIds = await gatewayFetcher({
           apiBaseUrl: baseUrl,
           apiKey: key,
-          proxyUrl: resolveProxyUrl(this.ctx.proxyEnv),
+          proxyUrl: resolveProxyUrl(this.ctx.proxyEnv, modelsEndpoint),
           timeoutMs: Math.min(this.waitMs, 20_000),
         });
         if (gatewayIds.length > 0) {
@@ -2799,6 +2911,8 @@ export class AgyRuntimeManager {
       this.quotaCache = null;
       this.lastCredentialAccount = null;
       this.lastTokenHash = null;
+      this.lastCredentialFingerprint = null;
+      this.effectiveFingerprint = null;
       this._signedIn = false;
       this._quotaError = null;
       await new AgyAccountCache(this.root).clear();
@@ -2808,6 +2922,8 @@ export class AgyRuntimeManager {
     }
     this.lastCredentialAccount = active.email;
     this.lastTokenHash = active.fingerprint;
+    this.lastCredentialFingerprint = active.fingerprint;
+    this.effectiveFingerprint = active.fingerprint;
     this._signedIn = active.status !== "signedOut";
     this._quotaError = active.error;
     const slotModels = this.accountStore.readSlotModels(active.id);
@@ -3121,6 +3237,274 @@ export class AgyRuntimeManager {
     };
   }
 
+  private runSerializedFailover<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.failoverQueue;
+    let release!: () => void;
+    this.failoverQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return prev.then(fn).finally(() => release());
+  }
+
+  private scheduleBackgroundQuotaRefresh(accountId: string): void {
+    const controller = new AbortController();
+    this.backgroundQuotaControllers.add(controller);
+    void this.refreshAccountQuota(accountId, controller.signal)
+      .catch(() => {})
+      .finally(() => {
+        this.backgroundQuotaControllers.delete(controller);
+      });
+  }
+
+  /**
+   * Pre-turn check: if automatic balancing is active (non-`manual`) and the
+   * currently active account is already known to be limited, disabled, or
+   * signed out for `model`, proactively switches to the next healthy account
+   * before sending the turn.
+   */
+  ensureTurnAccount(opts: {
+    sessionId?: string;
+    model?: string | null;
+  } = {}): Promise<AgyAccountFailoverResult> {
+    return this.runSerializedFailover(async () => {
+      if (this.isApiKeyMode) {
+        return {
+          switched: false,
+          fromAccountId: null,
+          fromAccount: this.signedInAccount,
+          toAccountId: null,
+          toAccount: this.signedInAccount,
+          toFingerprint: this.effectiveFingerprint,
+          reason: "api_key_mode",
+        };
+      }
+      await this.ensureAccountsMigrated();
+      const active = this.accountStore.activeAccount();
+      if (this.accountStore.balanceStrategy === "manual") {
+        return {
+          switched: false,
+          fromAccountId: active?.id ?? null,
+          fromAccount: active?.email ?? this.signedInAccount,
+          toAccountId: active?.id ?? null,
+          toAccount: active?.email ?? this.signedInAccount,
+          toFingerprint: active?.fingerprint ?? this.effectiveFingerprint,
+          reason: "manual",
+        };
+      }
+      if (this.accountStore.accounts.length < 2) {
+        return {
+          switched: false,
+          fromAccountId: active?.id ?? null,
+          fromAccount: active?.email ?? this.signedInAccount,
+          toAccountId: active?.id ?? null,
+          toAccount: active?.email ?? this.signedInAccount,
+          toFingerprint: active?.fingerprint ?? this.effectiveFingerprint,
+          reason: "already_healthy",
+        };
+      }
+      if (
+        active &&
+        this.accountStore.isAccountModelAvailable(active.id, opts.model)
+      ) {
+        return {
+          switched: false,
+          fromAccountId: active.id,
+          fromAccount: active.email,
+          toAccountId: active.id,
+          toAccount: active.email,
+          toFingerprint: active.fingerprint ?? this.effectiveFingerprint,
+          reason: "already_healthy",
+        };
+      }
+
+      const exclude = active ? [active.id] : [];
+      const picked = this.accountStore.selectAccount({
+        sessionId: opts.sessionId,
+        model: opts.model ?? undefined,
+        exclude,
+      });
+      if (!picked.accountId || picked.accountId === active?.id) {
+        return {
+          switched: false,
+          fromAccountId: active?.id ?? null,
+          fromAccount: active?.email ?? this.signedInAccount,
+          toAccountId: null,
+          toAccount: null,
+          toFingerprint: null,
+          reason: "no_available_account",
+          nextRecoveryMs: this.accountStore.nextRecoveryForModel(opts.model),
+        };
+      }
+
+      const fromAccount = active?.email ?? this.signedInAccount;
+      await this.activateAccount(picked.accountId);
+      const next = this.accountStore.activeAccount();
+      return {
+        switched: true,
+        fromAccountId: active?.id ?? null,
+        fromAccount,
+        toAccountId: next?.id ?? picked.accountId,
+        toAccount: next?.email ?? this.signedInAccount,
+        toFingerprint: next?.fingerprint ?? this.effectiveFingerprint,
+      };
+    });
+  }
+
+  /**
+   * Handles a runtime quota/rate-limit or auth failure on the active account:
+   * marks the failing slot limited/signedOut, triggers a background quota
+   * refresh for accurate reset timing, and (unless strategy is `manual`)
+   * selects and activates the next available Google account so the turn can
+   * retry seamlessly without interrupting the conversation.
+   */
+  failoverAccount(opts: {
+    sessionId?: string;
+    model?: string | null;
+    reason: AgyFailoverErrorKind;
+    error: string;
+    resetUntilMs?: number;
+    failedFingerprint?: string | null;
+    exclude?: ReadonlyArray<string>;
+    refreshExhausted?: boolean;
+  }): Promise<AgyAccountFailoverResult> {
+    return this.runSerializedFailover(async () => {
+      if (this.isApiKeyMode) {
+        return {
+          switched: false,
+          fromAccountId: null,
+          fromAccount: this.signedInAccount,
+          toAccountId: null,
+          toAccount: this.signedInAccount,
+          toFingerprint: this.effectiveFingerprint,
+          reason: "api_key_mode",
+        };
+      }
+      await this.ensureAccountsMigrated();
+
+      const active = this.accountStore.activeAccount();
+      const failedSlot =
+        (opts.failedFingerprint
+          ? this.accountStore.accounts.find(
+              (a) => a.fingerprint === opts.failedFingerprint,
+            )
+          : undefined) ?? active;
+
+      if (failedSlot) {
+        if (opts.reason === "quota") {
+          const untilMs =
+            opts.resetUntilMs ??
+            this.now().getTime() + DEFAULT_QUOTA_COOLDOWN_MS;
+          this.accountStore.markModelLimited(
+            failedSlot.id,
+            opts.model,
+            untilMs,
+          );
+          this.emitAccounts();
+          this.emitStatus();
+          this.scheduleBackgroundQuotaRefresh(failedSlot.id);
+        } else {
+          this.accountStore.markSlotError(failedSlot.id, opts.error, {
+            signedOut: true,
+          });
+          this.emitAccounts();
+          this.emitStatus();
+        }
+      }
+
+      if (this.accountStore.balanceStrategy === "manual") {
+        return {
+          switched: false,
+          fromAccountId: failedSlot?.id ?? null,
+          fromAccount: failedSlot?.email ?? this.signedInAccount,
+          toAccountId: null,
+          toAccount: null,
+          toFingerprint: null,
+          reason: "manual",
+          nextRecoveryMs: this.accountStore.nextRecoveryForModel(opts.model),
+        };
+      }
+
+      const excluded = new Set(opts.exclude ?? []);
+      if (failedSlot) excluded.add(failedSlot.id);
+
+      // If another concurrent session already failed over to a different
+      // healthy account while we were queued, adopt it directly without
+      // thrashing `this.home` again.
+      if (
+        active &&
+        failedSlot &&
+        active.id !== failedSlot.id &&
+        !excluded.has(active.id) &&
+        this.accountStore.isAccountModelAvailable(active.id, opts.model)
+      ) {
+        return {
+          switched: true,
+          fromAccountId: failedSlot.id,
+          fromAccount: failedSlot.email,
+          toAccountId: active.id,
+          toAccount: active.email,
+          toFingerprint: active.fingerprint ?? this.effectiveFingerprint,
+        };
+      }
+
+      let picked = this.accountStore.selectAccount({
+        sessionId: opts.sessionId,
+        model: opts.model ?? undefined,
+        exclude: [...excluded],
+      });
+
+      // All remaining enabled accounts look limited in local cache: refresh
+      // those candidate slots once in case a quota window has already reset.
+      if (!picked.accountId && opts.refreshExhausted !== false) {
+        const candidates = this.accountStore.accounts.filter(
+          (a) =>
+            a.enabled &&
+            a.status !== "signedOut" &&
+            !excluded.has(a.id),
+        );
+        if (candidates.length > 0) {
+          for (const candidate of candidates) {
+            try {
+              await this.refreshAccountQuota(candidate.id);
+            } catch {
+              // Best-effort refresh.
+            }
+          }
+          picked = this.accountStore.selectAccount({
+            sessionId: opts.sessionId,
+            model: opts.model ?? undefined,
+            exclude: [...excluded],
+          });
+        }
+      }
+
+      if (!picked.accountId || picked.accountId === failedSlot?.id) {
+        return {
+          switched: false,
+          fromAccountId: failedSlot?.id ?? null,
+          fromAccount: failedSlot?.email ?? this.signedInAccount,
+          toAccountId: null,
+          toAccount: null,
+          toFingerprint: null,
+          reason: "no_available_account",
+          nextRecoveryMs: this.accountStore.nextRecoveryForModel(opts.model),
+        };
+      }
+
+      const fromAccount = failedSlot?.email ?? this.signedInAccount;
+      await this.activateAccount(picked.accountId);
+      const next = this.accountStore.activeAccount();
+      return {
+        switched: true,
+        fromAccountId: failedSlot?.id ?? null,
+        fromAccount,
+        toAccountId: next?.id ?? picked.accountId,
+        toAccount: next?.email ?? this.signedInAccount,
+        toFingerprint: next?.fingerprint ?? this.effectiveFingerprint,
+      };
+    });
+  }
+
   private async refreshModelsAfterSignIn(signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return;
     try {
@@ -3284,6 +3668,10 @@ export class AgyRuntimeManager {
       this.spareTimer = null;
     }
     this.spare = null;
+    for (const controller of this.backgroundQuotaControllers) {
+      controller.abort();
+    }
+    this.backgroundQuotaControllers.clear();
     if (this.activeRemoteSignInProc) {
       killProcessBestEffort(this.activeRemoteSignInProc);
       this.activeRemoteSignInProc = null;
@@ -3315,10 +3703,14 @@ export class AgyRuntimeManager {
       checkingUpdate: this._checkingUpdate,
       syncingCredentials: this._syncingCredentials,
       error: this._error,
+      cliError: this._cliError,
       quotaError: this._quotaError,
       isRemote: this.isRemote,
       hostName: this.hostName,
       binaryPathOverride: this.binaryPathOverride,
+      cliSource: this._cliSource,
+      resolvedExecutablePath: this._resolvedExecutablePath,
+      preferSystemCli: this.preferSystemCli,
       authMode: this.authMode,
       apiKeyConfigured: Boolean(this.apiKey),
       apiBaseUrl: this.apiBaseUrl,
@@ -3351,7 +3743,7 @@ export class AgyRuntimeManager {
       }
       if (opts?.refresh) {
         try {
-          await this.latestVersion();
+          await this.latestVersion(undefined, { silent: true });
         } catch {
           // Offline: keep installed version only.
         }

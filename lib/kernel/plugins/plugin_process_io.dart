@@ -3,7 +3,8 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_remote/local.dart' show ClaudeEnvironment, machinePlatform;
+import 'package:bao_remote/local.dart'
+    show ClaudeEnvironment, machinePlatform, runCommandOnProcessIsolate;
 import 'package:bao_remote/protocol.dart' show RpcCancelled, RpcPeer;
 import 'package:path/path.dart' as p;
 
@@ -362,7 +363,7 @@ class PluginProcess {
 
       if (_generation != gen) {
         process.stdin.done.ignore();
-        _killProcessTree(process.pid);
+        unawaited(_killProcessTree(process.pid));
         throw StateError('Plugin "$pluginId" was stopped while starting.');
       }
       final platform = _safePlatform();
@@ -683,13 +684,30 @@ class PluginProcess {
       } else {
         snapshot = (
           chain: const <Map<String, Object?>>[],
+          extras: const <Map<String, Object?>>[],
           file: null,
           sessionId: null,
           leaf: null,
         );
       }
+      final knownLength = params is Map ? params['knownLength'] : null;
+      final hasKnownLeaf = params is Map && params.containsKey('knownLeaf');
+      final knownLeaf = hasKnownLeaf ? params['knownLeaf'] : null;
+      if (knownLength is int &&
+          knownLength == snapshot.chain.length &&
+          (!hasKnownLeaf
+              ? snapshot.leaf == null
+              : knownLeaf == snapshot.leaf)) {
+        return {
+          'unchanged': true,
+          'file': snapshot.file,
+          'sessionId': snapshot.sessionId,
+          'leaf': snapshot.leaf,
+        };
+      }
       return {
-        'chain': snapshot.chain,
+        'chain': _projectStoreChainForPlugin(snapshot.chain),
+        if (snapshot.extras != null) 'extras': snapshot.extras,
         'file': snapshot.file,
         'sessionId': snapshot.sessionId,
         'leaf': snapshot.leaf,
@@ -1104,16 +1122,29 @@ class PluginProcess {
 
   Future<void> notifyConfigUpdated(
     Map<String, Object?> config,
-    Map<String, String> secrets,
-  ) async {
+    Map<String, String> secrets, {
+    Map<String, String>? proxyEnv,
+  }) async {
     if (!isRunning) return;
     try {
       await request('plugin/configUpdated', {
         'config': config,
         'secrets': secrets,
+        'proxyEnv': ?proxyEnv,
       }, const Duration(seconds: 5));
     } on Object catch (error) {
       _appendLog('[warn] plugin/configUpdated failed: $error');
+    }
+  }
+
+  Future<void> notifyProxyUpdated(Map<String, String> proxyEnv) async {
+    if (!isRunning) return;
+    try {
+      await request('plugin/configUpdated', {
+        'proxyEnv': proxyEnv,
+      }, const Duration(seconds: 5));
+    } on Object catch (error) {
+      _appendLog('[warn] plugin/configUpdated (proxy) failed: $error');
     }
   }
 
@@ -1318,17 +1349,22 @@ class PluginProcess {
     }
   }
 
-  static void _killProcessTree(
+  static Future<void> _killProcessTree(
     int childPid, [
     ProcessSignal signal = ProcessSignal.sigterm,
-  ]) {
+  ]) async {
     if (!Platform.isWindows) {
       Process.killPid(childPid, signal);
       return;
     }
     try {
-      Process.runSync('taskkill', ['/T', '/F', '/PID', '$childPid']);
-    } on ProcessException {
+      await runCommandOnProcessIsolate('taskkill', [
+        '/T',
+        '/F',
+        '/PID',
+        '$childPid',
+      ], timeout: const Duration(seconds: 5));
+    } on Object {
       Process.killPid(childPid);
     }
   }
@@ -1387,13 +1423,65 @@ class _LocalProcessChannel implements PluginTransportChannel {
       exited = false;
     }
     if (!exited) {
-      PluginProcess._killProcessTree(_process.pid, ProcessSignal.sigterm);
+      await PluginProcess._killProcessTree(_process.pid, ProcessSignal.sigterm);
       try {
         await _process.exitCode.timeout(const Duration(seconds: 1));
       } on TimeoutException {
-        PluginProcess._killProcessTree(_process.pid, ProcessSignal.sigkill);
+        await PluginProcess._killProcessTree(
+          _process.pid,
+          ProcessSignal.sigkill,
+        );
       }
     }
     await _registry.remove(_process.pid);
   }
+}
+
+/// Projects a host session chain into a lightweight view for plugin RPCs
+/// without mutating the underlying [SessionStore] or JSONL file:
+/// - Entries before the last `compact_boundary` are replaced by minimal stubs
+///   (keeping `uuid`, `type`, `subtype`, `agyLocalOnly`, plus tiny
+///   `goal_status` attachments needed by plugins such as Codex `/goal`).
+/// - Entries after the last `compact_boundary` have `toolUseResult` (e.g.
+///   full `originalFile` blobs for Edit UI diffs) stripped.
+List<Map<String, Object?>> _projectStoreChainForPlugin(
+  List<Map<String, Object?>> chain,
+) {
+  var lastBoundary = -1;
+  for (var i = chain.length - 1; i >= 0; i--) {
+    final entry = chain[i];
+    if (entry['type'] == 'system' && entry['subtype'] == 'compact_boundary') {
+      lastBoundary = i;
+      break;
+    }
+  }
+  return [
+    for (var i = 0; i < chain.length; i++)
+      _projectStoreEntryForPlugin(chain[i], beforeCompaction: i < lastBoundary),
+  ];
+}
+
+Map<String, Object?> _projectStoreEntryForPlugin(
+  Map<String, Object?> entry, {
+  required bool beforeCompaction,
+}) {
+  if (beforeCompaction) {
+    if (entry['type'] == 'attachment' &&
+        entry['attachment'] is Map &&
+        (entry['attachment']! as Map)['type'] == 'goal_status') {
+      return entry;
+    }
+    return <String, Object?>{
+      '_agyStub': true,
+      if (entry['uuid'] case final Object uuid) 'uuid': uuid,
+      if (entry['type'] case final Object type) 'type': type,
+      if (entry['subtype'] case final Object subtype) 'subtype': subtype,
+      if (entry['agyLocalOnly'] == true) 'agyLocalOnly': true,
+    };
+  }
+  if (!entry.containsKey('toolUseResult')) return entry;
+  return <String, Object?>{
+    for (final MapEntry(:key, :value) in entry.entries)
+      if (key != 'toolUseResult') key: value,
+  };
 }

@@ -36,6 +36,42 @@ function asRecord(value) {
   }
   return {};
 }
+async function readStreamLines(stream, onLine) {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder("utf-8");
+  const parts = [];
+  const flush = (tail) => {
+    if (parts.length === 0)
+      return onLine(tail);
+    if (tail.length > 0)
+      parts.push(tail);
+    onLine(parts.splice(0).join(""));
+  };
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done)
+        break;
+      const text = decoder.decode(value, { stream: true });
+      let start = 0;
+      let idx = text.indexOf(`
+`);
+      while (idx !== -1) {
+        flush(text.slice(start, idx));
+        start = idx + 1;
+        idx = text.indexOf(`
+`, start);
+      }
+      if (start < text.length)
+        parts.push(text.slice(start));
+    }
+    const tail = decoder.decode();
+    if (parts.length > 0 || tail.length > 0)
+      flush(tail);
+  } catch {} finally {
+    reader.releaseLock();
+  }
+}
 
 class AcpClient {
   proc;
@@ -71,7 +107,8 @@ class AcpClient {
       env: cleanEnv(options.env),
       stdin: "pipe",
       stdout: "pipe",
-      stderr: "pipe"
+      stderr: "pipe",
+      windowsHide: true
     });
     if (!this.proc.stdin || typeof this.proc.stdin === "number") {
       throw new Error("Failed to open piped stdin for ACP process");
@@ -221,56 +258,10 @@ class AcpClient {
     }
   }
   async readStderr(stream) {
-    const reader = stream.getReader();
-    const decoder = new TextDecoder("utf-8");
-    let buffer = "";
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done)
-          break;
-        buffer += decoder.decode(value, { stream: true });
-        let idx = buffer.indexOf(`
-`);
-        while (idx !== -1) {
-          this.pushStderr(buffer.slice(0, idx));
-          buffer = buffer.slice(idx + 1);
-          idx = buffer.indexOf(`
-`);
-        }
-      }
-      buffer += decoder.decode();
-      if (buffer.length > 0)
-        this.pushStderr(buffer);
-    } catch {} finally {
-      reader.releaseLock();
-    }
+    await readStreamLines(stream, (line) => this.pushStderr(line));
   }
   async readStdout(stream) {
-    const reader = stream.getReader();
-    const decoder = new TextDecoder("utf-8");
-    let buffer = "";
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done)
-          break;
-        buffer += decoder.decode(value, { stream: true });
-        let idx = buffer.indexOf(`
-`);
-        while (idx !== -1) {
-          this.handleLine(buffer.slice(0, idx));
-          buffer = buffer.slice(idx + 1);
-          idx = buffer.indexOf(`
-`);
-        }
-      }
-      buffer += decoder.decode();
-      if (buffer.length > 0)
-        this.handleLine(buffer);
-    } catch {} finally {
-      reader.releaseLock();
-    }
+    await readStreamLines(stream, (line) => this.handleLine(line));
   }
   handleLine(rawLine) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
@@ -420,6 +411,7 @@ import {
 var DEFAULT_VERSION_TIMEOUT_MS = 3000;
 var DEFAULT_INIT_TIMEOUT_MS = 60000;
 var DEFAULT_TERMINAL_OUTPUT_LIMIT = 256 * 1024;
+var DEFAULT_CANCEL_GRACE_MS = 1e4;
 var MAX_LCS_CELLS = 250000;
 var MAX_SYMLINK_DEPTH = 40;
 var ACP_PATH_FORBIDDEN = -32001;
@@ -1069,7 +1061,8 @@ async function probeVersion(executable, versionArgs, env) {
       stdout: "pipe",
       stderr: "pipe",
       stdin: "ignore",
-      env: clean
+      env: clean,
+      windowsHide: true
     });
     const timer = setTimeout(() => {
       try {
@@ -1206,7 +1199,8 @@ function spawnManagedTerminal(id, params, workspaceRoot, baseEnv) {
     env: envMap,
     stdin: "ignore",
     stdout: "pipe",
-    stderr: "pipe"
+    stderr: "pipe",
+    windowsHide: true
   });
   const term = {
     id,
@@ -1512,6 +1506,8 @@ function createAcpKernel(opts) {
     const { emit, host } = ctx;
     let client = null;
     let startPromise = null;
+    let clientProxyKey = null;
+    let pendingProxyRestart = false;
     let resolvedMcp = null;
     let lastMcpServers = null;
     let acpSessionId = ctx.resume?.id ?? null;
@@ -1519,7 +1515,15 @@ function createAcpKernel(opts) {
     let intentionalClose = false;
     let activeTurnId = null;
     let cancelled = false;
+    let cancelGraceTimer = null;
     let loadingHistory = false;
+    const cancelGraceMs = opts.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
+    function clearTurnTimers() {
+      if (cancelGraceTimer !== null) {
+        clearTimeout(cancelGraceTimer);
+        cancelGraceTimer = null;
+      }
+    }
     let lastSessionCostUsd = null;
     let turnCostDeltaUsd = 0;
     let turnUpdateUsage = null;
@@ -2176,6 +2180,7 @@ function createAcpKernel(opts) {
         emit.health({ status: "starting" });
         const spec = await resolveLaunch(host, workspaceRoot, desiredSettings, "session");
         assertActive();
+        clientProxyKey = JSON.stringify(host.proxyEnv ?? {});
         currentEnv = buildMergedEnv(host, opts, spec.env);
         intentionalClose = false;
         serverModel = null;
@@ -2407,9 +2412,12 @@ function createAcpKernel(opts) {
       return startPromise;
     }
     async function stopClient() {
+      clearTurnTimers();
       startGen++;
       intentionalClose = true;
       startPromise = null;
+      clientProxyKey = null;
+      pendingProxyRestart = false;
       lastMcpServers = null;
       lastSessionCostUsd = null;
       turnCostDeltaUsd = 0;
@@ -2425,6 +2433,27 @@ function createAcpKernel(opts) {
       }
       await closeResolvedMcp();
     }
+    const unsubConfig = typeof host.onConfigUpdated === "function" ? host.onConfigUpdated((update) => {
+      if (disposed)
+        return;
+      const nextProxyKey = JSON.stringify(update.proxyEnv ?? {});
+      if (clientProxyKey === null || nextProxyKey === clientProxyKey) {
+        return;
+      }
+      if (!client && !startPromise) {
+        clientProxyKey = null;
+        return;
+      }
+      if (activeTurnId !== null) {
+        pendingProxyRestart = true;
+        return;
+      }
+      pendingProxyRestart = false;
+      stopClient().then(() => {
+        if (!disposed)
+          emit.health({ status: "idle" });
+      }).catch(() => {});
+    }) : null;
     return {
       async prepare() {
         await ensureStarted();
@@ -2547,18 +2576,36 @@ function createAcpKernel(opts) {
             finishedAt
           });
         } finally {
+          clearTurnTimers();
           if (activeTurnId === turn.id) {
             activeTurnId = null;
             turnCostDeltaUsd = 0;
             turnUpdateUsage = null;
           }
+          if (pendingProxyRestart && !disposed && activeTurnId === null) {
+            pendingProxyRestart = false;
+            stopClient().then(() => {
+              if (!disposed)
+                emit.health({ status: "idle" });
+            }).catch(() => {});
+          }
         }
       },
       async cancel() {
+        const targetTurnId = activeTurnId;
         cancelled = true;
         cancelAllApprovals();
-        if (client && !client.closed && acpSessionId && activeTurnId) {
+        if (client && !client.closed && acpSessionId && targetTurnId) {
           client.notify("session/cancel", { sessionId: acpSessionId });
+        }
+        if (targetTurnId && cancelGraceMs > 0 && cancelGraceTimer === null) {
+          cancelGraceTimer = setTimeout(() => {
+            cancelGraceTimer = null;
+            if (disposed || activeTurnId !== targetTurnId)
+              return;
+            stopClient();
+          }, cancelGraceMs);
+          cancelGraceTimer.unref?.();
         }
       },
       answer(requestId, answer) {
@@ -2605,6 +2652,7 @@ function createAcpKernel(opts) {
       },
       async dispose() {
         disposed = true;
+        unsubConfig?.();
         await stopClient();
       }
     };

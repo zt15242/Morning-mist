@@ -11,6 +11,7 @@ import '../chat/floating/floating_placement.dart';
 import '../chat/floating/floating_registry.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../ide/ide_hover.dart';
+import '../ide/ide_menu.dart' show IdeMenuColors;
 import '../l10n/l10n.dart';
 import '../platform/app_platform.dart';
 import '../theme/app_theme.dart';
@@ -816,7 +817,7 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
       borderRadius: BorderRadius.circular(10),
       highlighted: _dropping,
       showTopAura: false,
-      blurSigma: 18,
+      shadows: ThemeSurfaceStyle.current?.menuShadows,
       fallbackDecoration: BoxDecoration(
         color: colors['menu.background'],
         borderRadius: BorderRadius.circular(8),
@@ -1179,10 +1180,13 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
       Positioned(
         left: math.min(menu.at.dx, ProjectIconPicker.width - menuWidth - 4),
         top: menu.at.dy,
-        child: Container(
+        child: OpticalDialogSurface.wrap(
           width: menuWidth,
           padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          showTopHighlight: false,
+          showTopAura: false,
+          fallbackDecoration: BoxDecoration(
             color: colors['menu.background'],
             borderRadius: BorderRadius.circular(6),
             border: Border.all(color: colors['menu.border']),
@@ -1197,12 +1201,15 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
                 setState(() => _menu = null);
                 unawaited(_library.remove(menu.image.id));
               },
-              child: Container(
+              child: OpticalControlSurface(
+                tier: OpticalControlTier.row,
+                hovered: hovered,
                 height: 26,
                 padding: const EdgeInsets.symmetric(horizontal: 8),
-                decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(4),
+                fallbackDecoration: BoxDecoration(
                   color: hovered
-                      ? colors['menu.selectionBackground']
+                      ? IdeMenuColors.selectionBackground
                       : Colors.transparent,
                   borderRadius: BorderRadius.circular(4),
                 ),

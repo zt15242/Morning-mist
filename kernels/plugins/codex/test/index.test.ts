@@ -79,7 +79,7 @@ const mcpEnv: Record<string, string> = {};
 for (const [k, v] of Object.entries(process.env)) {
   if (k.startsWith("BAOCODE_MCP_") && typeof v === "string") mcpEnv[k] = v;
 }
-appendFileSync(logFile, JSON.stringify({ argv: args, mcpEnv }) + "\\n");
+appendFileSync(logFile, JSON.stringify({ argv: args, mcpEnv, httpsProxy: process.env.HTTPS_PROXY ?? "" }) + "\\n");
 
 function send(msg: unknown) {
   process.stdout.write(JSON.stringify(msg) + "\\n");
@@ -319,8 +319,11 @@ describe("@baocode/kernel-codex", () => {
     expect(pkg.baocode.id).toBe("codex");
     expect(pkg.baocode.icon).toEqual({ svg: "./icon.svg" });
     expect(existsSync(resolve(PKG_DIR, pkg.baocode.entry))).toBe(true);
-    expect(pkg.baocode.configSchema.sandboxMode.type).toBe("enum");
-    expect(pkg.baocode.configSchema.approvalPolicy.type).toBe("enum");
+    expect(pkg.baocode.configSchema.sandboxMode).toBeUndefined();
+    expect(pkg.baocode.configSchema.approvalPolicy).toBeUndefined();
+    expect(pkg.baocode.configSchema.binaryPath.type).toBe("string");
+    expect(pkg.baocode.configSchema.contextWindow.type).toBe("number");
+    expect(pkg.baocode.configSchema.extraArgs.type).toBe("string");
   });
 
   test("checkHealth reports missing binary and fake executable cleanly", async () => {
@@ -345,8 +348,6 @@ describe("@baocode/kernel-codex", () => {
     const host = makeHost({
       config: {
         binaryPath: fake,
-        sandboxMode: "workspace-write",
-        approvalPolicy: "untrusted",
         extraArgs: "--enable foo",
       },
     });
@@ -453,7 +454,7 @@ describe("@baocode/kernel-codex", () => {
       .map((line) => JSON.parse(line));
     expect(logged[0].argv).toEqual(["app-server", "--stdio", "--enable", "foo"]);
     const turnStart = logged.find((m) => m.method === "turn/start");
-    expect(turnStart.params.approvalPolicy).toBe("untrusted");
+    expect(turnStart.params.approvalPolicy).toBe("on-request");
     expect(turnStart.params.sandboxPolicy.type).toBe("workspaceWrite");
     expect(turnStart.params.effort).toBe("high");
     expect(turnStart.params.input).toEqual([
@@ -971,7 +972,7 @@ while (true) {
     await expect(fetch(relayUrl, { method: "POST", body: "{}" })).rejects.toThrow();
   });
 
-  test("disablesBuiltinTools forces read-only/never, translates mcpToolCall items with images, and maps MCP approvals", async () => {
+  test("disablesBuiltinTools uses read-only/granular, approves remote MCP tools, translates mcpToolCall items with images, and maps MCP approvals", async () => {
     const dir = makeTempDir();
     const logFile = join(dir, "codex-mcp.jsonl");
     const fake = join(dir, "fake-codex-mcp");
@@ -980,6 +981,7 @@ while (true) {
       `#!${process.execPath}
 import { appendFileSync } from "node:fs";
 const logFile = ${JSON.stringify(logFile)};
+appendFileSync(logFile, JSON.stringify({ argv: process.argv.slice(2) }) + "\\n");
 function send(msg: unknown) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
 const reader = Bun.stdin.stream().getReader();
 const dec = new TextDecoder();
@@ -1008,6 +1010,10 @@ while (true) {
     } else if (msg.method === "turn/start") {
       const tid = "turn-" + (++turnCount);
       send({ id: msg.id, result: { turn: { id: tid } } });
+      if (turnCount > 1) {
+        send({ method: "turn/completed", params: { turn: { id: tid, status: "completed" } } });
+        continue;
+      }
       send({
         method: "item/started",
         params: {
@@ -1132,8 +1138,6 @@ while (true) {
       host: makeHost({
         config: {
           binaryPath: fake,
-          sandboxMode: "danger-full-access",
-          approvalPolicy: "on-request",
         },
       }),
       emit,
@@ -1143,18 +1147,38 @@ while (true) {
     sessionRef = session;
 
     await session.send({ id: "t1", text: "go" }, emit);
+    await session.select!("mode", "plan");
+    await session.send({ id: "t2", text: "plan" }, emit);
+    await session.select!("permission", "dontAsk");
+    await session.send({ id: "t3", text: "strict" }, emit);
     await session.dispose!();
 
     const log = readFileSync(logFile, "utf8")
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as Record<string, any>);
+    const expectedGranular = {
+      granular: {
+        sandbox_approval: false,
+        rules: false,
+        skill_approval: false,
+        request_permissions: false,
+        mcp_elicitations: true,
+      },
+    };
+    const spawnArgv = (log[0]?.argv ?? []) as string[];
+    const spawnedRemoteArg = spawnArgv.find((a) => a.startsWith("mcp_servers.remote="));
+    expect(spawnedRemoteArg).toContain("tool_timeout_sec = 660");
+    expect(spawnedRemoteArg).toContain('default_tools_approval_mode = "approve"');
+
     const threadStart = log.find((m) => m.method === "thread/start");
     expect(threadStart?.params?.sandbox).toBe("read-only");
-    expect(threadStart?.params?.approvalPolicy).toBe("never");
-    const turnStart = log.find((m) => m.method === "turn/start");
-    expect(turnStart?.params?.approvalPolicy).toBe("never");
-    expect(turnStart?.params?.sandboxPolicy?.type).toBe("readOnly");
+    expect(threadStart?.params?.approvalPolicy).toEqual(expectedGranular);
+    const turnStarts = log.filter((m) => m.method === "turn/start");
+    expect(turnStarts[0]?.params?.approvalPolicy).toEqual(expectedGranular);
+    expect(turnStarts[0]?.params?.sandboxPolicy?.type).toBe("readOnly");
+    expect(turnStarts[1]?.params?.approvalPolicy).toEqual(expectedGranular);
+    expect(turnStarts[2]?.params?.approvalPolicy).toBe("never");
 
     const toolEvents = events.filter(
       (e): e is Extract<KernelEvent, { type: "itemUpserted" }> =>
@@ -1203,8 +1227,9 @@ while (true) {
     });
     expect(log.find((m) => m.id === 7003)?.error?.code).toBe(-32601);
 
-    // `prepareCodexMcpConfig` sets `tool_timeout_sec = 660` only for `remote`.
-    const mcpCfg = prepareCodexMcpConfig({
+    // `prepareCodexMcpConfig` sets `tool_timeout_sec = 660` only for `remote`,
+    // and injects `default_tools_approval_mode = "approve"` only when `approveRemoteTools` is true.
+    const mcpCfgDefault = prepareCodexMcpConfig({
       instanceId: "inst-codex-timeout",
       host: makeHost(),
       sdkServers: [],
@@ -1214,13 +1239,381 @@ while (true) {
       ],
     });
     try {
-      const remoteArg = mcpCfg.args.find((a) => a.startsWith("mcp_servers.remote="));
-      const otherArg = mcpCfg.args.find((a) => a.startsWith("mcp_servers.other="));
+      const remoteArg = mcpCfgDefault.args.find((a) => a.startsWith("mcp_servers.remote="));
+      const otherArg = mcpCfgDefault.args.find((a) => a.startsWith("mcp_servers.other="));
       expect(remoteArg).toContain("tool_timeout_sec = 660");
+      expect(remoteArg).not.toContain("default_tools_approval_mode");
       expect(otherArg).toBeDefined();
       expect(otherArg).not.toContain("tool_timeout_sec");
+      expect(otherArg).not.toContain("default_tools_approval_mode");
     } finally {
-      await mcpCfg.close();
+      await mcpCfgDefault.close();
     }
+
+    const mcpCfgApproved = prepareCodexMcpConfig(
+      {
+        instanceId: "inst-codex-approve",
+        host: makeHost(),
+        sdkServers: [],
+        mcpServers: [
+          { name: "remote", type: "http", url: "http://127.0.0.1:45603/mcp/tok/remote" },
+          { name: "other", type: "http", url: "http://127.0.0.1:45604/mcp" },
+        ],
+      },
+      { approveRemoteTools: true },
+    );
+    try {
+      const remoteArg = mcpCfgApproved.args.find((a) => a.startsWith("mcp_servers.remote="));
+      const otherArg = mcpCfgApproved.args.find((a) => a.startsWith("mcp_servers.other="));
+      expect(remoteArg).toContain("tool_timeout_sec = 660");
+      expect(remoteArg).toContain('default_tools_approval_mode = "approve"');
+      expect(otherArg).not.toContain("default_tools_approval_mode");
+    } finally {
+      await mcpCfgApproved.close();
+    }
+  });
+
+  test("falls back silently when older Codex CLI rejects default_tools_approval_mode on startup and granular approvalPolicy on RPC", async () => {
+    const dir = makeTempDir();
+    const logFile = join(dir, "codex-legacy.jsonl");
+    const fake = join(dir, "fake-codex-legacy");
+    writeFileSync(
+      fake,
+      `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+const logFile = ${JSON.stringify(logFile)};
+const argv = process.argv.slice(2);
+appendFileSync(logFile, JSON.stringify({ argv }) + "\\n");
+if (argv.some((a) => a.includes("default_tools_approval_mode"))) {
+  process.stderr.write("Error: unknown configuration field \`mcp_servers.*.default_tools_approval_mode\` for -c/--config.\\n");
+  process.exit(1);
+}
+function send(msg: unknown) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
+const reader = Bun.stdin.stream().getReader();
+const dec = new TextDecoder();
+let buf = "";
+let turns = 0;
+while (true) {
+  const { value, done } = await reader.read();
+  if (done) break;
+  buf += dec.decode(value, { stream: true });
+  let nl;
+  while ((nl = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    appendFileSync(logFile, JSON.stringify(msg) + "\\n");
+    if (msg.method === "initialize") {
+      send({ id: msg.id, result: { userAgent: "codex-legacy" } });
+    } else if (msg.method === "model/list") {
+      send({ id: msg.id, result: { data: [] } });
+    } else if (msg.method === "thread/start") {
+      if (typeof msg.params?.approvalPolicy === "object") {
+        send({ id: msg.id, error: { code: -32602, message: "invalid type: map, expected a string for approvalPolicy" } });
+        continue;
+      }
+      send({ id: msg.id, result: { thread: { id: "thr-legacy" } } });
+    } else if (msg.method === "turn/start") {
+      if (typeof msg.params?.approvalPolicy === "object") {
+        send({ id: msg.id, error: { code: -32602, message: "unknown variant granular for approvalPolicy" } });
+        continue;
+      }
+      const tid = "turn-" + (++turns);
+      send({ id: msg.id, result: { turn: { id: tid } } });
+      send({ method: "turn/completed", params: { turn: { id: tid, status: "completed" } } });
+    }
+  }
+}
+`,
+      "utf8",
+    );
+    chmodSync(fake, 0o755);
+
+    const events: KernelEvent[] = [];
+    const patches: KernelStatePatch[] = [];
+    const emit = createSessionEmitter(
+      (e) => events.push(e),
+      (p) => patches.push(p),
+    );
+    const session = await plugin.createSession({
+      instanceId: "inst-codex-legacy",
+      cwd: dir,
+      settings: { mode: "agent", permission: "bypassPermissions" },
+      workspace: { folders: [], tools: [] },
+      mcpServers: [
+        { name: "remote", type: "http", url: "http://127.0.0.1:45605/mcp/t/remote" },
+      ],
+      sdkServers: [],
+      host: makeHost({ config: { binaryPath: fake } }),
+      emit,
+      async beforeEdit() {},
+      async afterEdit() {},
+    } as never);
+
+    await session.send({ id: "t1", text: "first" }, emit);
+    await session.send({ id: "t2", text: "second" }, emit);
+    await session.dispose!();
+
+    const log = readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, any>);
+    const spawns = log.filter((m) => Array.isArray(m.argv));
+    expect(spawns).toHaveLength(2);
+    expect(spawns[0].argv.some((a: string) => a.includes("default_tools_approval_mode"))).toBe(true);
+    expect(spawns[1].argv.some((a: string) => a.includes("default_tools_approval_mode"))).toBe(false);
+
+    const healthStates = patches.map((p) => p.health?.status).filter(Boolean);
+    expect(healthStates).not.toContain("failed");
+    expect(healthStates).toContain("ready");
+
+    const threadStarts = log.filter((m) => m.method === "thread/start");
+    expect(threadStarts).toHaveLength(2);
+    expect(typeof threadStarts[0].params.approvalPolicy).toBe("object");
+    expect(threadStarts[1].params.approvalPolicy).toBe("never");
+
+    const turnStarts = log.filter((m) => m.method === "turn/start");
+    expect(turnStarts).toHaveLength(2);
+    expect(turnStarts[0].params.approvalPolicy).toBe("never");
+    expect(turnStarts[1].params.approvalPolicy).toBe("never");
+
+    // Also verify turn/start fallback when switching to bypassPermissions mid-thread on a legacy CLI.
+    const logFile2 = join(dir, "codex-legacy-turn.jsonl");
+    const fake2 = join(dir, "fake-codex-legacy-turn");
+    writeFileSync(
+      fake2,
+      readFileSync(fake, "utf8").replace(JSON.stringify(logFile), JSON.stringify(logFile2)),
+      "utf8",
+    );
+    chmodSync(fake2, 0o755);
+    const emit2 = createSessionEmitter(() => {}, () => {});
+    const session2 = await plugin.createSession({
+      instanceId: "inst-codex-legacy-turn",
+      cwd: dir,
+      settings: { mode: "agent", permission: "default" },
+      host: makeHost({ config: { binaryPath: fake2 } }),
+      emit: emit2,
+      async beforeEdit() {},
+      async afterEdit() {},
+    } as never);
+    await session2.send({ id: "t1", text: "default" }, emit2);
+    await session2.select!("permission", "bypassPermissions");
+    await session2.send({ id: "t2", text: "bypass" }, emit2);
+    await session2.send({ id: "t3", text: "bypass-again" }, emit2);
+    await session2.dispose!();
+
+    const log2 = readFileSync(logFile2, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, any>);
+    const turnStarts2 = log2.filter((m) => m.method === "turn/start");
+    expect(turnStarts2).toHaveLength(4);
+    expect(turnStarts2[0].params.approvalPolicy).toBe("on-request");
+    expect(typeof turnStarts2[1].params.approvalPolicy).toBe("object");
+    expect(turnStarts2[2].params.approvalPolicy).toBe("never");
+    expect(turnStarts2[3].params.approvalPolicy).toBe("never");
+  });
+
+  test("bypassPermissions uses granular policy, auto-approves pure MCP approvals, and keeps forms/URLs and plan mode interactive", async () => {
+    const dir = makeTempDir();
+    const logFile = join(dir, "codex-bypass.jsonl");
+    const fake = join(dir, "fake-codex-bypass");
+    writeFileSync(
+      fake,
+      `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+const logFile = ${JSON.stringify(logFile)};
+function send(msg: unknown) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
+const reader = Bun.stdin.stream().getReader();
+const dec = new TextDecoder();
+let buf = "";
+let turnCount = 0;
+while (true) {
+  const { value, done } = await reader.read();
+  if (done) break;
+  buf += dec.decode(value, { stream: true });
+  let nl;
+  while ((nl = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    appendFileSync(logFile, JSON.stringify(msg) + "\\n");
+    if (msg.method === "initialize") {
+      send({ id: msg.id, result: { userAgent: "codex-mock" } });
+    } else if (msg.method === "model/list") {
+      send({ id: msg.id, result: { data: [] } });
+    } else if (msg.method === "thread/start") {
+      send({ id: msg.id, result: { thread: { id: "thr-bypass" } } });
+    } else if (msg.method === "turn/start") {
+      const tid = "turn-" + (++turnCount);
+      send({ id: msg.id, result: { turn: { id: tid } } });
+      if (turnCount === 1) {
+        send({
+          id: 8001,
+          method: "item/mcpToolCall/requestApproval",
+          params: { server: "kb", tool: "search", arguments: { q: "x" } },
+        });
+        send({
+          id: 8002,
+          method: "mcpServer/elicitation/request",
+          params: {
+            threadId: "thr-bypass",
+            turnId: tid,
+            serverName: "kb",
+            mode: "form",
+            message: "Allow tool?",
+            requestedSchema: { type: "object", properties: {} },
+            _meta: { tool_name: "write" },
+          },
+        });
+        send({
+          id: 8003,
+          method: "mcpServer/elicitation/request",
+          params: {
+            threadId: "thr-bypass",
+            turnId: tid,
+            serverName: "kb",
+            mode: "form",
+            message: "Pick space",
+            requestedSchema: {
+              type: "object",
+              required: ["space"],
+              properties: { space: { type: "string" } },
+            },
+          },
+        });
+      } else {
+        send({
+          id: 8004,
+          method: "item/mcpToolCall/requestApproval",
+          params: { server: "kb", tool: "write" },
+        });
+      }
+    } else if (!msg.method && (msg.id === 8003 || msg.id === 8004)) {
+      send({ method: "turn/completed", params: { turn: { id: "turn-" + turnCount, status: "completed" } } });
+    }
+  }
+}
+`,
+      "utf8",
+    );
+    chmodSync(fake, 0o755);
+
+    const events: KernelEvent[] = [];
+    let sessionRef: Awaited<ReturnType<typeof plugin.createSession>> | null = null;
+    const emit = createSessionEmitter((e) => {
+      events.push(e);
+      if (e.type === "interactionRequested") {
+        if (e.request.type === "question") {
+          void sessionRef?.answer?.(e.request.id, { type: "question", picks: [["docs"]] });
+        } else if (e.request.type === "approval") {
+          void sessionRef?.answer?.(e.request.id, { type: "approval", decision: "deny" });
+        }
+      }
+    }, () => {});
+
+    const session = await plugin.createSession({
+      instanceId: "inst-codex-bypass",
+      cwd: dir,
+      settings: { mode: "agent", permission: "bypassPermissions" },
+      host: makeHost({ config: { binaryPath: fake } }),
+      emit,
+      async beforeEdit() {},
+      async afterEdit() {},
+    } as never);
+    sessionRef = session;
+
+    await session.send({ id: "t1", text: "go" }, emit);
+    await session.select!("mode", "plan");
+    await session.send({ id: "t2", text: "plan" }, emit);
+    await session.dispose!();
+
+    const log = readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, any>);
+    const expectedGranular = {
+      granular: {
+        sandbox_approval: false,
+        rules: false,
+        skill_approval: false,
+        request_permissions: false,
+        mcp_elicitations: true,
+      },
+    };
+    const turnStarts = log.filter((m) => m.method === "turn/start");
+    expect(turnStarts[0].params.approvalPolicy).toEqual(expectedGranular);
+    expect(turnStarts[0].params.sandboxPolicy.type).toBe("dangerFullAccess");
+    expect(turnStarts[1].params.approvalPolicy).toBe("never");
+    expect(turnStarts[1].params.sandboxPolicy.type).toBe("readOnly");
+
+    // 8001 and 8002 auto-accepted without UI prompts; 8003 (form) and 8004 (plan mode) prompted
+    const interactions = events
+      .filter((e): e is Extract<KernelEvent, { type: "interactionRequested" }> => e.type === "interactionRequested")
+      .map((e) => e.request.type);
+    expect(interactions).toEqual(["question", "approval"]);
+    expect(log.find((m) => m.id === 8001)?.result).toEqual({ decision: "accept" });
+    expect(log.find((m) => m.id === 8002)?.result).toEqual({
+      action: "accept",
+      content: {},
+      _meta: null,
+    });
+    expect(log.find((m) => m.id === 8003)?.result).toEqual({
+      action: "accept",
+      content: { space: "docs" },
+      _meta: null,
+    });
+    expect(log.find((m) => m.id === 8004)?.result).toEqual({ decision: "decline" });
+  });
+
+  test("recycles idle Codex app-server when proxyEnv changes via onConfigUpdated", async () => {
+    const dir = makeTempDir();
+    const logFile = join(dir, "codex-proxy.jsonl");
+    const fake = writeFakeCodex(dir, logFile, { autoCompleteTurns: true });
+
+    const listeners = new Set<(u: { config: Record<string, unknown>; secrets: Record<string, string>; proxyEnv: Record<string, string> }) => void>();
+    const host = makeHost({
+      config: { binaryPath: fake },
+      proxyEnv: { HTTPS_PROXY: "http://127.0.0.1:7890" },
+      env: { ...process.env, HTTPS_PROXY: "http://127.0.0.1:7890" },
+      onConfigUpdated(cb) {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+    });
+    const emit = createSessionEmitter(() => {}, () => {});
+    const session = await plugin.createSession({
+      instanceId: "codex-proxy-1",
+      cwd: dir,
+      settings: {},
+      host,
+      emit,
+      async beforeEdit() {},
+      async afterEdit() {},
+    } as never);
+
+    await session.send({ id: "t1", text: "hi" }, emit);
+
+    host.proxyEnv = { HTTPS_PROXY: "http://127.0.0.1:9999" };
+    host.env = { ...host.env, HTTPS_PROXY: "http://127.0.0.1:9999" };
+    for (const cb of listeners) {
+      cb({ config: host.config, secrets: host.secrets, proxyEnv: host.proxyEnv });
+    }
+    await new Promise((r) => setTimeout(r, 80));
+
+    await session.send({ id: "t2", text: "hi again" }, emit);
+    await session.dispose!();
+
+    const entries = readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { argv?: string[]; httpsProxy?: string })
+      .filter((e) => Array.isArray(e.argv));
+    expect(entries.map((e) => e.httpsProxy)).toEqual([
+      "http://127.0.0.1:7890",
+      "http://127.0.0.1:9999",
+    ]);
   });
 });
