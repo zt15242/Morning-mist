@@ -935,6 +935,8 @@ const knownContextKeys = {
   'editorHasSelection',
   'editorReadonly',
   'editorHasFormattingProvider',
+  'editorHasDocumentFormattingProvider',
+  'editorHasDocumentSelectionFormattingProvider',
   'textInputFocus',
   'terminalFocus',
   'inQuickOpen',

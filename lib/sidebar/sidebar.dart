@@ -10,8 +10,11 @@ import 'package:flutter_svg/flutter_svg.dart';
 import '../base/give_way_row.dart';
 import '../base/smooth_scroll.dart';
 import '../chat/chat_keys.dart';
+import '../chat/composer/composer_files.dart' show ComposerFile;
 import '../chat/composer/composer_mock_data.dart' show fuzzyMatch;
+import '../chat/composer/file_drop.dart';
 import '../chat/floating/floating_placement.dart';
+import '../chat/floating/floating_registry.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../chat/widgets/hover_scroll_text.dart';
 import '../chat/widgets/inline_rename_field.dart';
@@ -23,6 +26,7 @@ import '../forge/forge_ref.dart' show ForgeItemKind;
 import '../forge/forge_view.dart' show forgeStateLook;
 import '../icons/project_icon_picker.dart';
 import '../icons/project_icon_view.dart';
+import '../ide/host_paths.dart';
 import '../ide/ide_button.dart' show IdeButtonColors;
 import '../ide/ide_commands.dart' show ideUsesMacKeys;
 import '../ide/ide_hover.dart';
@@ -60,6 +64,7 @@ import 'sidebar_times.dart';
 import '../theme/svg_icons.dart';
 
 enum SidebarGrouping {
+  folders('Folder tree', Icons.folder_open_outlined),
   project('Project', Icons.folder_outlined),
   time('Date', Icons.schedule_rounded),
   status('Status', Icons.radio_button_checked_rounded);
@@ -71,6 +76,7 @@ enum SidebarGrouping {
   final IconData icon;
 
   String localizedLabel(AppLocalizations l10n) => switch (this) {
+    folders => l10n.sidebarFolderTree,
     project => l10n.sidebarGroupingProject,
     time => l10n.sidebarGroupingDate,
     status => l10n.sidebarGroupingStatus,
@@ -78,6 +84,7 @@ enum SidebarGrouping {
 
   /// `By project`, as the list's heading says how it is grouped.
   String localizedBy(AppLocalizations l10n) => switch (this) {
+    folders => localizedLabel(l10n),
     project => l10n.sidebarByProject,
     time => l10n.sidebarByDate,
     status => l10n.sidebarByStatus,
@@ -105,7 +112,18 @@ class _Group {
     this.threads, {
     this.project,
     this.archivedOf,
+    this.parents = const [],
+    this.folderPath,
+    this.descendantThreads,
   });
+
+  final List<String> parents;
+  final String? folderPath;
+  final List<AgentThread>? descendantThreads;
+  bool get folder => folderPath != null;
+
+  /// The agents summarized by this header (count, statuses, located state).
+  List<AgentThread> get summaryThreads => descendantThreads ?? threads;
 
   final String id;
   final String label;
@@ -118,6 +136,79 @@ class _Group {
   final Project? archivedOf;
 
   bool get pinned => id == _pinnedGroup;
+}
+
+class _FolderNode {
+  final children = <String, _FolderNode>{};
+  _Group? projectGroup;
+
+  List<AgentThread> descendantThreads() => [
+    ...?projectGroup?.threads,
+    for (final child in children.values) ...child.descendantThreads(),
+  ];
+
+  Iterable<_Group> flatten(List<String> parents) sync* {
+    for (final MapEntry(key: path, value: node) in children.entries) {
+      final group = node.projectGroup;
+      // Skip unbranched ancestors such as the drive and home directory.
+      if (group == null && node.children.length == 1) {
+        yield* node.flatten(parents);
+        continue;
+      }
+      final id = group?.id ?? Workspace.folderGroup(path);
+      final name = hostBasename(path);
+      yield _Group(
+        id,
+        group?.label ?? (name.isEmpty ? path : name),
+        group?.threads ?? const [],
+        project: group?.project,
+        parents: parents,
+        folderPath: group == null ? path : null,
+        descendantThreads: group == null || node.children.isNotEmpty
+            ? node.descendantThreads()
+            : null,
+      );
+      yield* node.flatten([...parents, id]);
+    }
+  }
+}
+
+List<_Group> _folderTree(List<_Group> projects, Workspace workspace) {
+  final root = _FolderNode();
+  final pinned = <_Group>[];
+  for (final group in projects) {
+    final project = group.project!;
+    if (workspace.isPinnedProject(project)) {
+      pinned.add(group);
+      continue;
+    }
+    // A workspace's own path is private storage. Only a single member
+    // gives it an unambiguous place in the local folder tree.
+    final space = workspace.workspaceOf(project);
+    final path = switch (space?.folders) {
+      null => project.path,
+      [final folder] => folder,
+      _ => null,
+    };
+    final treePaths =
+        path == null || project.host != null || RemoteLocation.isRemote(path)
+        ? const <String>[]
+        : Workspace.folderTreePaths(path, parentOnly: space != null);
+    if (treePaths.isEmpty) {
+      root.children[group.id] = _FolderNode()..projectGroup = group;
+      continue;
+    }
+    var node = root;
+    for (final key in treePaths) {
+      node = node.children.putIfAbsent(key, _FolderNode.new);
+    }
+    // Keep the workspace distinct from a project opened at the same path.
+    if (space != null) {
+      node = node.children.putIfAbsent(group.id, _FolderNode.new);
+    }
+    node.projectGroup = group;
+  }
+  return [...pinned, ...root.flatten(const [])];
 }
 
 const _pinnedGroup = 'pinned';
@@ -359,6 +450,25 @@ class Sidebar extends StatefulWidget {
   State<Sidebar> createState() => _SidebarState();
 }
 
+enum _FolderDropTarget { newChat, list }
+
+final class _FolderDropDelegate implements FileDropDelegate {
+  const _FolderDropDelegate(this._onOver, this._onLeave, this._onDrop);
+
+  final VoidCallback _onOver;
+  final VoidCallback _onLeave;
+  final ValueChanged<List<ComposerFile>> _onDrop;
+
+  @override
+  void fileDragOver(Offset position, List<ComposerFile> files) => _onOver();
+
+  @override
+  void fileDragLeave() => _onLeave();
+
+  @override
+  void fileDrop(Offset position, List<ComposerFile> files) => _onDrop(files);
+}
+
 class _SidebarState extends State<Sidebar>
     with IdeKeyboardList<Sidebar>, SingleTickerProviderStateMixin<Sidebar>
     implements ChatDragList {
@@ -421,6 +531,8 @@ class _SidebarState extends State<Sidebar>
   AgentThread? _selectionThread;
   double? _selectionFrom;
   double? _selectionTo;
+  double? _selectionFromLeft;
+  double? _selectionToLeft;
   bool _selectionSliding = false;
 
   bool _rowsDirty = true;
@@ -574,11 +686,23 @@ class _SidebarState extends State<Sidebar>
   /// The agents listed, top to bottom (see [_buildList]).
   List<AgentThread> _visibleThreads() => [
     for (final group in _groups())
-      for (final thread in _rows(group).threads) ...[
-        thread,
-        ..._asidesListed(thread),
-      ],
+      if (_speedQuery.isEmpty
+          ? !group.parents.any(_workspace.isCollapsed)
+          : _speedHits.containsKey(group.id))
+        for (final thread in _rows(group).threads) ...[
+          thread,
+          ..._asidesListed(thread),
+        ],
   ];
+
+  double _rowIndent(_Group group) =>
+      _speedQuery.isEmpty ? math.min(60.0, group.parents.length * 12.0) : 0;
+
+  bool _groupContains(_Group group, AgentThread? thread) =>
+      thread != null &&
+      group.summaryThreads.any(
+        (one) => one == thread || (_asides[one]?.contains(thread) ?? false),
+      );
 
   /// The asides listed under [thread]: folded, none but the one shown.
   List<AgentThread> _asidesListed(AgentThread thread) {
@@ -613,7 +737,7 @@ class _SidebarState extends State<Sidebar>
   /// folded, where its rows are not.
   Map<ThreadStatus, int> _groupStatuses(_Group group) {
     final counts = <ThreadStatus, int>{};
-    for (final thread in group.threads) {
+    for (final thread in group.summaryThreads) {
       for (final one in [thread, ...?_asides[thread]]) {
         final status = one.shownStatus;
         if (status != ThreadStatus.idle) {
@@ -694,12 +818,6 @@ class _SidebarState extends State<Sidebar>
             if (_listSelection.values.contains(t)) t,
         ];
 
-  void _rowContext(AgentThread thread) {
-    _listFocus.requestFocus();
-    if (_listSelection.values.contains(thread)) return;
-    setState(() => _listSelection.select(thread));
-  }
-
   @override
   bool get listHasFocus => _listFocus.hasFocus;
 
@@ -757,6 +875,7 @@ class _SidebarState extends State<Sidebar>
     if (event is KeyUpEvent || _renaming != null) {
       return KeyEventResult.ignored;
     }
+    if (FloatingRegistry.handleKey(event) case final result?) return result;
     // Searching, its keys come first; else a key bound is the binding's.
     if (_speedQuery.isNotEmpty && _speedKey(event)) {
       return KeyEventResult.handled;
@@ -835,7 +954,8 @@ class _SidebarState extends State<Sidebar>
   /// reachable without scrolling past a long project.
   double? _maxProjectSectionHeight(int projectCount) {
     final viewport = _listViewportHeight;
-    if (_grouping != SidebarGrouping.project ||
+    if ((_grouping != SidebarGrouping.project &&
+            _grouping != SidebarGrouping.folders) ||
         _speedQuery.isNotEmpty ||
         projectCount <= 1 ||
         viewport == null ||
@@ -911,7 +1031,7 @@ class _SidebarState extends State<Sidebar>
     for (final (index, row) in _listRows.indexed) {
       if (row.kind == _ListRowKind.header &&
           _collapsed(row.group) &&
-          row.group.threads.contains(current)) {
+          _groupContains(row.group, current)) {
         return _bringTo(index);
       }
     }
@@ -1135,7 +1255,7 @@ class _SidebarState extends State<Sidebar>
         : null;
     setState(_speedClear);
     if (group == null) return;
-    if (_collapsed(group)) _workspace.toggleCollapsed(group.id);
+    _workspace.setCollapsed([...group.parents, group.id], false);
     final first = _rows(group).threads.firstOrNull;
     if (first != null) setState(() => _listSelection.select(first));
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1215,12 +1335,13 @@ class _SidebarState extends State<Sidebar>
 
     List<_Group> grouped() {
       switch (_grouping) {
+        case SidebarGrouping.folders:
         case SidebarGrouping.project:
           final byProject = <Project, List<AgentThread>>{};
           for (final thread in rest) {
             (byProject[thread.project] ??= []).add(thread);
           }
-          return [
+          final projects = [
             for (final project in _workspace.sidebarProjectsHere)
               _Group(
                 Workspace.projectGroup(project.path),
@@ -1237,6 +1358,9 @@ class _SidebarState extends State<Sidebar>
                 project: project,
               ),
           ];
+          return _grouping == SidebarGrouping.folders && projects.length > 1
+              ? _folderTree(projects, _workspace)
+              : projects;
         case SidebarGrouping.time:
           final todayList = <AgentThread>[];
           final yesterdayList = <AgentThread>[];
@@ -1322,11 +1446,95 @@ class _SidebarState extends State<Sidebar>
     );
   }
 
+  _FolderDropTarget? _folderDropOver;
+  late final FileDropDelegate _newChatDropDelegate = _FolderDropDelegate(
+    () => _setFolderDropOver(_FolderDropTarget.newChat),
+    () => _clearFolderDropOver(_FolderDropTarget.newChat),
+    _dropProjectFolders,
+  );
+  late final FileDropDelegate _listDropDelegate = _FolderDropDelegate(
+    () => _setFolderDropOver(_FolderDropTarget.list),
+    () => _clearFolderDropOver(_FolderDropTarget.list),
+    _dropProjectFolders,
+  );
+
+  FileDropDelegate _folderDropDelegate(_FolderDropTarget target) =>
+      switch (target) {
+        _FolderDropTarget.newChat => _newChatDropDelegate,
+        _FolderDropTarget.list => _listDropDelegate,
+      };
+
+  void _setFolderDropOver(_FolderDropTarget target) {
+    if (!mounted || _folderDropOver == target) return;
+    setState(() => _folderDropOver = target);
+  }
+
+  void _clearFolderDropOver(_FolderDropTarget target) {
+    if (!mounted || _folderDropOver != target) return;
+    setState(() => _folderDropOver = null);
+  }
+
+  void _dropProjectFolders(List<ComposerFile> files) {
+    if (mounted && _folderDropOver != null) {
+      setState(() => _folderDropOver = null);
+    }
+    _workspace.addProjectFolders(files.map((file) => file.path));
+  }
+
+  // Keep the list in place when its grouping or host changes. The translucent
+  // drop region lets pointer events reach the controls beneath it.
+  Widget _folderDrop({
+    required _FolderDropTarget target,
+    required bool enabled,
+    required BorderRadius borderRadius,
+    EdgeInsetsGeometry margin = EdgeInsets.zero,
+    required Widget child,
+  }) {
+    if (!enabled && _folderDropOver == target) {
+      _folderDropOver = null;
+    }
+    final highlighted = enabled && _folderDropOver == target;
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        child,
+        // Keep the drop region in the same slot so showing the highlight
+        // never remounts it and clears [FileDrops._over].
+        if (enabled)
+          Positioned.fill(
+            child: FileDropRegion(
+              delegate: _folderDropDelegate(target),
+              directoriesOnly: true,
+            ),
+          ),
+        if (highlighted)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: Padding(
+                padding: margin,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: AppColors.accent.withValues(alpha: 0.08),
+                    border: Border.all(
+                      color: AppColors.accent.withValues(alpha: 0.45),
+                    ),
+                    borderRadius: borderRadius,
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _buildContent() {
     return ListenableBuilder(
       listenable: _workspace,
       builder: (context, _) {
         _ensureRows();
+        final host = _workspace.sidebarHost;
+        final needsFolder = _workspace.sidebarProjectsHere.isEmpty;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1334,23 +1542,33 @@ class _SidebarState extends State<Sidebar>
             // window_header/), which is where this row would have been.
             if (!WindowControls.drawsHeader && widget.showTopBar)
               _buildTopBar(),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
+            _folderDrop(
+              target: _FolderDropTarget.newChat,
+              enabled:
+                  needsFolder && host == null && widget.onOpenFolder != null,
+              margin: const EdgeInsets.fromLTRB(
                 8,
                 AppMetrics.contentInset,
                 8,
                 6,
               ),
-              // A new chat picks its folder over its input (see
-              // NewChatFolderBar): a folder first only without any.
-              child: _NewAgentButton(
-                onTap: switch (_workspace.sidebarHost) {
-                  final host? when _workspace.sidebarProjectsOn(host).isEmpty =>
-                    () => widget.onOpenFolderOn?.call(host),
-                  null when _workspace.sidebarProjectsHere.isEmpty =>
-                    widget.onOpenFolder ?? () {},
-                  _ => _create,
-                },
+              borderRadius: BorderRadius.circular(Islands.controlRadius),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  8,
+                  AppMetrics.contentInset,
+                  8,
+                  6,
+                ),
+                // A new chat picks its folder over its input (see
+                // NewChatFolderBar): a folder first only without any.
+                child: _NewAgentButton(
+                  onTap: switch (host) {
+                    _ when !needsFolder => _create,
+                    final remote? => () => widget.onOpenFolderOn?.call(remote),
+                    null => widget.onOpenFolder ?? () {},
+                  },
+                ),
               ),
             ),
             if (widget.onPlugins case final plugins?)
@@ -1425,7 +1643,18 @@ class _SidebarState extends State<Sidebar>
                 widget.onStash != null)
               const SizedBox(height: 4),
             _buildGroupingBar(),
-            Expanded(child: _buildList()),
+            Expanded(
+              child: _folderDrop(
+                target: _FolderDropTarget.list,
+                enabled:
+                    (_grouping == SidebarGrouping.project ||
+                        _grouping == SidebarGrouping.folders) &&
+                    _workspace.listsHost(null),
+                margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                borderRadius: BorderRadius.circular(Islands.controlRadius),
+                child: _buildList(),
+              ),
+            ),
             _buildFooter(),
           ],
         );
@@ -1632,7 +1861,11 @@ class _SidebarState extends State<Sidebar>
           ),
         );
         return compact
-            ? IdeHover(message: label, excludeFromSemantics: true, child: trigger)
+            ? IdeHover(
+                message: label,
+                excludeFromSemantics: true,
+                child: trigger,
+              )
             : trigger;
       },
     );
@@ -2032,6 +2265,8 @@ class _SidebarState extends State<Sidebar>
     _selectionThread = null;
     _selectionFrom = null;
     _selectionTo = null;
+    _selectionFromLeft = null;
+    _selectionToLeft = null;
   }
 
   void _onSelectionSlideTick(Duration elapsed) {
@@ -2052,26 +2287,31 @@ class _SidebarState extends State<Sidebar>
       if (_selectionSliding && mounted) {
         _selectionSliding = false;
         _selectionFrom = _selectionTo;
+        _selectionFromLeft = _selectionToLeft;
         _selectionSlideDone.value++;
       }
     }
   }
 
-  /// Current Y offset of [thread] in the outer list's coordinate space.
-  double? _threadOuterTop(AgentThread thread) {
+  /// Current origin of [thread] in the outer list's coordinate space.
+  ({double left, double top})? _threadOuterRect(AgentThread thread) {
     final loc = _threadLocations[thread];
     if (loc == null) return null;
+    final left = _rowIndent(_listRows[loc.outerIndex].group);
     if (loc.innerIndex case final inner?) {
       final scroll = _sectionScrolls[loc.groupId];
       final offset = scroll != null && scroll.hasClients ? scroll.offset : 0.0;
-      return _rowOffsets[loc.outerIndex] + inner * _rowHeight - offset;
+      return (
+        left: left,
+        top: _rowOffsets[loc.outerIndex] + inner * _rowHeight - offset,
+      );
     }
-    return _rowOffsets[loc.outerIndex];
+    return (left: left, top: _rowOffsets[loc.outerIndex]);
   }
 
   /// The single visible thread row currently highlighted, if any; multi-select
   /// or an empty/hidden selection returns null so each row paints itself.
-  ({AgentThread thread, double top})? _singleSelectedRow() {
+  ({AgentThread thread, double left, double top})? _singleSelectedRow() {
     final AgentThread? thread;
     if (_listSelection.values.length == 1) {
       thread = _listSelection.values.single;
@@ -2083,25 +2323,32 @@ class _SidebarState extends State<Sidebar>
       thread = null;
     }
     if (thread == null) return null;
-    final top = _threadOuterTop(thread);
-    if (top == null) return null;
-    return (thread: thread, top: top);
+    final rect = _threadOuterRect(thread);
+    if (rect == null) return null;
+    return (thread: thread, left: rect.left, top: rect.top);
   }
 
-  double _currentSelectionTop() {
-    final from = _selectionFrom ?? _selectionTo ?? 0;
-    final liveTo = switch (_selectionThread) {
-      final thread? => _threadOuterTop(thread) ?? _selectionTo ?? from,
-      null => _selectionTo ?? from,
+  ({double left, double top}) _currentSelectionRect() {
+    final fromTop = _selectionFrom ?? _selectionTo ?? 0;
+    final fromLeft = _selectionFromLeft ?? _selectionToLeft ?? 0;
+    final live = switch (_selectionThread) {
+      final thread? => _threadOuterRect(thread),
+      null => null,
     };
-    if (!_selectionSliding) return liveTo;
+    final liveTop = live?.top ?? _selectionTo ?? fromTop;
+    final liveLeft = live?.left ?? _selectionToLeft ?? fromLeft;
+    if (!_selectionSliding) return (left: liveLeft, top: liveTop);
     final t = Curves.easeOutCubic.transform(_selectionSlideProgress.value);
-    return from + (liveTo - from) * t;
+    return (
+      left: fromLeft + (liveLeft - fromLeft) * t,
+      top: fromTop + (liveTop - fromTop) * t,
+    );
   }
 
-  double _selectionSlideScreenY() {
+  ({double left, double top}) _selectionSlideScreenRect() {
     final scroll = _listScroll.hasClients ? _listScroll.offset : 0.0;
-    return _currentSelectionTop() - scroll;
+    final rect = _currentSelectionRect();
+    return (left: rect.left, top: rect.top - scroll);
   }
 
   void _syncSelectionSlide(bool disableAnimations) {
@@ -2116,42 +2363,61 @@ class _SidebarState extends State<Sidebar>
       _selectionThread = target.thread;
       _selectionFrom = target.top;
       _selectionTo = target.top;
+      _selectionFromLeft = target.left;
+      _selectionToLeft = target.left;
       _selectionSliding = false;
       return;
     }
     if (identical(target.thread, _selectionThread)) {
-      final previous = _selectionTo ?? target.top;
-      if (target.top != previous) {
+      final previousTop = _selectionTo ?? target.top;
+      if (target.top != previousTop) {
         if (_selectionSliding) {
-          final delta = target.top - previous;
-          _selectionFrom = (_selectionFrom ?? previous) + delta;
+          final delta = target.top - previousTop;
+          _selectionFrom = (_selectionFrom ?? previousTop) + delta;
         } else {
           _selectionFrom = target.top;
         }
         _selectionTo = target.top;
       }
+      final previousLeft = _selectionToLeft ?? target.left;
+      if (target.left != previousLeft) {
+        if (_selectionSliding) {
+          final delta = target.left - previousLeft;
+          _selectionFromLeft = (_selectionFromLeft ?? previousLeft) + delta;
+        } else {
+          _selectionFromLeft = target.left;
+        }
+        _selectionToLeft = target.left;
+      }
       return;
     }
-    final currentTop = _selectionSliding
-        ? _currentSelectionTop()
-        : (_selectionTo ?? target.top);
-    final rawDelta = target.top - currentTop;
-    if (disableAnimations || rawDelta.abs() < 0.5) {
+    final current = _selectionSliding
+        ? _currentSelectionRect()
+        : (
+            left: _selectionToLeft ?? target.left,
+            top: _selectionTo ?? target.top,
+          );
+    final rawDelta = target.top - current.top;
+    final leftDelta = target.left - current.left;
+    if (disableAnimations || (rawDelta.abs() < 0.5 && leftDelta.abs() < 0.5)) {
       _stopSelectionSlide();
       _selectionThread = target.thread;
       _selectionFrom = target.top;
       _selectionTo = target.top;
+      _selectionFromLeft = target.left;
+      _selectionToLeft = target.left;
       return;
     }
     // Keep the slide exact whenever the previous row is on screen; when
     // jumping across a long list from far offscreen, cap the travel so the
     // highlight enters smoothly from the right direction.
-    var start = currentTop;
+    var start = current.top;
     if (_listScroll.hasClients) {
       final scroll = _listScroll.offset;
       final viewport = _listScroll.position.viewportDimension;
       final inView =
-          currentTop + _rowHeight >= scroll && currentTop <= scroll + viewport;
+          current.top + _rowHeight >= scroll &&
+          current.top <= scroll + viewport;
       final maxTravel = math.max(viewport, 320.0);
       if (!inView && rawDelta.abs() > maxTravel) {
         start = target.top - rawDelta.sign * maxTravel;
@@ -2164,6 +2430,8 @@ class _SidebarState extends State<Sidebar>
     _selectionThread = target.thread;
     _selectionFrom = start;
     _selectionTo = target.top;
+    _selectionFromLeft = current.left;
+    _selectionToLeft = target.left;
     _selectionSliding = true;
     _selectionSlideProgress.value = 0;
     final ticker = _selectionTicker ??= createTicker(_onSelectionSlideTick);
@@ -2191,28 +2459,39 @@ class _SidebarState extends State<Sidebar>
           )
         : null;
     if (foreground && focusBorder == null) return const SizedBox.shrink();
-    return Flow(
-      delegate: _SelectionSlideDelegate(
-        offsetOf: _selectionSlideScreenY,
-        repaint: _selectionSlideRepaint,
-      ),
-      children: [
-        RepaintBoundary(
-          child: Container(
-            key: foreground
-                ? const ValueKey('sidebar.selectionSlide.outline')
-                : const ValueKey('sidebar.selectionSlide.fill'),
-            height: _rowHeight,
-            margin: const EdgeInsets.symmetric(horizontal: IdeListColors.inset),
-            decoration: foreground
-                ? BoxDecoration(borderRadius: radius, border: focusBorder)
-                : BoxDecoration(
-                    borderRadius: radius,
-                    color: IdeListColors.activeSelection,
-                  ),
-          ),
+    return ListenableBuilder(
+      listenable: _selectionSlideRepaint,
+      child: RepaintBoundary(
+        child: Container(
+          key: foreground
+              ? const ValueKey('sidebar.selectionSlide.outline')
+              : const ValueKey('sidebar.selectionSlide.fill'),
+          height: _rowHeight,
+          margin: const EdgeInsets.symmetric(horizontal: IdeListColors.inset),
+          decoration: foreground
+              ? BoxDecoration(borderRadius: radius, border: focusBorder)
+              : BoxDecoration(
+                  borderRadius: radius,
+                  color: IdeListColors.activeSelection,
+                ),
         ),
-      ],
+      ),
+      builder: (context, child) {
+        final rect = _selectionSlideScreenRect();
+        return Stack(
+          fit: StackFit.expand,
+          clipBehavior: Clip.none,
+          children: [
+            Positioned(
+              left: rect.left,
+              right: 0,
+              top: rect.top,
+              height: _rowHeight,
+              child: child!,
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -2224,7 +2503,10 @@ class _SidebarState extends State<Sidebar>
     final all = [
       for (final group in _groups())
         // Empty projects stay to start an agent in; other empty groups go.
-        if (group.threads.isNotEmpty || group.project != null || group.pinned)
+        if (group.folder ||
+            group.threads.isNotEmpty ||
+            group.project != null ||
+            group.pinned)
           group,
     ];
     _listGroups = all;
@@ -2240,6 +2522,9 @@ class _SidebarState extends State<Sidebar>
     final maxSectionHeight = _maxProjectSectionHeight(_listProjects.length);
     final activeSections = <String>{};
     for (final group in groups) {
+      if (_speedQuery.isEmpty && group.parents.any(_workspace.isCollapsed)) {
+        continue;
+      }
       rows.add(
         _ListRow(_ListRowKind.header, group, ValueKey(group.id), _headerHeight),
       );
@@ -2569,24 +2854,25 @@ class _SidebarState extends State<Sidebar>
                                   row.group.threads.isNotEmpty) ||
                               (index == rows.length - 1 &&
                                   _projectSpot == projects.length);
+                          final indent = _rowIndent(row.group);
                           return Stack(
                             key: row.key,
                             clipBehavior: Clip.none,
                             children: [
-                              Positioned.fill(child: child),
+                              Positioned.fill(left: indent, child: child),
                               if (before)
-                                const Positioned(
+                                Positioned(
                                   top: 0,
-                                  left: 0,
+                                  left: indent,
                                   right: 0,
-                                  child: _DropLine(),
+                                  child: const _DropLine(),
                                 ),
                               if (after)
-                                const Positioned(
+                                Positioned(
                                   bottom: 0,
-                                  left: 0,
+                                  left: indent,
                                   right: 0,
-                                  child: _DropLine(),
+                                  child: const _DropLine(),
                                 ),
                             ],
                           );
@@ -2667,9 +2953,17 @@ class _SidebarState extends State<Sidebar>
           (group.id == _speedFound && _speedHits.containsKey(group.id)) ||
           (_speedQuery.isEmpty &&
               _collapsed(group) &&
-              group.threads.contains(_current)),
+              _groupContains(group, _current)),
       pinned: project != null && _workspace.isPinnedProject(project),
-      icon: project == null
+      icon: group.folder
+          ? Icon(
+              _collapsed(group)
+                  ? Icons.folder_outlined
+                  : Icons.folder_open_outlined,
+              size: 16,
+              color: AppColors.textMuted,
+            )
+          : project == null
           ? null
           : _Slot(
               slot: _iconSlot(project),
@@ -2683,7 +2977,11 @@ class _SidebarState extends State<Sidebar>
     );
     // Projects are ordered by dragging their headers, where there are
     // several to order.
-    if (project == null || projects.length < 2) return header;
+    if (project == null ||
+        projects.length < 2 ||
+        _grouping == SidebarGrouping.folders) {
+      return header;
+    }
     return _ProjectDragSource(
       onStart: () => setState(() => _draggedProject = project),
       onUpdate: (position) => _moveProjectDrag(position, projects),
@@ -2782,7 +3080,6 @@ class _SidebarState extends State<Sidebar>
         focusedItem: identical(_listSelection.focused, thread),
         focused: _listFocus.hasFocus,
         menuTargets: () => _targetsFor(thread),
-        onContextMenu: () => _rowContext(thread),
         onPinAll: (threads, pinned) => _workspace.setPinnedAll(threads, pinned),
         onArchiveAll: (threads, archived) =>
             _workspace.setArchivedAll(threads, archived),
@@ -3503,28 +3800,6 @@ class _SidebarState extends State<Sidebar>
   }
 }
 
-class _SelectionSlideDelegate extends FlowDelegate {
-  _SelectionSlideDelegate({required this.offsetOf, required super.repaint});
-
-  final double Function() offsetOf;
-
-  @override
-  BoxConstraints getConstraintsForChild(int i, BoxConstraints constraints) =>
-      BoxConstraints.tightFor(width: constraints.maxWidth);
-
-  @override
-  void paintChildren(FlowPaintingContext context) {
-    context.paintChild(
-      0,
-      transform: Matrix4.translationValues(0, offsetOf(), 0),
-    );
-  }
-
-  @override
-  bool shouldRepaint(_SelectionSlideDelegate oldDelegate) =>
-      oldDelegate.offsetOf != offsetOf;
-}
-
 /// Iconify `ci:chat` (Coolicons, 24x24).
 const _newChatIconSvg =
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
@@ -3861,6 +4136,7 @@ class _GroupHeader extends StatelessWidget {
 
   Widget _build(BuildContext context, SidebarMenuState? menu) {
     final project = group.project;
+    final interactive = project != null || group.folder;
     final header = HoverBuilder(
       cursor: onToggle == null ? MouseCursor.defer : SystemMouseCursors.click,
       builder: (context, hovered) {
@@ -3873,14 +4149,14 @@ class _GroupHeader extends StatelessWidget {
               : (details) => menu.open(details.globalPosition),
           child: OpticalControlSurface(
             tier: OpticalControlTier.row,
-            hovered: (active || dragged || located) && project != null,
-            selected: (located || (menu?.isOpen ?? false)) && project != null,
-            enabled: project != null,
+            hovered: (active || dragged || located) && interactive,
+            selected: (located || (menu?.isOpen ?? false)) && interactive,
+            enabled: interactive,
             height: 26,
             margin: const EdgeInsets.only(top: 6),
             padding: EdgeInsets.only(left: light ? 6 : 4, right: 2),
             fallbackDecoration: BoxDecoration(
-              color: (active || dragged || located) && project != null
+              color: (active || dragged || located) && interactive
                   ? AppColors.hover
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(5),
@@ -3951,11 +4227,11 @@ class _GroupHeader extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (collapsed && !light && group.threads.isNotEmpty)
+                if (collapsed && !light && group.summaryThreads.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(right: 6),
                     child: Text(
-                      '${group.threads.length}',
+                      '${group.summaryThreads.length}',
                       style: TextStyle(
                         color: AppColors.textFaint,
                         fontSize: 11,
@@ -4038,7 +4314,18 @@ class _GroupHeader extends StatelessWidget {
         fontWeight: FontWeight.w500,
       ),
     );
-    if (project == null) return label;
+    if (project == null) {
+      final path = group.folderPath;
+      if (path == null) return label;
+      return _RowHover(
+        content: (context) => Text(path),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          widthFactor: 1,
+          child: label,
+        ),
+      );
+    }
     if (folders case final folders?) {
       // A workspace: how many folders after its name, which they are over
       // it.
@@ -4543,7 +4830,6 @@ class _ThreadRow extends StatelessWidget {
     this.onDetach,
     this.asides,
     required this.menuTargets,
-    required this.onContextMenu,
     required this.onPinAll,
     required this.onArchiveAll,
     required this.onDeleteAll,
@@ -4614,7 +4900,6 @@ class _ThreadRow extends StatelessWidget {
   /// tag at its end says how many and unfolds them too.
   final ({int count, bool folded, VoidCallback onToggle})? asides;
   final List<AgentThread> Function() menuTargets;
-  final VoidCallback onContextMenu;
   final void Function(List<AgentThread>, bool) onPinAll;
   final void Function(List<AgentThread>, bool) onArchiveAll;
   final ValueChanged<List<AgentThread>> onDeleteAll;
@@ -4727,17 +5012,15 @@ class _ThreadRow extends StatelessWidget {
           focusedItem: focusedItem,
           focused: focused,
           keepSelectionActive: true,
+          highlighted: menu.isOpen,
           onTap: renaming ? null : onTap,
           onDoubleTap: renaming ? null : onRename,
-          onContextMenu: (position) {
-            onContextMenu();
-            menu.open(position);
-          },
+          onContextMenu: menu.open,
           builder: (context, hovered) {
             final active = hovered || menu.isOpen;
             final foreground = selected
                 ? IdeListColors.activeSelectionForeground
-                : hovered
+                : active
                 ? IdeListColors.hoverForeground
                 : IdeListColors.foreground;
             final showLeading = !isAside || status != ThreadStatus.idle;
@@ -4770,10 +5053,9 @@ class _ThreadRow extends StatelessWidget {
                                       final asides? when active => _AsidesArrow(
                                         folded: asides.folded,
                                         tooltip: asides.folded
-                                            ? context.l10n
-                                                  .sidebarUnfoldAsides(
-                                                    asides.count,
-                                                  )
+                                            ? context.l10n.sidebarUnfoldAsides(
+                                                asides.count,
+                                              )
                                             : context.l10n.sidebarFoldAsides,
                                         onTap: asides.onToggle,
                                       ),
@@ -5124,10 +5406,7 @@ class _ThreadRow extends StatelessWidget {
 /// child).
 @visibleForTesting
 class SidebarAsideTreeLinePainter extends CustomPainter {
-  const SidebarAsideTreeLinePainter({
-    required this.line,
-    required this.color,
-  });
+  const SidebarAsideTreeLinePainter({required this.line, required this.color});
 
   final SidebarAsideLine line;
   final Color color;

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../chat/marked_message_hue.dart';
 import '../ide/terminal/terminal_colors.dart';
 import '../platform/app_platform.dart';
 import 'code_font.dart';
@@ -102,6 +103,7 @@ final class _AppColorsCache {
   final Color removed;
   final Color removedBackground;
   final Color caution;
+  final Map<MarkedMessageHue, Color> _marks = {};
   late final Color sidebarMaterialSurface;
   late final Color conversationMaterialSurface;
   late final Color unfocusedConversationMaterialSurface;
@@ -124,6 +126,34 @@ final class _AppColorsCache {
       if (colors.theme.defines(id)) return colors[id];
     }
     return colors['textLink.foreground'];
+  }
+
+  /// The theme's [accent] turned by [degrees] around the hue wheel, vivid
+  /// enough and kept at least 3:1 against [background]: the color a message
+  /// marked for review shows in, distinct from the accent the other
+  /// messages' marks use, in every theme.
+  static Color markColor(Color accent, Color background, int degrees) {
+    final base = HSLColor.fromColor(accent);
+    final saturated = base.saturation < 0.65 ? base.withSaturation(0.65) : base;
+    var color = saturated.withHue((base.hue + degrees) % 360).toColor();
+    final dark = background.computeLuminance() < 0.5;
+    for (var i = 0; i < 24 && _contrast(color, background) < 3.0; i++) {
+      final hsl = HSLColor.fromColor(color);
+      final lightness = dark ? hsl.lightness + 0.04 : hsl.lightness - 0.04;
+      if (lightness < 0 || lightness > 1) break;
+      color = hsl.withLightness(lightness).toColor();
+    }
+    return color;
+  }
+
+  Color markColorFor(MarkedMessageHue hue) =>
+      _marks.putIfAbsent(hue, () => markColor(accent, code, hue.degrees));
+
+  static double _contrast(Color a, Color b) {
+    final la = a.computeLuminance();
+    final lb = b.computeLuminance();
+    final (light, dark) = la > lb ? (la, lb) : (lb, la);
+    return (light + 0.05) / (dark + 0.05);
   }
 
   /// Inline-code foreground, subtle translucent chip fill, and hairline border:
@@ -361,6 +391,12 @@ abstract final class AppColors {
   /// permission checks.
   static Color get caution => _snap.caution;
 
+  /// A message marked for review on the conversation minimap: [accent]'s
+  /// hue turned by [MarkedMessageHue] (150° split complementary by default),
+  /// clear on the conversation's background in every theme (see
+  /// [_AppColorsCache.markColor]).
+  static Color get mark => _snap.markColorFor(MarkedMessageHue.current.value);
+
   // Shell commands, in the terminal's colors: the program run, quoted
   // strings, options. As the terminal resolves them ([terminalColorTheme]):
   // the registry has no `terminal.ansi*` defaults, so a theme that sets none
@@ -415,14 +451,23 @@ abstract final class AppFonts {
   /// What code falls back on, in order: the families after [mono], then on
   /// Windows [windowsFallbacks]. A family not installed is passed over. On
   /// Linux the rest as loaded, [LinuxCodeFonts.fallbacks] among them, or
-  /// while they are not, by their names.
+  /// while they are not, by their names, followed by any resolved CJK UI
+  /// fallback so Chinese/Japanese/Korean glyphs in code stay readable.
   static List<String> get monoFallbacks => [
     ...(LinuxCodeFonts.resolved.value?.skip(1) ??
         CodeFont.families.value.skip(1)),
     if (AppPlatform.isWindows) ...windowsFallbacks,
     if (AppPlatform.isLinux && LinuxCodeFonts.resolved.value == null)
       ...LinuxCodeFonts.fallbacks,
+    if (AppPlatform.isLinux) ...?LinuxCodeFonts.resolvedUiFallbacks.value,
   ];
+
+  /// What Linux UI text falls back on for CJK glyphs: installed preferred
+  /// families and the Fontconfig-resolved font loaded under a private alias
+  /// once [LinuxCodeFonts.loadUiFallbacks] finishes, or [LinuxCodeFonts.uiFallbacks]
+  /// before then (#1632).
+  static List<String> get linuxFallbacks =>
+      LinuxCodeFonts.resolvedUiFallbacks.value ?? LinuxCodeFonts.uiFallbacks;
 
   /// A style for code drawn at [size], as the code's size is moved (see
   /// [CodeFont.sized]), in [mono] with [monoFallbacks], and with ligatures
@@ -491,6 +536,8 @@ ThemeData buildAppTheme() {
     brightness: brightness,
     fontFamilyFallback: AppPlatform.isWindows
         ? AppFonts.windowsFallbacks
+        : AppPlatform.isLinux
+        ? AppFonts.linuxFallbacks
         : null,
     // The conversation's own color is under it (see Workbench).
     scaffoldBackgroundColor: AppColors.windowCanvas,

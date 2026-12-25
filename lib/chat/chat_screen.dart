@@ -20,9 +20,8 @@ import '../kernel/kernel_types.dart';
 import '../keybindings/chat_keybindings.dart';
 import '../l10n/l10n.dart';
 import '../models/model_welcome.dart';
-import '../orchestrator/orchestrator_events.dart' show OrchestratorMemberStatus;
-import '../orchestrator/ui/orchestrator_run_dock.dart';
-import '../orchestrator/ui/orchestrator_transitions.dart';
+import '../orchestrator/orchestrator_board.dart' show OrchestratorLiveStatus;
+import '../orchestrator/ui/orchestrator_board_dock.dart';
 import '../bash_exe/bao_bash.dart';
 import '../bash_exe/bao_bash_view.dart' show BaoBashHint;
 import '../remote/remote_location.dart';
@@ -56,8 +55,10 @@ import 'composer/command_details.dart';
 import 'composer/composer.dart';
 import 'composer/composer_draft.dart';
 import 'composer/composer_embeds.dart';
+import 'composer/composer_files.dart' show PastedText;
 import 'composer/composer_mock_data.dart';
 import 'composer/file_mentions.dart';
+import 'composer/paste_store.dart';
 import 'panels/activity_strip.dart';
 import 'panels/health_banner.dart';
 import 'panels/interaction_panel.dart';
@@ -69,6 +70,7 @@ import 'panels/queue_panel.dart';
 import 'panels/todo_panel.dart';
 import 'panels/reply_suggestion_bar.dart';
 import 'panels/reset_credits_hint.dart';
+import 'panels/swarm_stall_banner.dart';
 import 'side_panel/file_link.dart';
 import 'side_panel/file_open.dart';
 import 'stop_confirmation.dart';
@@ -372,10 +374,7 @@ class _ChatScreenState extends State<ChatScreen>
   bool _contextPanelOpen = false;
   bool _mcpPanelOpen = false;
   bool _renaming = false;
-  final TransformationController _orchestratorCamera =
-      TransformationController();
-
-  bool get _showOrchestratorBackdrop => _session.isOrchestratorMode;
+  ({String swarmId, int headSeq})? _resumingSwarmStall;
 
   /// Nothing was sent yet: the composer is in the middle, under [start].
   bool get _starting => widget.start != null && _session.itemCount == 0;
@@ -384,6 +383,9 @@ class _ChatScreenState extends State<ChatScreen>
   /// Lays the screen out anew as the first message moves the composer down
   /// (the rest of the session's changes are the builders' below).
   void _checkStarting() {
+    if (_session.isStreaming || _session.swarm == null) {
+      _resumingSwarmStall = null;
+    }
     if (_starting != _wasStarting) {
       _wasStarting = _starting;
       if (mounted) setState(() {});
@@ -577,6 +579,7 @@ class _ChatScreenState extends State<ChatScreen>
       }
       _layers.clear();
       _leftAgents = null;
+      _resumingSwarmStall = null;
       _session = widget.session ?? ChatSession();
       _ownsSession = widget.session == null;
       _session.attach();
@@ -591,7 +594,6 @@ class _ChatScreenState extends State<ChatScreen>
   @override
   void dispose() {
     _backMinimapRoom.dispose();
-    _orchestratorCamera.dispose();
     if (!_session.isDisposed) {
       _session.removeListener(_checkStarting);
       _session.removeListener(_followPlan);
@@ -885,10 +887,7 @@ class _ChatScreenState extends State<ChatScreen>
             children: [
               if (leading.isNotEmpty) ...[
                 TitleBarControls(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: leading,
-                  ),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: leading),
                 ),
                 const SizedBox(width: 4),
               ],
@@ -935,7 +934,7 @@ class _ChatScreenState extends State<ChatScreen>
         ? _pickedReplies
         : const <String>[];
     if (picked.isEmpty &&
-        ((draft.content?.trim().isNotEmpty ?? false) ||
+        ((draft.content != null && hasNonWhitespace(draft.content!)) ||
             draft.images.isNotEmpty)) {
       return null;
     }
@@ -968,6 +967,7 @@ class _ChatScreenState extends State<ChatScreen>
           ComposerMessage(text: said),
           editor: widget.openEditor,
           from: UserPlace.computer,
+          fromUser: true,
         );
       },
     );
@@ -1373,7 +1373,11 @@ class _ChatScreenState extends State<ChatScreen>
     final l10n = context.l10n;
     if (_session.isOrchestratorSwarmActive) {
       final runtime = _session.orchestratorOrNull!;
-      final group = runtime.frame?.title ?? l10n.orchestratorSavedModesHeading;
+      final snapshot = runtime.snapshot;
+      final isZh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
+      final group = snapshot.title.isNotEmpty
+          ? snapshot.title
+          : (isZh ? '编排协作' : 'Orchestrator');
       suggestions.add(
         Suggestion.member(
           name: _coordinatorMentionName(context),
@@ -1381,14 +1385,14 @@ class _ChatScreenState extends State<ChatScreen>
           group: group,
         ),
       );
-      for (final node in runtime.nodes) {
-        if (node.status == OrchestratorMemberStatus.killed) continue;
+      for (final member in snapshot.members) {
+        if (member.status == OrchestratorLiveStatus.killed) continue;
         suggestions.add(
           Suggestion.member(
-            name: node.name,
-            detail: node.failedOverFrom != null
-                ? '${l10n.orchestratorFallbackActive} · ${node.model}'
-                : node.model,
+            name: member.name,
+            detail: member.failedOverFrom != null
+                ? '${l10n.orchestratorFallbackActive} · ${member.model}'
+                : member.model,
             group: group,
           ),
         );
@@ -1425,8 +1429,25 @@ class _ChatScreenState extends State<ChatScreen>
         (trimmed.length == prefix.length ||
             !RegExp(r'[A-Za-z0-9_-]').hasMatch(trimmed[prefix.length]));
     final payload = alreadyPrefixed ? trimmed : '$prefix $trimmed';
-    final sent = _session.send(ComposerMessage(text: payload));
+    final sent = _session.send(ComposerMessage(text: payload), fromUser: true);
     if (sent != null) _back(0);
+  }
+
+  /// Sends a targeted recovery prompt to wake a stalled Antigravity native
+  /// swarm's coordinator.
+  void _resumeStalledSwarm(String prompt) {
+    final trimmed = prompt.trim();
+    final swarm = _session.swarm;
+    if (trimmed.isEmpty || !_session.canSend || swarm == null) return;
+    final key = (swarmId: swarm.swarmId, headSeq: swarm.headSeq);
+    if (_resumingSwarmStall == key) return;
+    _resumingSwarmStall = key;
+    final sent = _session.send(ComposerMessage(text: trimmed));
+    if (sent == null) {
+      _resumingSwarmStall = null;
+      return;
+    }
+    if (_agentShown != null) _back(0);
   }
 
   @override
@@ -1533,35 +1554,6 @@ class _ChatScreenState extends State<ChatScreen>
   /// ([_buildCardHeader]).
   bool get _titled => !widget.embedded && (widget.titleBar || _renaming);
 
-  /// Full-bleed infinite dot-grid spanning continuously behind the header,
-  /// conversation stream, and bottom composer whenever Orchestrator v2 mode is
-  /// active (`idle`, `drafting`, `running`); fades smoothly on exit.
-  Widget _withOrchestratorBackdrop(
-    Widget content, {
-    required double headerOffsetY,
-  }) {
-    return ListenableBuilder(
-      listenable: _session,
-      builder: (context, child) {
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            Positioned.fill(
-              child: OrchestratorBackdropReveal(
-                visible: _showOrchestratorBackdrop,
-                camera: _orchestratorCamera,
-                originOffset: Offset(0, headerOffsetY),
-                resetKey: _session,
-              ),
-            ),
-            child!,
-          ],
-        );
-      },
-      child: content,
-    );
-  }
-
   Widget _buildScaffold() {
     final island = widget.island;
     final conversation = _buildConversation();
@@ -1587,14 +1579,11 @@ class _ChatScreenState extends State<ChatScreen>
                 : Island(
                     color: island,
                     borderColor: widget.islandBorder,
-                    child: _withOrchestratorBackdrop(
-                      Column(
-                        children: [
-                          if (titled) _buildCardHeader(),
-                          ...conversation,
-                        ],
-                      ),
-                      headerOffsetY: titled ? ChatScreen.cardHeaderHeight : 0,
+                    child: Column(
+                      children: [
+                        if (titled) _buildCardHeader(),
+                        ...conversation,
+                      ],
                     ),
                   ),
           ),
@@ -1625,12 +1614,7 @@ class _ChatScreenState extends State<ChatScreen>
       backgroundColor: island == null && !IslandSurface.on(context)
           ? null
           : Colors.transparent,
-      body: island == null
-          ? _withOrchestratorBackdrop(
-              bodyColumn,
-              headerOffsetY: showTopBar ? AppMetrics.titleBarHeight : 0,
-            )
-          : bodyColumn,
+      body: bodyColumn,
     );
   }
 
@@ -1711,7 +1695,8 @@ class _ChatScreenState extends State<ChatScreen>
             key: _historyKey,
             feed: _session,
             // Under its card's title, or a subagent's header.
-            underTitle: widget.back != null || (_titled && widget.island != null),
+            underTitle:
+                widget.back != null || (_titled && widget.island != null),
             maxContentWidth: _maxContentWidth,
             minimap: _minimap,
             minimapRoom: widget.back == null ? null : _backMinimapRoom,
@@ -1892,6 +1877,21 @@ class _ChatScreenState extends State<ChatScreen>
             // Reset credits of the model's ChatGPT accounts about to
             // expire: a plan to use them.
             ResetCreditsHint(model: _session.selected(KernelChoiceKind.model)),
+            // Antigravity native swarm deadlocked / parked with unresolved
+            // mentions or unread coordinator posts: offer one-click resume.
+            if (_session.swarm case final swarm?
+                when _session.pendingInteraction == null &&
+                    !HealthBanner.shows(_session.health) &&
+                    SwarmStallBanner.shows(
+                      swarm,
+                      isRunning: _session.isStreaming,
+                    ))
+              SwarmStallBanner(
+                stateKey: _session,
+                swarm: swarm,
+                canSend: _session.canSend,
+                onResume: _resumeStalledSwarm,
+              ),
             _PanelSlot(
               child: switch (_session.pendingInteraction) {
                 final request? => InteractionPanel(
@@ -2032,10 +2032,10 @@ class _ChatScreenState extends State<ChatScreen>
           listenable: _session.draft,
           builder: (context, _) => _SoftSlot(child: _buildReplySuggestions()),
         ),
-        // Right beneath suggestions and above all cards: Orchestrator run dock
+        // Right beneath suggestions and above all cards: Orchestrator board dock
         // and the agent's live todo plan.
-        OrchestratorRunDock(
-          key: ValueKey(('orchestrator-run-dock', _session)),
+        OrchestratorBoardDock(
+          key: ValueKey(('orchestrator-board-dock', _session)),
           runtime: _session.orchestratorOrNull,
           stateKey: _session,
         ),
@@ -2103,10 +2103,13 @@ class _ChatScreenState extends State<ChatScreen>
             final queued when queued.isNotEmpty => QueuePanel(
               stateKey: _session,
               messages: queued,
+              isStreaming: _session.isStreaming,
               onMove: _session.moveQueued,
               onEdit: (id) => unawaited(_session.editQueued(id)),
               onSendNow: _session.sendQueuedNow,
               onRemove: _session.cancelQueued,
+              onSetHeld: (id, held) =>
+                  unawaited(_session.setQueuedHeld(id, held: held)),
             ),
             _ => null,
           },
@@ -2648,6 +2651,8 @@ class _SwarmWorkerComposerState extends State<SwarmWorkerComposer> {
     forceStrutHeight: true,
   );
 
+  static final _largePasteFormatter = _LargePasteOffloadFormatter();
+
   late TextEditingController _controller;
   late FocusNode _focus;
   late bool _ownsController;
@@ -2841,6 +2846,7 @@ class _SwarmWorkerComposerState extends State<SwarmWorkerComposer> {
                               enabled: widget.canSend,
                               minLines: 1,
                               maxLines: 5,
+                              inputFormatters: [_largePasteFormatter],
                               style: baseStyle,
                               strutStyle: _strutStyle,
                               decoration: const InputDecoration.collapsed(
@@ -2883,6 +2889,46 @@ class _SwarmWorkerComposerState extends State<SwarmWorkerComposer> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Offloads huge pastes in plain [TextField] composers (like
+/// [SwarmWorkerComposer]) to [PasteStore] before Flutter lays out tens of
+/// thousands of lines in a single [RenderEditable].
+class _LargePasteOffloadFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final text = newValue.text;
+    if (text.length <= oldValue.text.length || !PasteStore.isStored(text)) {
+      return newValue;
+    }
+    final oldText = oldValue.text;
+    var prefix = 0;
+    final shorter = math.min(oldText.length, text.length);
+    while (prefix < shorter &&
+        oldText.codeUnitAt(prefix) == text.codeUnitAt(prefix)) {
+      prefix++;
+    }
+    var suffix = 0;
+    while (suffix < shorter - prefix &&
+        oldText.codeUnitAt(oldText.length - 1 - suffix) ==
+            text.codeUnitAt(text.length - 1 - suffix)) {
+      suffix++;
+    }
+    final inserted = text.substring(prefix, text.length - suffix);
+    if (!PasteStore.isStored(inserted)) return newValue;
+    final path = PasteStore.save(inserted.replaceAll('\r\n', '\n'));
+    if (path == null) return newValue;
+    final note = PastedText.keptNote(path);
+    final replaced =
+        '${text.substring(0, prefix)}$note${text.substring(text.length - suffix)}';
+    return TextEditingValue(
+      text: replaced,
+      selection: TextSelection.collapsed(offset: prefix + note.length),
     );
   }
 }

@@ -268,7 +268,9 @@ class ModelProxy {
     );
     unawaited(
       gone.then((_) {
-        if (!completer.isCompleted) completer.completeError(const _ClientGone());
+        if (!completer.isCompleted) {
+          completer.completeError(const _ClientGone());
+        }
       }),
     );
     return completer.future;
@@ -638,6 +640,15 @@ class ModelProxy {
     final requested = parseSuffix('${body['model'] ?? ''}');
     final suffix = requested.hasSuffix ? requested.rawSuffix.trim() : '';
     final (effort, tier) = _speedAndEffort(suffix);
+    final session =
+        request.headers.value(UsageHeaders.session) ??
+        sessionId(body, header: request.headers.value(sessionHeaderName));
+    final scope = UsageScope.parseHeaderValue(
+      request.headers.value(UsageHeaders.usageScope),
+    );
+    final parentSessionId =
+        scope?.parentSessionId ??
+        request.headers.value(UsageHeaders.parentSession);
     return UsageMeter(
       provider: provider.id,
       providerName: provider.name,
@@ -646,9 +657,16 @@ class ModelProxy {
       effort: effort.isEmpty ? null : effort,
       fast: tier != null,
       stream: body['stream'] == true,
-      session:
-          request.headers.value(UsageHeaders.session) ??
-          sessionId(body, header: request.headers.value(sessionHeaderName)),
+      session: session,
+      parentSessionId: parentSessionId,
+      workerId:
+          scope?.workerId ??
+          ((parentSessionId != null &&
+                  session != null &&
+                  session != parentSessionId)
+              ? session
+              : null),
+      workerName: scope?.workerName,
       requestBytes: length,
       info: analyzeRequest(body, request.headers.value, detailed: detailed),
     );
@@ -2155,7 +2173,11 @@ class _AnthropicSseTracker {
       } else if (type == 'content_block_delta') {
         final delta = decoded['delta'];
         if (delta is Map) {
-          final text = delta['text'] ?? delta['thinking'] ?? delta['partial_json'] ?? delta['signature'];
+          final text =
+              delta['text'] ??
+              delta['thinking'] ??
+              delta['partial_json'] ??
+              delta['signature'];
           if (text is String && text.isNotEmpty) progress = true;
         }
       } else if (type is String && type.isNotEmpty) {

@@ -1,30 +1,33 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:bao_remote/client.dart' show SshServer;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show TextSelection;
 import 'package:path/path.dart' as p;
 
+import '../chat/chat_message_marks.dart';
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../chat/composer/composer_draft.dart';
-import '../chat/composer/composer_embeds.dart' show composerContentFromOps;
+import '../chat/composer/composer_embeds.dart'
+    show composerContentFromOps, hasNonWhitespace, offloadComposerContent;
 import '../chat/mock_conversation.dart';
 import '../chat/resume_after_reset.dart';
 import '../icons/emoji_sheet.dart';
 import '../icons/icon_library.dart';
 import '../icons/project_icon.dart';
+import '../ide/host_paths.dart';
 import '../kernel/agent_kernel.dart';
 import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../mail/mail_investigation_session.dart';
 import '../models/model_providers.dart';
+import '../orchestrator/orchestrator_board.dart' show OrchestratorBoardStore;
 import '../orchestrator/orchestrator_runtime.dart'
     show OrchestratorRuntimeRegistry;
-import '../orchestrator/orchestrator_session_store.dart'
-    show OrchestratorSessionStore;
 import '../theme/workbench_theme.dart' show ColorThemeStorage;
 import '../remote/remote_location.dart';
 import '../remote/ssh_host.dart' show SshHostState, SshHosts;
@@ -128,7 +131,24 @@ enum ThreadStatus {
 /// while keeping inline code/angle brackets intact); null when empty.
 String? plainUserMessagePreview(String? raw, {int maxChars = 240}) {
   if (raw == null || raw.isEmpty) return null;
-  var text = raw
+  // Strip any leading <system-reminder> blocks and cap the scanned prefix so
+  // multi-megabyte messages never stall the UI thread with full-text regexes.
+  final cap = math.max(maxChars * 16, 4096);
+  var slice = raw;
+  while (true) {
+    final trimmed = slice.trimLeft();
+    if (!trimmed.startsWith('<system-reminder>')) break;
+    final close = trimmed.indexOf('</system-reminder>');
+    if (close < 0) break;
+    slice = trimmed.substring(close + '</system-reminder>'.length);
+  }
+  if (slice.length > cap) {
+    var end = cap;
+    // Do not split a UTF-16 surrogate pair.
+    if ((slice.codeUnitAt(end - 1) & 0xFC00) == 0xD800) end--;
+    slice = slice.substring(0, end);
+  }
+  var text = slice
       .replaceAll('\r\n', '\n')
       .replaceAll(_systemReminderTag, '')
       .replaceAll(imageReferencePattern, '');
@@ -158,8 +178,8 @@ String? plainUserMessagePreview(String? raw, {int maxChars = 240}) {
 final _systemReminderTag = RegExp(
   r'<system-reminder>[\s\S]*?</system-reminder>',
 );
-final _mdImage = RegExp(r'!\[([^\]]*)\]\([^)]*\)');
-final _mdLink = RegExp(r'\[([^\]]*)\]\([^)]*\)');
+final _mdImage = RegExp(r'!\[([^\]\n]*)\]\([^)\n]*\)');
+final _mdLink = RegExp(r'\[([^\]\n]*)\]\([^)\n]*\)');
 final _mdFence = RegExp(r'^\s*(```+|~~~+).*$', multiLine: true);
 final _mdHeading = RegExp(r'^\s{0,3}#{1,6}\s+', multiLine: true);
 final _mdQuote = RegExp(r'^\s*>\s?', multiLine: true);
@@ -315,9 +335,11 @@ class AgentThread {
     return ThreadStatus.idle;
   }
 
-  /// A subagent or a command still running in the background, the turn
-  /// that started it over or not.
-  bool get runsInBackground => _session?.tasks?.isNotEmpty ?? false;
+  /// A subagent, a command, or an orchestrator worker still running in the
+  /// background, the turn that started it over or not.
+  bool get runsInBackground =>
+      (_session?.tasks?.isNotEmpty ?? false) ||
+      (_session?.hasRunningOrchestratorMembers ?? false);
 
   /// [status] as the lists show it: running too while something it started
   /// runs on in the background. What tells the user a turn ended (a
@@ -868,6 +890,39 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// Opens [path] as a project (if not yet) and a new agent in it.
   Future<AgentThread> openFolder(String path) async =>
       create(project: _openProject(path));
+
+  /// Lists local folders without creating an agent or changing the open panes.
+  void addProjectFolders(Iterable<String> paths) {
+    final seen = <String>{};
+    final toOpen = <String>[];
+    for (final path in paths) {
+      final context = RemoteLocation.pathsFor(path);
+      if (!context.isAbsolute(path)) continue;
+      final folder = capitalDrive(context.normalize(path));
+      if (!seen.add(context.canonicalize(folder))) continue;
+      if (isAppFolder(folder)) continue;
+      // Keep the spelling used by existing sessions, including hidden ones.
+      final known = _projects
+          .where(
+            (project) =>
+                project.host == null && context.equals(project.path, folder),
+          )
+          .firstOrNull;
+      if (known != null &&
+          (isAppFolder(known.path) ||
+              _hiding.contains(known.path) ||
+              !isHidden(known))) {
+        continue;
+      }
+      toOpen.add(known?.path ?? folder);
+    }
+    if (toOpen.isEmpty) return;
+    // Open in reverse so `_openProject`'s head inserts keep the drop order.
+    for (final path in toOpen.reversed) {
+      _openProject(path);
+    }
+    notifyListeners();
+  }
 
   /// Has [thread], a new agent nothing was sent to yet, work in [path]
   /// instead: a new agent there (an untouched one reused) takes its pane,
@@ -1745,6 +1800,38 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// The sidebar's key for the group of [path]'s project.
   static String projectGroup(String path) => 'project:$path';
 
+  static const _folderGroupPrefix = 'folder:';
+
+  /// The sidebar's key for a parent folder group at [path] in the folder tree.
+  static String folderGroup(String path) =>
+      '$_folderGroupPrefix${normalizeFolderPath(path)}';
+
+  /// Normalizes a local path for folder-tree grouping: Windows paths use
+  /// backslashes and an uppercase drive letter.
+  static String normalizeFolderPath(String path) {
+    final context = hostContext(path);
+    final normalized = context.normalize(path);
+    return context.style == p.Style.windows
+        ? capitalDrive(normalized)
+        : normalized;
+  }
+
+  /// Normalized ancestor paths along [path] (root first). Returns empty for
+  /// relative paths.
+  static List<String> folderTreePaths(String path, {bool parentOnly = false}) {
+    final context = hostContext(path);
+    if (!context.isAbsolute(path)) return const [];
+    final normalized = normalizeFolderPath(path);
+    final target = parentOnly ? context.dirname(normalized) : normalized;
+    final result = <String>[];
+    var key = '';
+    for (final part in context.split(target)) {
+      key = key.isEmpty ? part : context.join(key, part);
+      result.add(key);
+    }
+    return result;
+  }
+
   /// Sessions pinned, by id, in the order the sidebar lists them; and
   /// archived. Claude Code keeps neither.
   final Set<String> _pinned = {}, _archived = {};
@@ -1808,6 +1895,16 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   String? orchestratorParentSessionIdOf(String sessionId) =>
       _orchestratorParentBySessionId[sessionId];
 
+  /// All known orchestrator worker session ids owned by [parentSessionId].
+  Set<String> orchestratorChildSessionIdsOf(String parentSessionId) {
+    final parent = parentSessionId.trim();
+    if (parent.isEmpty) return const {};
+    return {
+      for (final entry in _orchestratorParentBySessionId.entries)
+        if (entry.value == parent && entry.key != parent) entry.key,
+    };
+  }
+
   /// Coordinator session id that owns worker [thread], if known.
   String? orchestratorParentSessionIdOfThread(AgentThread thread) =>
       _orchestratorParentByThread[thread] ??
@@ -1856,7 +1953,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       }
     }
     if (added && _store != null) {
-      unawaited(OrchestratorSessionStore.instance.recordWorkerId(trimmed));
+      unawaited(OrchestratorBoardStore.instance.recordWorkerId(trimmed));
     }
     if (added || changed) _save();
     if (changed) notifyListeners();
@@ -3104,9 +3201,24 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       (path) => listed.contains(path) && !inTempFolder(path),
     );
     final paths = {for (final project in _projects) project.path};
+    final folderKeys = <String>{};
+    for (final project in _projects) {
+      if (project.host != null) continue;
+      final space = _workspaces[project.path];
+      final path = switch (space?.folders) {
+        null => project.path,
+        [final folder] => folder,
+        _ => null,
+      };
+      if (path == null || RemoteLocation.isRemote(path)) continue;
+      for (final folder in folderTreePaths(path, parentOnly: space != null)) {
+        folderKeys.add(folderGroup(folder));
+      }
+    }
     bool gone(String group) =>
-        group.startsWith(projectGroup('')) &&
-        !paths.contains(group.substring(projectGroup('').length));
+        (group.startsWith(projectGroup('')) &&
+            !paths.contains(group.substring(projectGroup('').length))) ||
+        (group.startsWith(_folderGroupPrefix) && !folderKeys.contains(group));
     int size() => Object.hashAll([
       _collapsedGroups.length,
       _expandedGroups.length,
@@ -3177,12 +3289,39 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   Future<void> _restoreDrafts() async {
     final kept = await _draftStore?.read() ?? const {};
+    var healed = false;
     for (final MapEntry(:key, :value) in kept.entries) {
-      if (value is Map<String, Object?>) _drafts[key] = value;
+      if (value is Map<String, Object?>) {
+        if (value['text'] case final String text) {
+          final next = offloadComposerContent(text);
+          if (!identical(next, text) && next != text) {
+            final base = (value['base'] as int? ?? next.length).clamp(
+              0,
+              next.length,
+            );
+            final extent = (value['extent'] as int? ?? next.length).clamp(
+              0,
+              next.length,
+            );
+            _drafts[key] = {
+              ...value,
+              'text': next,
+              'base': base,
+              'extent': extent,
+            };
+            healed = true;
+          } else {
+            _drafts[key] = value;
+          }
+        } else {
+          _drafts[key] = value;
+        }
+      }
       if (key.startsWith(_newDraft)) {
         _newDrafts.add(key.substring(_newDraft.length));
       }
     }
+    if (healed) _writeDrafts();
   }
 
   /// Puts back [thread]'s draft from the last run, and keeps it as it
@@ -3192,7 +3331,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final id = thread.id;
     final key = id ?? '$_newDraft${thread.project.path}';
     if (id != null || _newDrafts.remove(thread.project.path)) {
-      if (_drafts[key] case final kept?) _decodeDraft(kept, draft);
+      if (_drafts[key] case final kept?) {
+        if (_decodeDraft(kept, draft)) {
+          _drafts[key] = _encodeDraft(draft);
+          _saveDrafts();
+        }
+      }
     }
     draft.onSaved = () => _draftChanged(thread);
   }
@@ -3205,7 +3349,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
     _draftKeys[thread] = key;
     // Its things are no space.
-    final empty = draft.content!.trim().isEmpty;
+    final empty = !hasNonWhitespace(draft.content!);
     if (empty) {
       if (_drafts.remove(key) == null) return;
     } else {
@@ -3214,9 +3358,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _saveDrafts();
   }
 
-  /// As the app quits: the messages queued in each conversation would go
-  /// with the turn the quit stops. Each goes back in its composer instead,
-  /// after what is typed there, to be sent again; kept before this returns.
+  /// As the app quits: the messages queued in each conversation (including
+  /// held/待定 prompts) would go with the session the quit stops. Each goes
+  /// back in its composer instead, after what is typed there, to be sent again
+  /// after restart; kept before this returns.
   Future<void> keepQueued() async {
     var kept = false;
     for (final thread in _threads) {
@@ -3296,8 +3441,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     return bytes;
   }
 
-  /// Into [draft]; nothing of one that cannot be read.
-  static void _decodeDraft(Map<String, Object?> kept, ComposerDraft draft) {
+  /// Into [draft]; nothing of one that cannot be read. Returns true when an
+  /// oversized draft was offloaded to [PasteStore] so the caller persists the
+  /// shrunk draft back to `drafts.json`.
+  static bool _decodeDraft(Map<String, Object?> kept, ComposerDraft draft) {
     try {
       final images = [
         for (final image in kept['images']! as List<Object?>)
@@ -3314,9 +3461,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       ];
       var base = kept['base']! as int;
       var extent = kept['extent']! as int;
-      final String content;
+      final String rawContent;
       if (kept['text'] case final String text) {
-        content = text;
+        rawContent = text;
       } else {
         // Kept as the old editor's operations, by a version before: as
         // plain text, not with a style kept from before the composer's
@@ -3324,10 +3471,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         final converted = composerContentFromOps(
           kept['content']! as List<Object?>,
         );
-        content = converted.content;
+        rawContent = converted.content;
         base = converted.offset(base);
         extent = converted.offset(extent);
       }
+      final content = offloadComposerContent(rawContent);
+      final healed = !identical(content, rawContent) && content != rawContent;
       final selection = TextSelection(
         baseOffset: base.clamp(0, content.length),
         extentOffset: extent.clamp(0, content.length),
@@ -3336,8 +3485,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         ..content = content
         ..selection = selection
         ..images = images;
+      return healed;
     } on Object {
       // Kept by another version, or broken: not put back.
+      return false;
     }
   }
 
@@ -3436,7 +3587,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final store = _store;
     if (store == null) return;
     _orchestratorWorkerIds.addAll(
-      await OrchestratorSessionStore.instance.loadWorkerIds(),
+      await OrchestratorBoardStore.instance.loadWorkerIds(),
     );
     final kept = await store.read();
     Map<String, String> strings(Object? raw) => {
@@ -4333,6 +4484,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (_grid.rearrange(thread, target, side: side)) select(thread);
   }
 
+  /// Pulls [thread] out of its pane's tabs: beside [target] on [side], or
+  /// over [target] (when [side] is null). Whatever was under it stays in
+  /// its old pane; the moved agent is focused.
+  void detachTab(AgentThread thread, AgentThread target, {PaneSide? side}) {
+    if (_grid.detach(thread, target, side: side)) select(thread);
+  }
+
   /// Shows [covered], under [pane] (see [ChatGrid.cover]), in [pane]'s
   /// place, [pane] going under it; focused.
   void raiseCovered(AgentThread pane, AgentThread covered) {
@@ -4501,9 +4659,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     List<String> disallowedTools = const [],
     bool hideFromSidebar = false,
     String? parentSessionId,
+    String? workerName,
   }) {
     final trimmedCwd = cwd?.trim();
     final trimmedParent = parentSessionId?.trim();
+    final trimmedWorkerName = workerName?.trim();
     final customized =
         kernel != null ||
         (trimmedCwd != null && trimmedCwd.isNotEmpty) ||
@@ -4512,7 +4672,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         noQuestions ||
         disallowedTools.isNotEmpty ||
         hideFromSidebar ||
-        (trimmedParent != null && trimmedParent.isNotEmpty);
+        (trimmedParent != null && trimmedParent.isNotEmpty) ||
+        (trimmedWorkerName != null && trimmedWorkerName.isNotEmpty);
     if (!customized) {
       for (final thread in _threads) {
         if (thread.project == project &&
@@ -4537,6 +4698,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       hideFromSidebar: hideFromSidebar,
       parentSessionId: trimmedParent != null && trimmedParent.isNotEmpty
           ? trimmedParent
+          : null,
+      workerName: trimmedWorkerName != null && trimmedWorkerName.isNotEmpty
+          ? trimmedWorkerName
           : null,
     );
     notifyListeners();
@@ -4601,6 +4765,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     KernelDescriptor? kernel,
     String? cwd,
     String? parentSessionId,
+    String? workerName,
   }) {
     final trimmedId = sessionId.trim();
     if (trimmedId.isEmpty) return null;
@@ -4669,6 +4834,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             approvesAll: true,
             noQuestions: true,
             disallowedTools: workerDisallowedTools,
+            parentSessionId: trimmedParent,
+            workerName: trimmedTitle.isNotEmpty ? trimmedTitle : workerName,
           ),
         ),
         historyCount: 0,
@@ -4693,9 +4860,24 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     required bool approvesAll,
     required bool noQuestions,
     required List<String> disallowedTools,
+    String? parentSessionId,
+    String? workerName,
   }) {
     final base = _kernelWorkspace(cwd);
-    if (!approvesAll && !noQuestions && disallowedTools.isEmpty) {
+    final trimmedParent = parentSessionId?.trim();
+    final trimmedWorkerName = workerName?.trim();
+    final effectiveParent = (trimmedParent != null && trimmedParent.isNotEmpty)
+        ? trimmedParent
+        : base?.parentSessionId;
+    final effectiveWorkerName =
+        (trimmedWorkerName != null && trimmedWorkerName.isNotEmpty)
+        ? trimmedWorkerName
+        : base?.workerName;
+    if (!approvesAll &&
+        !noQuestions &&
+        disallowedTools.isEmpty &&
+        effectiveParent == base?.parentSessionId &&
+        effectiveWorkerName == base?.workerName) {
       return base;
     }
     final mergedDisallowed = <String>[
@@ -4716,6 +4898,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       reaches: base?.reaches ?? const [],
       queuedMessages: base?.queuedMessages,
       queuedInPlace: base?.queuedInPlace ?? false,
+      parentSessionId: effectiveParent,
+      workerName: effectiveWorkerName,
     );
   }
 
@@ -4730,6 +4914,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     List<String> disallowedTools = const [],
     bool hideFromSidebar = false,
     String? parentSessionId,
+    String? workerName,
   }) {
     final resolvedKernel =
         kernel ??
@@ -4764,6 +4949,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             approvesAll: approvesAll,
             noQuestions: noQuestions,
             disallowedTools: disallowedTools,
+            parentSessionId: parentSessionId,
+            workerName: workerName,
           ),
         ),
         historyCount: 0,
@@ -5465,6 +5652,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _removed.add(id);
       _forgetDraft(id);
       resumes.remove(id);
+      ChatMessageMarks.removeSession(id);
       final kept = [_pinned.remove(id), _archived.remove(id)];
       final named = _names.remove(id) != null;
       final report = _mailReports.remove(id) != null;

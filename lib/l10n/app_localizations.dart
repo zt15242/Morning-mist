@@ -3502,6 +3502,12 @@ abstract class AppLocalizations {
   /// **'Project'**
   String get sidebarGroupingProject;
 
+  /// No description provided for @sidebarFolderTree.
+  ///
+  /// In en, this message translates to:
+  /// **'Folder tree'**
+  String get sidebarFolderTree;
+
   /// No description provided for @sidebarGroupingDate.
   ///
   /// In en, this message translates to:
@@ -4125,6 +4131,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Uploaded'**
   String get iconPickerUploaded;
+
+  /// No description provided for @iconPickerFoundInProject.
+  ///
+  /// In en, this message translates to:
+  /// **'Found in this project'**
+  String get iconPickerFoundInProject;
 
   /// No description provided for @iconPickerDeleteFromLibrary.
   ///
@@ -4984,6 +4996,210 @@ abstract class AppLocalizations {
   /// **'Accessed MCP resource'**
   String get toolAccessedMcpResource;
 
+  /// No description provided for @toolCheckingSwarmStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking swarm status'**
+  String get toolCheckingSwarmStatus;
+
+  /// No description provided for @toolCheckedSwarmStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Checked swarm status'**
+  String get toolCheckedSwarmStatus;
+
+  /// No description provided for @toolAddingSwarmWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Adding swarm worker'**
+  String get toolAddingSwarmWorker;
+
+  /// No description provided for @toolAddedSwarmWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Added swarm worker'**
+  String get toolAddedSwarmWorker;
+
+  /// No description provided for @toolRemovingSwarmWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Removing swarm worker'**
+  String get toolRemovingSwarmWorker;
+
+  /// No description provided for @toolRemovedSwarmWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Removed swarm worker'**
+  String get toolRemovedSwarmWorker;
+
+  /// No description provided for @toolSwitchingWorkerModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Switching worker model'**
+  String get toolSwitchingWorkerModel;
+
+  /// No description provided for @toolSwitchedWorkerModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Switched worker model'**
+  String get toolSwitchedWorkerModel;
+
+  /// No description provided for @toolListingSwarmModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Listing swarm models'**
+  String get toolListingSwarmModels;
+
+  /// No description provided for @toolListedSwarmModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Listed swarm models'**
+  String get toolListedSwarmModels;
+
+  /// No description provided for @toolNamingSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Naming swarm'**
+  String get toolNamingSwarm;
+
+  /// No description provided for @toolNamedSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Named swarm'**
+  String get toolNamedSwarm;
+
+  /// No description provided for @toolUpdatingSwarmChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Updating swarm channel'**
+  String get toolUpdatingSwarmChannel;
+
+  /// No description provided for @toolUpdatedSwarmChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated swarm channel'**
+  String get toolUpdatedSwarmChannel;
+
+  /// No description provided for @toolRunningSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Running swarm'**
+  String get toolRunningSwarm;
+
+  /// No description provided for @toolSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm'**
+  String get toolSwarm;
+
+  /// No description provided for @toolReadingSwarmBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading swarm board'**
+  String get toolReadingSwarmBoard;
+
+  /// No description provided for @toolReadSwarmBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Read swarm board'**
+  String get toolReadSwarmBoard;
+
+  /// No description provided for @toolWaitingSwarmBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting on swarm board'**
+  String get toolWaitingSwarmBoard;
+
+  /// No description provided for @toolWaitedSwarmBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Waited on swarm board'**
+  String get toolWaitedSwarmBoard;
+
+  /// No description provided for @toolReadingBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading board'**
+  String get toolReadingBoard;
+
+  /// No description provided for @toolReadBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Read board'**
+  String get toolReadBoard;
+
+  /// No description provided for @toolCheckingTeamStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking team status'**
+  String get toolCheckingTeamStatus;
+
+  /// No description provided for @toolCheckedTeamStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Checked team status'**
+  String get toolCheckedTeamStatus;
+
+  /// No description provided for @toolNamingBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Naming board'**
+  String get toolNamingBoard;
+
+  /// No description provided for @toolNamedBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Named board'**
+  String get toolNamedBoard;
+
+  /// No description provided for @toolPausingMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Pausing'**
+  String get toolPausingMember;
+
+  /// No description provided for @toolPausedMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused'**
+  String get toolPausedMember;
+
+  /// No description provided for @toolResumingMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Resuming'**
+  String get toolResumingMember;
+
+  /// No description provided for @toolResumedMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Resumed'**
+  String get toolResumedMember;
+
+  /// No description provided for @toolStoppingWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopping worker'**
+  String get toolStoppingWorker;
+
+  /// No description provided for @toolStoppedWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped worker'**
+  String get toolStoppedWorker;
+
+  /// No description provided for @toolManagingTeam.
+  ///
+  /// In en, this message translates to:
+  /// **'Managing team'**
+  String get toolManagingTeam;
+
+  /// No description provided for @toolManagedTeam.
+  ///
+  /// In en, this message translates to:
+  /// **'Managed team'**
+  String get toolManagedTeam;
+
   /// Button on a goal the agent proposed: sets it as the session's goal.
   ///
   /// In en, this message translates to:
@@ -5116,6 +5332,12 @@ abstract class AppLocalizations {
   /// **'By the Way'**
   String get chatQuoteAside;
 
+  /// Over a link selected in the conversation: opens it in the default browser or mail app.
+  ///
+  /// In en, this message translates to:
+  /// **'Open'**
+  String get chatOpenLink;
+
   /// Shown in place of a long paste kept in a file that has since gone.
   ///
   /// In en, this message translates to:
@@ -5175,6 +5397,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, =1{used 1 tool} other{used {count} tools}}'**
   String stepsUsed(int count);
+
+  /// No description provided for @stepsMessaged.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{exchanged 1 message} other{exchanged {count} messages}}'**
+  String stepsMessaged(int count);
 
   /// Between the parts of a folded run of steps' line.
   ///
@@ -5689,8 +5917,8 @@ abstract class AppLocalizations {
   /// No description provided for @stripRunningElapsed.
   ///
   /// In en, this message translates to:
-  /// **'Running · {seconds}s'**
-  String stripRunningElapsed(int seconds);
+  /// **'Running · {elapsed}'**
+  String stripRunningElapsed(String elapsed);
 
   /// No description provided for @stripFilesChanged.
   ///
@@ -6189,6 +6417,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, =1{1 queued} other{{count} queued}} · sent when the agent is done'**
   String queuedMessages(int count);
+
+  /// No description provided for @queuedAllHeld.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 on hold} other{{count} on hold}} · won\'t auto-send'**
+  String queuedAllHeld(int count);
+
+  /// No description provided for @queuedMixed.
+  ///
+  /// In en, this message translates to:
+  /// **'{active, plural, =1{1 queued} other{{active} queued}} · {held, plural, =1{1 on hold} other{{held} on hold}}'**
+  String queuedMixed(int active, int held);
+
+  /// No description provided for @queuedHeldBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Hold'**
+  String get queuedHeldBadge;
+
+  /// No description provided for @queuedHold.
+  ///
+  /// In en, this message translates to:
+  /// **'Hold (don\'t auto-send when done)'**
+  String get queuedHold;
+
+  /// No description provided for @queuedUnhold.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume auto-send'**
+  String get queuedUnhold;
+
+  /// No description provided for @queuedSend.
+  ///
+  /// In en, this message translates to:
+  /// **'Send now'**
+  String get queuedSend;
 
   /// No description provided for @queuedImages.
   ///
@@ -9536,11 +9800,11 @@ abstract class AppLocalizations {
   /// **'Over {title}, which shows again once this closes'**
   String workspaceCovers(String title);
 
-  /// A pane's button that lists the conversations it covers, to show one again.
+  /// Lists all conversations in this pane, including the current one.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =1{1 conversation under this one} other{{count} conversations under this one}}'**
-  String workspaceCovered(int count);
+  /// **'{count, plural, =1{1 conversation in this pane} other{{count} conversations in this pane}}'**
+  String workspacePaneConversations(int count);
 
   /// No description provided for @workspaceLoadingProjects.
   ///
@@ -13837,6 +14101,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Right'**
   String get minimapSideRight;
+
+  /// No description provided for @minimapMarkMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark for review'**
+  String get minimapMarkMessage;
+
+  /// No description provided for @minimapUnmarkMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Unmark'**
+  String get minimapUnmarkMessage;
+
+  /// No description provided for @appearanceSettingsMarkedMessageHue.
+  ///
+  /// In en, this message translates to:
+  /// **'Marked Message Colour'**
+  String get appearanceSettingsMarkedMessageHue;
+
+  /// No description provided for @appearanceSettingsMarkedMessageHueDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'The colour of messages marked for review on the minimap, turned from the theme\'s accent hue: split complementary (150°) by default, complementary (180°), triadic (120°) or tetradic (90°).'**
+  String get appearanceSettingsMarkedMessageHueDescription;
+
+  /// No description provided for @appearanceSettingsMarkedMessageHueLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Marked message colour: {hue}'**
+  String appearanceSettingsMarkedMessageHueLabel(String hue);
+
+  /// No description provided for @markedMessageHueSplit.
+  ///
+  /// In en, this message translates to:
+  /// **'Split complementary (150°)'**
+  String get markedMessageHueSplit;
+
+  /// No description provided for @markedMessageHueComplementary.
+  ///
+  /// In en, this message translates to:
+  /// **'Complementary (180°)'**
+  String get markedMessageHueComplementary;
+
+  /// No description provided for @markedMessageHueTriadic.
+  ///
+  /// In en, this message translates to:
+  /// **'Triadic (120°)'**
+  String get markedMessageHueTriadic;
+
+  /// No description provided for @markedMessageHueTetradic.
+  ///
+  /// In en, this message translates to:
+  /// **'Tetradic (90°)'**
+  String get markedMessageHueTetradic;
 
   /// No description provided for @appearanceSettingsCodeFont.
   ///
@@ -18576,6 +18894,36 @@ abstract class AppLocalizations {
   /// **'The conversations and terminals running there end.'**
   String get sshSettingsDisconnectDetail;
 
+  /// No description provided for @sshCliAutoChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-Update Channel'**
+  String get sshCliAutoChannel;
+
+  /// No description provided for @sshCliUpdates.
+  ///
+  /// In en, this message translates to:
+  /// **'CLI Updates'**
+  String get sshCliUpdates;
+
+  /// No description provided for @sshCliOnlyStable.
+  ///
+  /// In en, this message translates to:
+  /// **'Only Stable'**
+  String get sshCliOnlyStable;
+
+  /// No description provided for @sshCliAlwaysLatest.
+  ///
+  /// In en, this message translates to:
+  /// **'Always Latest'**
+  String get sshCliAlwaysLatest;
+
+  /// No description provided for @sshCliCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'Up to date'**
+  String get sshCliCurrent;
+
   /// No description provided for @sshSettingsCore.
   ///
   /// In en, this message translates to:
@@ -23093,6 +23441,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Auto-Use Reset Credits'**
   String get autoResetCreditsToggle;
+
+  /// No description provided for @modelsUseCreditsAfterFiveHours.
+  ///
+  /// In en, this message translates to:
+  /// **'Use Extra Credits After Five-Hour Limit'**
+  String get modelsUseCreditsAfterFiveHours;
+
+  /// No description provided for @modelsUseCreditsAfterFiveHoursDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'When the five-hour window is full and the account still has extra credits, keep selecting it locally unless the server blocks it or returns 429.'**
+  String get modelsUseCreditsAfterFiveHoursDescription;
 
   /// No description provided for @modelsResetCredits.
   ///
@@ -28933,6 +29293,138 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Exit design'**
   String get orchestratorExitDesignAction;
+
+  /// No description provided for @swarmStallUnanswered.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm stalled: {members} did not reply to #{seq}'**
+  String swarmStallUnanswered(String members, int seq);
+
+  /// No description provided for @swarmStallUnread.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm stalled: coordinator missed {count} board posts'**
+  String swarmStallUnread(int count);
+
+  /// No description provided for @swarmStallReported.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm stalled: monitor reported a stall at #{seq}'**
+  String swarmStallReported(int seq);
+
+  /// No description provided for @swarmStallMemberQuota.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm stalled: @{member} ran out of quota'**
+  String swarmStallMemberQuota(String member);
+
+  /// No description provided for @swarmStallMemberFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm stalled: @{member} stopped with an error'**
+  String swarmStallMemberFailed(String member);
+
+  /// No description provided for @swarmStallResume.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume'**
+  String get swarmStallResume;
+
+  /// No description provided for @swarmStallDismiss.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss'**
+  String get swarmStallDismiss;
+
+  /// No description provided for @modelsDisplayNames.
+  ///
+  /// In en, this message translates to:
+  /// **'Model Display Names'**
+  String get modelsDisplayNames;
+
+  /// No description provided for @modelsDisplayNamesDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Unified display names shown on desktop and mobile. Leave a field blank to auto-shorten.'**
+  String get modelsDisplayNamesDescription;
+
+  /// No description provided for @modelsDisplayNamesEdit.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit'**
+  String get modelsDisplayNamesEdit;
+
+  /// No description provided for @modelsDisplayNamesCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 custom} other{{count} custom}}'**
+  String modelsDisplayNamesCount(int count);
+
+  /// No description provided for @modelsDisplayNamesSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter models…'**
+  String get modelsDisplayNamesSearch;
+
+  /// No description provided for @modelsDisplayNamesCustomHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom rules'**
+  String get modelsDisplayNamesCustomHeading;
+
+  /// No description provided for @modelsDisplayNamesAddRule.
+  ///
+  /// In en, this message translates to:
+  /// **'Add rule'**
+  String get modelsDisplayNamesAddRule;
+
+  /// No description provided for @modelsDisplayNamesKeyPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Model ID or name'**
+  String get modelsDisplayNamesKeyPlaceholder;
+
+  /// No description provided for @modelsDisplayNamesValuePlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Display name'**
+  String get modelsDisplayNamesValuePlaceholder;
+
+  /// No description provided for @modelsDisplayNamesResetAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset all'**
+  String get modelsDisplayNamesResetAll;
+
+  /// No description provided for @modelsDisplayNamesEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No models discovered yet. Add a custom rule below by model ID or original name.'**
+  String get modelsDisplayNamesEmpty;
+
+  /// No description provided for @turnUsageBreakdownCost.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator {coordinator} · Worker {worker}'**
+  String turnUsageBreakdownCost(String coordinator, String worker);
+
+  /// No description provided for @turnUsageBreakdownTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator {coordinator} · Worker {worker}'**
+  String turnUsageBreakdownTokens(String coordinator, String worker);
+
+  /// No description provided for @turnUsageUnpriced.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 unpriced call} other{{count} unpriced calls}}'**
+  String turnUsageUnpriced(int count);
+
+  /// No description provided for @turnUsageUnclassified.
+  ///
+  /// In en, this message translates to:
+  /// **'Unclassified {tokens}'**
+  String turnUsageUnclassified(String tokens);
 }
 
 class _AppLocalizationsDelegate

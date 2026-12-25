@@ -15,9 +15,6 @@ import '../../keybindings/chat_keybindings.dart';
 import '../../keybindings/key_chord.dart';
 import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
-import '../../orchestrator/orchestrator_runtime.dart' show OrchestratorPhase;
-import '../../orchestrator/ui/orchestrator_card_primitives.dart'
-    show OrchestratorPalette;
 import '../../remote/remote_location.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_optical_widgets.dart';
@@ -46,6 +43,7 @@ import 'composer_images.dart';
 import 'composer_mock_data.dart';
 import 'composer_picker.dart';
 import 'composer_polish.dart';
+import 'paste_store.dart';
 import 'pickers_row.dart';
 import 'plugin_account_picker.dart';
 import 'session_model_picker.dart';
@@ -313,11 +311,20 @@ class ChatComposerState extends State<ChatComposer>
     if (!mounted) return false;
     if (text != null && !raw) {
       if (CopiedCode.matching(text) case final code?) {
-        _insertTags([
-          ComposerCodeEmbed.of(
-            code.withPath(displayPath(code.path, widget.session.root)),
-          ),
-        ]);
+        if (PasteStore.isStored(code.code)) {
+          final pasted = await PasteStore.makeAsync(
+            _nextPastedNumber(),
+            code.code.replaceAll('\r\n', '\n'),
+          );
+          if (!mounted) return false;
+          _insertTags([ComposerPastedTextEmbed.of(pasted)]);
+        } else {
+          _insertTags([
+            ComposerCodeEmbed.of(
+              code.withPath(displayPath(code.path, widget.session.root)),
+            ),
+          ]);
+        }
         return true;
       }
     }
@@ -330,20 +337,18 @@ class ChatComposerState extends State<ChatComposer>
     }
     if (text == null || !mounted) return false;
     var plain = MdAtoms.strip(text.replaceAll('\r\n', '\n'));
+    // Long pastes collapse into a chip; truly massive pastes (past
+    // PasteStore's limit) always collapse and offload to a file even on raw
+    // paste so the composer and drafts.json never hold multi-megabyte blobs.
+    if ((!raw && PastedText.isLong(plain)) || PasteStore.isStored(plain)) {
+      final pasted = await PasteStore.makeAsync(_nextPastedNumber(), plain);
+      if (!mounted) return false;
+      _insertTags([ComposerPastedTextEmbed.of(pasted)]);
+      return true;
+    }
     if (widget.session.acceptsImages) {
       plain = await _picturesIn(plain);
       if (!mounted) return false;
-    }
-    // Pasted raw, the text goes in as it is, whatever its length: no paste
-    // tag (the shortcut is for exactly that), and no attachment offload,
-    // which happens as the message is sent (see PasteStore.offload).
-    if (!raw && PastedText.isLong(plain)) {
-      _insertTags([
-        ComposerPastedTextEmbed.of(
-          PastedText(number: _nextPastedNumber(), text: plain),
-        ),
-      ]);
-      return true;
     }
     final selection = _controller.selection;
     final start = selection.isValid ? selection.start : _controller.length;
@@ -397,7 +402,10 @@ class ChatComposerState extends State<ChatComposer>
     if (prepared.addedImages.isNotEmpty) {
       _pool = {..._pool, ...prepared.addedImages};
     }
-    return prepared.content;
+    return offloadComposerContent(
+      prepared.content,
+      nextPastedNumber: _nextPastedNumber(),
+    );
   }
 
   /// The number for a long paste (a quote): one past the highest the text
@@ -415,12 +423,28 @@ class ChatComposerState extends State<ChatComposer>
     return highest + 1;
   }
 
+  /// What the editor started from before any user edit, when opened without
+  /// a previously saved [ChatComposer.draft].
+  String? _initialContent;
+  List<ImageAttachment>? _initialImages;
+
+  /// The content the editor started from, when not restored from a saved
+  /// [ChatComposer.draft].
+  String? get initialContent => _initialContent;
+
+  /// The images the editor started from, when not restored from a saved
+  /// [ChatComposer.draft].
+  List<ImageAttachment>? get initialImages => _initialImages;
+
   @override
   void initState() {
     super.initState();
     _padTrailingTokens();
     _images = _referredImages();
-    _hasContent = _controller.text.trim().isNotEmpty;
+    _hasContent = hasNonWhitespace(_controller.text);
+    final hasSavedDraft = widget.draft?.saved ?? false;
+    _initialContent = hasSavedDraft ? null : _controller.text;
+    _initialImages = hasSavedDraft ? null : List.of(_images);
     _controller.addListener(_handleEditorChanged);
     _focusNode.addListener(_handleFocusChanged);
     widget.draft?.addListener(_handleDraftChanged);
@@ -440,6 +464,8 @@ class ChatComposerState extends State<ChatComposer>
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.session, widget.session)) {
       _stopPolish();
+      _closeMenu();
+      _dismissedTrigger = null;
     }
     if (!identical(oldWidget.draft, widget.draft)) {
       oldWidget.draft?.removeListener(_handleDraftChanged);
@@ -732,6 +758,11 @@ class ChatComposerState extends State<ChatComposer>
   /// The placeholder [_editor] was built with.
   String? _editorPlaceholder;
 
+  /// Whether [_editor] was built with `shrinkWrap: true` (short content up
+  /// to [_maxEditorLines] lines grows to fit; taller content fills max height
+  /// directly so large drafts skip shrink-wrap extent scans).
+  bool _editorShrinkWrap = true;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -791,7 +822,7 @@ class ChatComposerState extends State<ChatComposer>
     _insertTags([
       for (final quote in quotes)
         ComposerPastedTextEmbed.of(
-          PastedText(number: number++, text: quote.text, quoted: true),
+          PasteStore.make(number++, quote.text, quoted: true),
         ),
     ], at: _controller.length);
     if (!quotes.any((quote) => quote.aside) || _asksAside) return;
@@ -945,6 +976,7 @@ class ChatComposerState extends State<ChatComposer>
     pool: _pool,
     canSend: _canSend,
     polishable: ComposerPolishSetting.current() && _hasWords(),
+    shrinkWrap: _controller.lines.lineCount <= _maxEditorLines,
   );
 
   /// Whether the text has words to polish: read again only once it
@@ -953,7 +985,7 @@ class ChatComposerState extends State<ChatComposer>
     final version = _controller.textVersion;
     if (version != _wordsVersion) {
       _wordsVersion = version;
-      _words = _polishText().hasWords;
+      _words = composerHasPolishWords(_controller.text);
     }
     return _words;
   }
@@ -963,9 +995,34 @@ class ChatComposerState extends State<ChatComposer>
 
   void _handleEditorChanged() => _lag.time('edit', _editorChanged);
 
+  /// Collapses any huge raw insertion that bypassed [_paste] (e.g. OS/IME
+  /// clipboard history or fallback paste) into a [PasteStore]-backed chip.
+  bool _offloadHugeChange() {
+    if (_takingDraft || _recalling) return false;
+    final change = _controller.lastChange;
+    if (change == null || change.text.isEmpty) return false;
+    if (change.text.contains(MdAtoms.open)) return false;
+    if (!PasteStore.isStored(change.text)) return false;
+    final pasted = PasteStore.make(_nextPastedNumber(), change.text);
+    final tag = '${ComposerPastedTextEmbed.of(pasted).atom} ';
+    final start = change.start.clamp(0, _controller.length);
+    final end = (change.start + change.text.length).clamp(
+      start,
+      _controller.length,
+    );
+    _controller.amend(
+      start,
+      end,
+      tag,
+      selection: TextSelection.collapsed(offset: start + tag.length),
+    );
+    return true;
+  }
+
   void _editorChanged() {
     // The placeholder of a drag coming and going: not the user's edit.
     if (_ghosting) return;
+    if (_offloadHugeChange()) return; // Re-entered with the offloaded tag.
     if (_padTrailingTokens()) return; // Re-entered with the fixed text.
     _images = _referredImages();
     _lag.time('draft', _saveDraft);
@@ -974,7 +1031,7 @@ class ChatComposerState extends State<ChatComposer>
     if (_historyAt != null && !_recalling && text != _historyShown) {
       _leaveHistory();
     }
-    final hasContent = text.trim().isNotEmpty;
+    final hasContent = hasNonWhitespace(text);
     final trigger = _findTrigger(text);
 
     if (trigger == null || !trigger.sameAnchor(_dismissedTrigger)) {
@@ -1756,13 +1813,14 @@ class ChatComposerState extends State<ChatComposer>
   }
 
   void _submit() {
-    // Empty while a turn runs, messages queued behind it: the first of them
-    // taken up now, as its Send Now.
-    if (widget.onSubmit == null &&
-        widget.session.isStreaming &&
-        !_canSend) {
-      if (widget.session.queued.firstOrNull case (final id, _)) {
-        widget.session.sendQueuedNow(id);
+    // Empty while a turn runs, messages queued behind it: the first non-held
+    // one taken up now, as its Send Now.
+    if (widget.onSubmit == null && widget.session.isStreaming && !_canSend) {
+      for (final (id, item) in widget.session.queued) {
+        if (!item.held) {
+          widget.session.sendQueuedNow(id);
+          break;
+        }
       }
       return;
     }
@@ -1786,6 +1844,7 @@ class ChatComposerState extends State<ChatComposer>
       message,
       editor: widget.openEditor,
       from: UserPlace.computer,
+      fromUser: true,
     );
     _pool = {};
     _controller.clear();
@@ -1805,9 +1864,13 @@ class ChatComposerState extends State<ChatComposer>
         : null;
     final colors = themeColors;
     final placeholder = _resolvePlaceholder(context);
-    if (!identical(colors, _editorColors) || placeholder != _editorPlaceholder) {
+    final shrinkWrap = _controller.lines.lineCount <= _maxEditorLines;
+    if (!identical(colors, _editorColors) ||
+        placeholder != _editorPlaceholder ||
+        shrinkWrap != _editorShrinkWrap) {
       _editorColors = colors;
       _editorPlaceholder = placeholder;
+      _editorShrinkWrap = shrinkWrap;
       _editor = null;
     }
     // Before what is built is told by it (see [_buildInputs]).
@@ -1918,7 +1981,6 @@ class ChatComposerState extends State<ChatComposer>
       ]) ...[choice?.options, choice?.selected],
       session.fallbackModel,
       session.isOrchestratorMode,
-      session.orchestratorPhase,
       session.isOrchestratorSwarmActive,
       session.runningOrchestratorMemberCount,
       // What the model's label says of its settings (see
@@ -2236,17 +2298,9 @@ class ChatComposerState extends State<ChatComposer>
     final l10n = context.l10n;
     if (widget.onSubmit == null && widget.session.isOrchestratorMode) {
       final isZh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
-      return switch (widget.session.orchestratorPhase) {
-        OrchestratorPhase.running => l10n.orchestratorWarRoomPlaceholder,
-        OrchestratorPhase.drafting =>
-          isZh
-              ? '继续调整编排方案，或点击上方「开始执行」…'
-              : 'Refine the scheduler plan, or click Start Execution above…',
-        _ =>
-          isZh
-              ? '描述你的目标，AI 将为你编写多智能体编排方案…'
-              : 'Describe your goal to draft a multi-agent scheduler…',
-      };
+      return isZh
+          ? '直接描述目标，需指定模型/思考强度/适配器直接在对话里说…'
+          : 'Describe your goal; specify any model, effort, or agent directly in chat…';
     }
     return l10n.composerPlaceholder;
   }
@@ -2254,33 +2308,37 @@ class ChatComposerState extends State<ChatComposer>
   Widget _buildMarkdownEditor(BuildContext context) {
     final colors = themeColors;
     final base = DefaultTextStyle.of(context).style.merge(_textStyle);
-    return ConstrainedBox(
-      constraints: BoxConstraints(
-        minHeight: _minEditorHeight,
-        maxHeight: _maxEditorHeight(context),
-      ),
-      child: MarkdownEditor(
-        key: _editorKey,
-        controller: _controller,
-        focusNode: _focusNode,
-        scrollController: _scrollController,
-        shrinkWrap: true,
-        embeds: const ComposerChips(),
-        placeholder: _resolvePlaceholder(context),
-        onKey: _handleKey,
-        onPaste: _paste,
-        onCopy: _encodeCopy,
-        onPasteCopy: _pasteCopy,
-        style: MarkdownEditorStyle(
-          text: base,
-          selection: AppColors.textSelection,
-          caret: colors['editorCursor.foreground'],
-          placeholder: TextStyle(
-            color: colors['agentsChatInput.placeholderForeground'],
-          ),
+    final maxHeight = _maxEditorHeight(context);
+    final editor = MarkdownEditor(
+      key: _editorKey,
+      controller: _controller,
+      focusNode: _focusNode,
+      scrollController: _scrollController,
+      shrinkWrap: _editorShrinkWrap,
+      embeds: const ComposerChips(),
+      placeholder: _resolvePlaceholder(context),
+      onKey: _handleKey,
+      onPaste: _paste,
+      onCopy: _encodeCopy,
+      onPasteCopy: _pasteCopy,
+      style: MarkdownEditorStyle(
+        text: base,
+        selection: AppColors.textSelection,
+        caret: colors['editorCursor.foreground'],
+        placeholder: TextStyle(
+          color: colors['agentsChatInput.placeholderForeground'],
         ),
       ),
     );
+    return _editorShrinkWrap
+        ? ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: _minEditorHeight,
+              maxHeight: maxHeight,
+            ),
+            child: editor,
+          )
+        : SizedBox(height: maxHeight, child: editor);
   }
 
   String? _localPluginProject(ChatSession session) {
@@ -2334,6 +2392,7 @@ class ChatComposerState extends State<ChatComposer>
                       children: [
                         if (kernel != null) ...[
                           ComposerPicker(
+                            resetScope: session,
                             options: kernel.options,
                             selected: kernel.selected,
                             tapRegionGroupId: widget.tapRegionGroupId,
@@ -2348,6 +2407,7 @@ class ChatComposerState extends State<ChatComposer>
                         ],
                         if (permission != null) ...[
                           ComposerPicker(
+                            resetScope: session,
                             options: [
                               for (final option in permission.options)
                                 localized(option),
@@ -2451,8 +2511,8 @@ class ChatComposerState extends State<ChatComposer>
       'Orchestrator',
       Codicons.typeHierarchySub,
       isZh
-          ? '多智能体协作编排，画布确认后并行执行'
-          : 'Multi-agent orchestration with inline scheduler',
+          ? '多智能体协作编排，直接描述目标启动团队协作'
+          : 'Multi-agent board orchestration; describe your goal directly',
     );
   }
 
@@ -2465,6 +2525,7 @@ class ChatComposerState extends State<ChatComposer>
     if (!dock) {
       return ComposerPicker(
         key: _modePickerKey,
+        resetScope: session,
         options: mode.options,
         selected: mode.selected,
         emphasized: true,
@@ -2474,7 +2535,6 @@ class ChatComposerState extends State<ChatComposer>
         onSelected: mode.onSelected,
       );
     }
-    final palette = OrchestratorPalette.of(context);
     final inOrch = session.isOrchestratorMode;
     final orchOption = _orchestratorModeOption(context);
     final options = [...mode.options, orchOption];
@@ -2482,10 +2542,11 @@ class ChatComposerState extends State<ChatComposer>
 
     return ComposerPicker(
       key: _modePickerKey,
+      resetScope: session,
       options: options,
       selected: selectedOption,
       emphasized: true,
-      pillAccent: inOrch ? palette.accent : null,
+      pillAccent: inOrch ? AppColors.accent : null,
       tooltip: _hovers.mode,
       tapRegionGroupId: widget.tapRegionGroupId,
       focusNode: _focusNode,
@@ -2742,4 +2803,5 @@ typedef _ShownOfText = ({
   Map<int, ImageAttachment> pool,
   bool canSend,
   bool polishable,
+  bool shrinkWrap,
 });

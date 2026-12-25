@@ -84,6 +84,7 @@ import 'ide/ide_commands.dart';
 import 'ide/ide_dialog.dart';
 import 'ide/ide_hover.dart';
 import 'ide/ide_menu.dart';
+import 'ide/ide_modal.dart';
 import 'models/model_welcome.dart';
 import 'models/upstream_import.dart';
 import 'ide/ide_modern_ui.dart';
@@ -723,7 +724,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     WindowControls.handleEditCommands(_viewId);
     WindowControls.handleWindowEvents(_viewId);
     // What signing in to a host asks, asked here.
-    SshHosts.instance.passwords.ask = _askSshPassword;
+    SshHosts.instance.passwords.addAskHandler(_askSshPassword);
     KernelPluginManager.currentChanges.addListener(_syncPluginPromptHandler);
     _syncPluginPromptHandler();
     // The servers saved with the host picker's form.
@@ -773,7 +774,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       UsageTools.start();
       // Agent plugins: skill and management tools, for agents.
       PluginTools.start();
-      // Cross-agent orchestrator v2: skill, session bridge, and MCP tools.
+      // Session coordination tools: registered synchronously before bots
+      // start so orchestrator sessions never race Bots.start().
+      SessionTools.register(_workspace);
+      // Cross-agent orchestrator: skill, session bridge, and board MCP tools.
       OrchestratorTools.start(workspace: _workspace);
       // Agents on SSH hosts acting on this machine, and the ports
       // forwarded for them.
@@ -1259,9 +1263,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     for (final edits in _ideAgentEdits.values) {
       edits.dispose();
     }
-    if (SshHosts.instance.passwords.ask == _askSshPassword) {
-      SshHosts.instance.passwords.ask = null;
-    }
+    SshHosts.instance.passwords.removeAskHandler(_askSshPassword);
     if (SshHosts.instance.activeHost == _activeSshHost) {
       SshHosts.instance.activeHost = null;
     }
@@ -1698,8 +1700,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   void _openPaneTab(AgentThread current, List<AgentThread> tabs, int step) {
     final at = tabs.indexOf(current);
     final next = tabs[((at < 0 ? 0 : at) + step) % tabs.length];
-    _workspace.raiseCovered(current, next);
-    _focusChat(next);
+    _selectPaneTab(current, next);
+  }
+
+  void _selectPaneTab(AgentThread pane, AgentThread tab) {
+    if (!identical(tab, pane)) {
+      _workspace.raiseCovered(pane, tab);
+    } else if (!identical(tab, _workspace.current)) {
+      _workspace.select(tab);
+    }
+    _focusChat(tab);
   }
 
   /// The pane [step] away from the focused one, row by row, round.
@@ -5417,6 +5427,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     }
     if (drop.rearrange) {
       _workspace.rearrangePane(drop.thread, drop.target, side: drop.side);
+    } else if (drop.detach) {
+      _workspace.detachTab(drop.thread, drop.target, side: drop.side);
     } else if (drop.side case final side?) {
       _workspace.openBeside(drop.thread, drop.target, side);
     } else {
@@ -5427,20 +5439,21 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// [pane] and the conversations under it, as tabs in the order they came
   /// to it (see [PaneTabs]): a click shows one in the pane, its close
   /// button closes it; its menu closes others too.
-  Widget _paneTabStrip(AgentThread pane) {
+  Widget _paneTabStrip(
+    AgentThread pane,
+    List<AgentThread> tabs, {
+    ChatDrag? drag,
+  }) {
     final l10n = context.l10n;
-    final tabs = _workspace.grid.tabs(pane);
     void close(AgentThread tab) => identical(tab, pane)
         ? _workspace.closePane(pane)
         : _workspace.closeCovered(pane, tab);
     return KeepPaneFocus(
       child: PaneTabs(
+        drag: drag,
         tabs: tabs,
         shown: pane,
-        onSelect: (tab) {
-          if (!identical(tab, pane)) _workspace.raiseCovered(pane, tab);
-          _focusChat(tab);
-        },
+        onSelect: (tab) => _selectPaneTab(pane, tab),
         onClose: close,
         onMenu: (tab, position) => unawaited(
           showIdeMenu(
@@ -5471,10 +5484,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     );
   }
 
-  /// The conversations under [thread]'s pane ([under], the next to show
-  /// again last), as a layers button with their count: its menu lists them,
-  /// the next first, and shows the one picked in the pane.
-  Widget _coveredButton(AgentThread thread, List<AgentThread> under) {
+  /// All conversations in this pane, in tab order, with [pane] checked.
+  Widget _paneTabsButton(AgentThread pane, List<AgentThread> tabs) {
     final l10n = context.l10n;
     return Builder(
       builder: (context) => Stack(
@@ -5482,7 +5493,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         children: [
           SidebarIconButton(
             icon: Codicons.layers,
-            tooltip: l10n.workspaceCovered(under.length),
+            tooltip: l10n.workspacePaneConversations(tabs.length),
             size: 22,
             onTap: () {
               final box = context.findRenderObject()! as RenderBox;
@@ -5492,11 +5503,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                   anchor: box.localToGlobal(Offset.zero) & box.size,
                   alignRight: true,
                   entries: [
-                    for (final covered in under.reversed)
+                    for (final tab in tabs)
                       IdeMenuAction(
-                        covered.localizedTitle(l10n),
-                        onSelected: () =>
-                            _workspace.raiseCovered(thread, covered),
+                        tab.localizedTitle(l10n),
+                        checked: identical(tab, pane),
+                        onSelected: () => _selectPaneTab(pane, tab),
                       ),
                     const IdeMenuSeparator(),
                     // Turned off where it was turned on.
@@ -5516,7 +5527,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             bottom: 0,
             child: IgnorePointer(
               child: Text(
-                '${under.length}',
+                '${tabs.length}',
                 style: TextStyle(
                   color: AppColors.textMuted,
                   fontSize: 9,
@@ -5603,8 +5614,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final cardTools = !embedded && !(place.alone && _titleInHeader);
     final terminals = _terminals;
     final under = _workspace.grid.under(thread);
-    // A pane's, before its title on its card: closing it, and those it
-    // covers.
+    late final tabs = _workspace.grid.tabs(thread);
+    // Before the title: close the pane or switch conversations.
     final closing = [
       if (!place.alone) ...[
         // With Close Pane's keys, which close the focused pane: as each of
@@ -5620,7 +5631,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           command: ChatCommandIds.closePane,
           onTap: () => _workspace.closePane(thread),
         ),
-        if (under.isNotEmpty) _coveredButton(thread, under),
+        if (under.isNotEmpty) _paneTabsButton(thread, tabs),
       ],
     ];
     // The conversation's own, on its card along its top, after its title;
@@ -5673,7 +5684,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         onSummarizeTitle: () => _workspace.summarizeTitle(thread),
         // Those under it as tabs in place of its title, where they show so.
         titleTabs: !embedded && _workspace.paneTabs && under.isNotEmpty
-            ? _paneTabStrip(thread)
+            ? _paneTabStrip(thread, tabs, drag: draggable ? _drag : null)
             : null,
         // Side by side, which project each is, and which computer.
         subtitle: place.alone ? null : _paneSubtitle(thread),
@@ -6210,17 +6221,18 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     void hide() {
       if (closed || !mounted) return;
       closed = true;
-      // The dialog's navigator (see showGeneralDialog).
+      // The dialog's navigator (see showIdeModal).
       Navigator.of(context, rootNavigator: true).pop();
     }
 
     _hideQuickInput = hide;
     unawaited(
-      showGeneralDialog<void>(
-        context: context,
+      showIdeModal<void>(
+        context,
         barrierColor: Colors.transparent,
+        alignment: Alignment.topCenter,
         // Over the whole window, header included: below it, as the IDE's.
-        pageBuilder: (context, _, _) => Padding(
+        builder: (context) => Padding(
           padding: EdgeInsets.only(
             top: WindowControls.drawsHeader
                 ? WindowControls.headerInset
@@ -6308,7 +6320,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   Future<List<List<TextSpan>>?> _colorizeCodeBlock(
     String language,
     String code,
-  ) => _chatSyntax.colorize(language, code);
+  ) => _chatSyntax.colorize(language, code, snippet: true);
 }
 
 /// The IDE's chat without a folder: one to open first, as agents work in

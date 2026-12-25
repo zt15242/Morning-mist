@@ -913,6 +913,7 @@
     "description": "Button that starts a new agent."
   },
   "sidebarGroupingProject": "Project",
+  "sidebarFolderTree": "Folder tree",
   "sidebarGroupingDate": "Date",
   "sidebarGroupingStatus": "Status",
   "sidebarByProject": "By project",
@@ -1241,6 +1242,7 @@
   "iconPickerUploadHint": "Upload, drop or paste an image: PNG, JPG, WebP, GIF or SVG, up to 5 MB",
   "iconPickerDropHere": "Drop the image here",
   "iconPickerUploaded": "Uploaded",
+  "iconPickerFoundInProject": "Found in this project",
   "iconPickerDeleteFromLibrary": "Delete from Library",
   "iconPickerBrands": "Logos",
   "iconPickerSiteIcon": "Use the site's icon",
@@ -1531,6 +1533,40 @@
   "toolListedMcpResources": "Listed MCP resources",
   "toolAccessingMcpResource": "Accessing MCP resource",
   "toolAccessedMcpResource": "Accessed MCP resource",
+  "toolCheckingSwarmStatus": "Checking swarm status",
+  "toolCheckedSwarmStatus": "Checked swarm status",
+  "toolAddingSwarmWorker": "Adding swarm worker",
+  "toolAddedSwarmWorker": "Added swarm worker",
+  "toolRemovingSwarmWorker": "Removing swarm worker",
+  "toolRemovedSwarmWorker": "Removed swarm worker",
+  "toolSwitchingWorkerModel": "Switching worker model",
+  "toolSwitchedWorkerModel": "Switched worker model",
+  "toolListingSwarmModels": "Listing swarm models",
+  "toolListedSwarmModels": "Listed swarm models",
+  "toolNamingSwarm": "Naming swarm",
+  "toolNamedSwarm": "Named swarm",
+  "toolUpdatingSwarmChannel": "Updating swarm channel",
+  "toolUpdatedSwarmChannel": "Updated swarm channel",
+  "toolRunningSwarm": "Running swarm",
+  "toolSwarm": "Swarm",
+  "toolReadingSwarmBoard": "Reading swarm board",
+  "toolReadSwarmBoard": "Read swarm board",
+  "toolWaitingSwarmBoard": "Waiting on swarm board",
+  "toolWaitedSwarmBoard": "Waited on swarm board",
+  "toolReadingBoard": "Reading board",
+  "toolReadBoard": "Read board",
+  "toolCheckingTeamStatus": "Checking team status",
+  "toolCheckedTeamStatus": "Checked team status",
+  "toolNamingBoard": "Naming board",
+  "toolNamedBoard": "Named board",
+  "toolPausingMember": "Pausing",
+  "toolPausedMember": "Paused",
+  "toolResumingMember": "Resuming",
+  "toolResumedMember": "Resumed",
+  "toolStoppingWorker": "Stopping worker",
+  "toolStoppedWorker": "Stopped worker",
+  "toolManagingTeam": "Managing team",
+  "toolManagedTeam": "Managed team",
   "goalAdopt": "Set as goal",
   "@goalAdopt": {
     "description": "Button on a goal the agent proposed: sets it as the session's goal."
@@ -1611,6 +1647,10 @@
   "@chatQuoteAside": {
     "description": "Over text selected in the conversation: quotes it in a /btw message, asked in a conversation of its own beside this one."
   },
+  "chatOpenLink": "Open",
+  "@chatOpenLink": {
+    "description": "Over a link selected in the conversation: opens it in the default browser or mail app."
+  },
   "pastedTextGone": "This paste is no longer at {path}.",
   "@pastedTextGone": {
     "description": "Shown in place of a long paste kept in a file that has since gone.",
@@ -1684,6 +1724,14 @@
   },
   "stepsUsed": "{count, plural, =1{used 1 tool} other{used {count} tools}}",
   "@stepsUsed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stepsMessaged": "{count, plural, =1{exchanged 1 message} other{exchanged {count} messages}}",
+  "@stepsMessaged": {
     "placeholders": {
       "count": {
         "type": "int"
@@ -2025,11 +2073,11 @@
       }
     }
   },
-  "stripRunningElapsed": "Running · {seconds}s",
+  "stripRunningElapsed": "Running · {elapsed}",
   "@stripRunningElapsed": {
     "placeholders": {
-      "seconds": {
-        "type": "int"
+      "elapsed": {
+        "type": "String"
       }
     }
   },
@@ -2316,6 +2364,29 @@
       }
     }
   },
+  "queuedAllHeld": "{count, plural, =1{1 on hold} other{{count} on hold}} · won't auto-send",
+  "@queuedAllHeld": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queuedMixed": "{active, plural, =1{1 queued} other{{active} queued}} · {held, plural, =1{1 on hold} other{{held} on hold}}",
+  "@queuedMixed": {
+    "placeholders": {
+      "active": {
+        "type": "int"
+      },
+      "held": {
+        "type": "int"
+      }
+    }
+  },
+  "queuedHeldBadge": "Hold",
+  "queuedHold": "Hold (don't auto-send when done)",
+  "queuedUnhold": "Resume auto-send",
+  "queuedSend": "Send now",
   "queuedImages": "{count, plural, =1{1 image} other{{count} images}}",
   "@queuedImages": {
     "placeholders": {
@@ -4159,9 +4230,9 @@
       }
     }
   },
-  "workspaceCovered": "{count, plural, =1{1 conversation under this one} other{{count} conversations under this one}}",
-  "@workspaceCovered": {
-    "description": "A pane's button that lists the conversations it covers, to show one again.",
+  "workspacePaneConversations": "{count, plural, =1{1 conversation in this pane} other{{count} conversations in this pane}}",
+  "@workspacePaneConversations": {
+    "description": "Lists all conversations in this pane, including the current one.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -6006,6 +6077,22 @@
   },
   "minimapSideLeft": "Left",
   "minimapSideRight": "Right",
+  "minimapMarkMessage": "Mark for review",
+  "minimapUnmarkMessage": "Unmark",
+  "appearanceSettingsMarkedMessageHue": "Marked Message Colour",
+  "appearanceSettingsMarkedMessageHueDescription": "The colour of messages marked for review on the minimap, turned from the theme's accent hue: split complementary (150°) by default, complementary (180°), triadic (120°) or tetradic (90°).",
+  "appearanceSettingsMarkedMessageHueLabel": "Marked message colour: {hue}",
+  "@appearanceSettingsMarkedMessageHueLabel": {
+    "placeholders": {
+      "hue": {
+        "type": "String"
+      }
+    }
+  },
+  "markedMessageHueSplit": "Split complementary (150°)",
+  "markedMessageHueComplementary": "Complementary (180°)",
+  "markedMessageHueTriadic": "Triadic (120°)",
+  "markedMessageHueTetradic": "Tetradic (90°)",
   "appearanceSettingsCodeFont": "Code Font",
   "appearanceSettingsCodeFontDescription": "The font code is drawn in: in the editor, the terminal, the chat and the previews. Family names in order, separated by commas, or a preset.",
   "appearanceSettingsCodeFontDefault": "Default",
@@ -7946,6 +8033,11 @@
   "sshSettingsDisconnectTitle": "Disconnect from {host}?",
   "@sshSettingsDisconnectTitle": {"placeholders": {"host": {"type": "String"}}},
   "sshSettingsDisconnectDetail": "The conversations and terminals running there end.",
+  "sshCliAutoChannel": "Auto-Update Channel",
+  "sshCliUpdates": "CLI Updates",
+  "sshCliOnlyStable": "Only Stable",
+  "sshCliAlwaysLatest": "Always Latest",
+  "sshCliCurrent": "Up to date",
   "sshSettingsCore": "Core: {core}",
   "@sshSettingsCore": {"placeholders": {"core": {"type": "String"}}},
   "sshSettingsVia": "through {host}",
@@ -9084,6 +9176,8 @@
   "@ustatClearConfirm": {"placeholders": {"what": {"type": "String"}}},
   "ustatClearDetail": "The calls are deleted from this computer. This cannot be undone.",
   "autoResetCreditsToggle": "Auto-Use Reset Credits",
+  "modelsUseCreditsAfterFiveHours": "Use Extra Credits After Five-Hour Limit",
+  "modelsUseCreditsAfterFiveHoursDescription": "When the five-hour window is full and the account still has extra credits, keep selecting it locally unless the server blocks it or returns 429.",
   "modelsResetCredits": "{count, plural, =1{1 reset left} other{{count} resets left}}",
   "@modelsResetCredits": {"placeholders": {"count": {"type": "int"}}},
   "modelsResetCreditsTitle": "{count, plural, =1{1 reset credit} other{{count} reset credits}}",
@@ -11470,5 +11564,106 @@
   "orchestratorChimeInLabel": "Direct to:",
   "orchestratorCoordinatorName": "Coordinator",
   "orchestratorFallbackActive": "fallback",
-  "orchestratorExitDesignAction": "Exit design"
+  "orchestratorExitDesignAction": "Exit design",
+  "swarmStallUnanswered": "Swarm stalled: {members} did not reply to #{seq}",
+  "@swarmStallUnanswered": {
+    "placeholders": {
+      "members": {
+        "type": "String"
+      },
+      "seq": {
+        "type": "int"
+      }
+    }
+  },
+  "swarmStallUnread": "Swarm stalled: coordinator missed {count} board posts",
+  "@swarmStallUnread": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "swarmStallReported": "Swarm stalled: monitor reported a stall at #{seq}",
+  "@swarmStallReported": {
+    "placeholders": {
+      "seq": {
+        "type": "int"
+      }
+    }
+  },
+  "swarmStallMemberQuota": "Swarm stalled: @{member} ran out of quota",
+  "@swarmStallMemberQuota": {
+    "placeholders": {
+      "member": {
+        "type": "String"
+      }
+    }
+  },
+  "swarmStallMemberFailed": "Swarm stalled: @{member} stopped with an error",
+  "@swarmStallMemberFailed": {
+    "placeholders": {
+      "member": {
+        "type": "String"
+      }
+    }
+  },
+  "swarmStallResume": "Resume",
+  "swarmStallDismiss": "Dismiss",
+  "modelsDisplayNames": "Model Display Names",
+  "modelsDisplayNamesDescription": "Unified display names shown on desktop and mobile. Leave a field blank to auto-shorten.",
+  "modelsDisplayNamesEdit": "Edit",
+  "modelsDisplayNamesCount": "{count, plural, =1{1 custom} other{{count} custom}}",
+  "@modelsDisplayNamesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "modelsDisplayNamesSearch": "Filter models…",
+  "modelsDisplayNamesCustomHeading": "Custom rules",
+  "modelsDisplayNamesAddRule": "Add rule",
+  "modelsDisplayNamesKeyPlaceholder": "Model ID or name",
+  "modelsDisplayNamesValuePlaceholder": "Display name",
+  "modelsDisplayNamesResetAll": "Reset all",
+  "modelsDisplayNamesEmpty": "No models discovered yet. Add a custom rule below by model ID or original name.",
+  "turnUsageBreakdownCost": "Coordinator {coordinator} · Worker {worker}",
+  "@turnUsageBreakdownCost": {
+    "placeholders": {
+      "coordinator": {
+        "type": "String"
+      },
+      "worker": {
+        "type": "String"
+      }
+    }
+  },
+  "turnUsageBreakdownTokens": "Coordinator {coordinator} · Worker {worker}",
+  "@turnUsageBreakdownTokens": {
+    "placeholders": {
+      "coordinator": {
+        "type": "String"
+      },
+      "worker": {
+        "type": "String"
+      }
+    }
+  },
+  "turnUsageUnpriced": "{count, plural, =1{1 unpriced call} other{{count} unpriced calls}}",
+  "@turnUsageUnpriced": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "turnUsageUnclassified": "Unclassified {tokens}",
+  "@turnUsageUnclassified": {
+    "placeholders": {
+      "tokens": {
+        "type": "String"
+      }
+    }
+  }
 }
