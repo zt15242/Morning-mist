@@ -399,6 +399,23 @@ void main() {
     },
   );
 
+  test('UsageScope headers are ASCII JSON and preserve all Unicode', () {
+    const scope = UsageScope(
+      parentSessionId: ' 协调员 ',
+      workerId: '成员-1',
+      workerName: '核心网关 🚀\n"é" \\u1234\u007f',
+    );
+    final header = scope.toHeaderValue();
+    expect(header.codeUnits, everyElement(inInclusiveRange(0x20, 0x7e)));
+    expect(UsageScope.parseHeaderValue(header)?.parentSessionId, '协调员');
+    expect(UsageScope.parseHeaderValue(header)?.workerId, '成员-1');
+    expect(UsageScope.parseHeaderValue(header)?.workerName, scope.workerName);
+    expect(
+      UsageScope.parseHeaderValue('{"psid":"coord","wn":"后端"}')?.workerName,
+      '后端',
+    );
+  });
+
   test('UsageMeter extracts ephemeral_1h_input_tokens into cacheWriteLong', () {
     final meter = UsageMeter(
       provider: 'anthropic',

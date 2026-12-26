@@ -63,12 +63,21 @@ class UsageScope {
       (workerId == null || workerId!.isEmpty) &&
       (workerName == null || workerName!.isEmpty);
 
-  String toHeaderValue() => jsonEncode({
-    if (parentSessionId case final psid? when psid.trim().isNotEmpty)
-      'psid': psid.trim(),
-    if (workerId case final wk? when wk.trim().isNotEmpty) 'wk': wk.trim(),
-    if (workerName case final wn? when wn.trim().isNotEmpty) 'wn': wn.trim(),
-  });
+  String toHeaderValue() {
+    final json = jsonEncode({
+      if (parentSessionId case final psid? when psid.trim().isNotEmpty)
+        'psid': psid.trim(),
+      if (workerId case final wk? when wk.trim().isNotEmpty) 'wk': wk.trim(),
+      if (workerName case final wn? when wn.trim().isNotEmpty) 'wn': wn.trim(),
+    });
+    // The value travels through HTTP header APIs, not a UTF-8 JSON body.
+    // Escape UTF-16 code units so jsonDecode also restores surrogate pairs.
+    return json.replaceAllMapped(
+      RegExp(r'[^\x20-\x7e]'),
+      (match) =>
+          r'\u' + match[0]!.codeUnitAt(0).toRadixString(16).padLeft(4, '0'),
+    );
+  }
 
   static UsageScope? parseHeaderValue(String? raw) {
     if (raw == null || raw.trim().isEmpty) return null;

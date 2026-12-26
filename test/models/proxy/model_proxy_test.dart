@@ -5,6 +5,7 @@ import 'package:bao_websearch/bao_websearch.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/proxy/model_proxy.dart';
 import 'package:baocode/models/upstream.dart';
+import 'package:baocode/usage/usage_capture.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// An upstream on this machine: answers each request with [reply], and
@@ -258,13 +259,21 @@ void main() {
           },
         ],
       },
-      headers: {'x-api-key': 'tok'},
+      headers: {
+        'x-api-key': 'tok',
+        UsageHeaders.usageScope: const UsageScope(
+          parentSessionId: 'coordinator-1',
+          workerId: 'worker-1',
+          workerName: '报价单专员',
+        ).toHeaderValue(),
+      },
     );
 
     // What went upstream: OpenAI's request, its key, the effort asked for.
     final sent = upstream.requests.single;
     expect(sent.path, '/v1/chat/completions');
     expect(sent.headers['authorization'], 'Bearer sk-upstream');
+    expect(sent.headers, isNot(contains(UsageHeaders.usageScope)));
     final body = sent.body! as Map;
     expect(body['model'], 'gpt-5');
     expect(body['stream'], isTrue);
