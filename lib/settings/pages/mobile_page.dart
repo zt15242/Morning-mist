@@ -35,6 +35,7 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
     with WidgetsBindingObserver {
   bool _copied = false;
   Timer? _copiedTimer;
+  bool _pairingBusy = false;
 
   /// The relays' settings shown: folded at first, as few change them.
   bool _relaysOpen = false;
@@ -71,6 +72,16 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
     _ticker = Timer.periodic(const Duration(seconds: 15), (_) {
       if (_host.offer != null || _host.phones.any(_connected)) setState(() {});
     });
+  }
+
+  Future<void> _beginPairing() async {
+    if (_pairingBusy) return;
+    setState(() => _pairingBusy = true);
+    try {
+      await _host.beginPairing();
+    } finally {
+      if (mounted) setState(() => _pairingBusy = false);
+    }
   }
 
   bool _connected(PairedPhone phone) => _host.isConnected(phone.id);
@@ -562,7 +573,8 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
               label: l10n.mobilePairNewCode,
               icon: Codicons.refresh,
               secondary: true,
-              onPressed: () => unawaited(host.beginPairing()),
+              spinning: _pairingBusy,
+              onPressed: _pairingBusy ? null : () => unawaited(_beginPairing()),
             ),
             if (!expired)
               IdeButton(
@@ -596,8 +608,9 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
                   label: l10n.mobilePairShow,
                   icon: Codicons.deviceMobile,
                   expand: true,
-                  onPressed: host.supported
-                      ? () => unawaited(host.beginPairing())
+                  spinning: _pairingBusy,
+                  onPressed: host.supported && !_pairingBusy
+                      ? () => unawaited(_beginPairing())
                       : null,
                 ),
               ],
@@ -726,9 +739,8 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
             IdeActionButton(
               icon: Codicons.refresh,
               tooltip: l10n.mobileScreenRefreshPermissions,
-              onPressed: busy
-                  ? null
-                  : () => unawaited(screenHost.refreshVirtualDisplayStatus()),
+              spinning: busy,
+              onPressed: busy ? null : screenHost.refreshVirtualDisplayStatus,
             ),
           ],
         ),
@@ -776,7 +788,7 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
           IdeActionButton(
             icon: Codicons.refresh,
             tooltip: l10n.mobileScreenRefreshPermissions,
-            onPressed: () => unawaited(_host.screenHost.refreshPermissions()),
+            onPressed: _host.screenHost.refreshPermissions,
           ),
         ],
       ),

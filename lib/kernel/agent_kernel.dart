@@ -136,10 +136,14 @@ class KernelWorkspace {
     this.tools,
     this.userServers = false,
     this.allowedTools = const [],
+    this.disallowedTools = const [],
     this.approvesAll = false,
+    this.noQuestions = false,
     this.reaches = const [],
     this.queuedMessages,
     this.queuedInPlace = false,
+    this.parentSessionId,
+    this.workerName,
   });
 
   final List<String> folders;
@@ -168,10 +172,30 @@ class KernelWorkspace {
   /// (permission rules: `WebFetch`, say).
   final List<String> allowedTools;
 
+  /// Built-in or MCP tools denied and hidden from the model for this session
+  /// (e.g. `AskUserQuestion`, `EnterPlanMode`, `ExitPlanMode`).
+  final List<String> disallowedTools;
+
   /// Whether in full access it is let do all it would do, what Claude
   /// Code asks about all the same too (its safety checks): no one is
   /// there to ask. A bot's.
   final bool approvesAll;
+
+  /// Whether interactive questions and elicitations are strictly disabled:
+  /// no question tools are offered, any stray question/elicitation is denied
+  /// immediately, and the agent is instructed to proceed with sensible
+  /// defaults instead of asking clarifying questions.
+  final bool noQuestions;
+
+  /// Optional coordinator session id owning this worker session so usage
+  /// metering rolls up even the very first API call before the worker emits
+  /// its own session id.
+  final String? parentSessionId;
+
+  /// Optional orchestrator member name snapshot (e.g. `'后端'`) recorded with
+  /// usage calls so history stays labeled even if the worker is renamed or
+  /// killed later.
+  final String? workerName;
 
   /// Folders it works in besides, not of a workspace of its own: working
   /// directories (`--add-dir`), their `CLAUDE.md` not read, nor their
@@ -339,6 +363,9 @@ abstract interface class RunsBackgroundTasks {
   /// Moves the running command or subagent started by [toolUseId] to the
   /// background, so the turn goes on.
   void moveToBackground(String toolUseId);
+
+  /// Whether [AgentKernel.cancel] also stops running background tasks.
+  bool get interruptStopsBackgroundTasks;
 }
 
 /// Takes messages while busy, and runs them in turn.
@@ -472,6 +499,7 @@ class SessionRecord {
     required this.updatedAt,
     required this.cwd,
     this.path,
+    this.lastUserMessage,
   });
 
   final String id;
@@ -486,6 +514,9 @@ class SessionRecord {
 
   /// Where the kernel keeps it.
   final String? path;
+
+  /// Plain-text preview of the user's most recent message, if known.
+  final String? lastUserMessage;
 }
 
 /// A project directory and its sessions, newest first.

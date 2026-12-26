@@ -58,6 +58,7 @@ class RunnerHarness {
     entry: string;
     sdkPath?: string;
     acpPath?: string;
+    env?: Record<string, string>;
     onHostRequest?: (method: string, params: unknown) => Promise<unknown> | unknown;
   }) {
     this.hostHandler = opts.onHostRequest;
@@ -75,6 +76,7 @@ class RunnerHarness {
 
     this.proc = Bun.spawn(args, {
       cwd: opts.pluginDir,
+      ...(opts.env ? { env: opts.env } : {}),
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
@@ -537,6 +539,26 @@ describe("kernels/host runner", () => {
       `len=${256 * 1024}`,
     );
 
+    // Multi-megabyte line split into small chunks with CRLF split across boundary
+    const hugeLen = 4 * 1024 * 1024;
+    const hugeFrame = JSON.stringify({
+      jsonrpc: "2.0",
+      id: "huge",
+      method: "session/send",
+      params: { instanceId: "s1", turn: { id: "huge", text: "B".repeat(hugeLen) } },
+    });
+    for (let i = 0; i < hugeFrame.length; i += 16 * 1024) {
+      harness.writeRaw(hugeFrame.slice(i, i + 16 * 1024));
+    }
+    harness.writeRaw("\r");
+    harness.writeRaw("\n");
+    const findHuge = () =>
+      harness.notifications.find(
+        (n) => n.method === "session/event" && (n.params as { event: { id?: string } }).event.id === "huge:r",
+      );
+    for (let t = 0; t < 500 && !findHuge(); t++) await new Promise((r) => setTimeout(r, 10));
+    expect((findHuge()?.params as { event: { item: { text: string } } }).event.item.text).toBe(`len=${hugeLen}`);
+
     // $/cancel an in-flight slow request
     const slowPromise = harness.request("session/send", {
       instanceId: "s1",
@@ -810,8 +832,18 @@ describe("kernels/host runner", () => {
           return {
             send() {},
             async contextUsage() {
-              const chain = await ctx.host.readStoreChain(ctx.instanceId);
-              return { used: chain.chain.length, file: chain.file, leaf: chain.leaf };
+              const first = await ctx.host.readStoreChain(ctx.instanceId);
+              const second = await ctx.host.readStoreChain(ctx.instanceId, {
+                knownLeaf: first.leaf,
+                knownLength: first.chain.length,
+              });
+              return {
+                used: first.chain.length,
+                file: first.file,
+                leaf: first.leaf,
+                extrasCount: Array.isArray(first.extras) ? first.extras.length : -1,
+                secondUnchanged: second.unchanged === true,
+              };
             },
             async rawControl(subtype, request, requestId) {
               if (subtype === "void") return;
@@ -865,8 +897,17 @@ describe("kernels/host runner", () => {
             secrets.delete(String(p.key));
             return {};
           case "host/readStoreChain":
+            if (p.knownLength === 2 && p.knownLeaf === "u2") {
+              return {
+                unchanged: true,
+                file: "/tmp/s.jsonl",
+                sessionId: "sess-abc",
+                leaf: "u2",
+              };
+            }
             return {
               chain: [{ uuid: "u1" }, { uuid: "u2" }],
+              extras: [{ type: "custom-title", customTitle: "Hello" }],
               file: "/tmp/s.jsonl",
               sessionId: "sess-abc",
               leaf: "u2",
@@ -1075,7 +1116,13 @@ describe("kernels/host runner", () => {
     expect(
       await harness.request("session/contextUsage", { instanceId: "v2-i1" }),
     ).toEqual({
-      usage: { used: 2, file: "/tmp/s.jsonl", leaf: "u2" },
+      usage: {
+        used: 2,
+        file: "/tmp/s.jsonl",
+        leaf: "u2",
+        extrasCount: 1,
+        secondUnchanged: true,
+      },
     });
     expect(
       await harness.request("session/setConfig", {
@@ -1351,6 +1398,153 @@ describe("kernels/host runner", () => {
     expect(
       harness.notifications.some((n) => n.method === "plugin/accountsUpdated"),
     ).toBe(true);
+
+    await harness.request("shutdown");
+    expect(await harness.proc.exited).toBe(0);
+  });
+
+  test("clears stale startup proxy variables on configUpdated and keeps process.env in sync", async () => {
+    const dir = makeTempDir();
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { defineKernel } from "@baocode/kernel-sdk";
+
+      const updates: Array<{ proxyEnv: Record<string, string> }> = [];
+
+      export default defineKernel({
+        initialize(ctx) {
+          ctx.onConfigUpdated((u) => {
+            updates.push({ proxyEnv: { ...u.proxyEnv } });
+          });
+        },
+        async runAction(ctx) {
+          return {
+            ok: true,
+            data: {
+              proxyEnv: { ...ctx.proxyEnv },
+              ctxEnv: {
+                HTTP_PROXY: ctx.env.HTTP_PROXY ?? null,
+                HTTPS_PROXY: ctx.env.HTTPS_PROXY ?? null,
+                ALL_PROXY: ctx.env.ALL_PROXY ?? null,
+                NO_PROXY: ctx.env.NO_PROXY ?? null,
+              },
+              procEnv: {
+                HTTP_PROXY: process.env.HTTP_PROXY ?? null,
+                HTTPS_PROXY: process.env.HTTPS_PROXY ?? null,
+                ALL_PROXY: process.env.ALL_PROXY ?? null,
+                NO_PROXY: process.env.NO_PROXY ?? null,
+              },
+              updates,
+            },
+          };
+        },
+        createSession() {
+          return { send() {} };
+        },
+      });
+      `,
+    );
+
+    const spawnEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined) spawnEnv[k] = v;
+    }
+    spawnEnv.HTTP_PROXY = "http://127.0.0.1:7890";
+    spawnEnv.HTTPS_PROXY = "http://127.0.0.1:7890";
+    spawnEnv.ALL_PROXY = "http://127.0.0.1:7891";
+    spawnEnv.NO_PROXY = "localhost";
+
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+      env: spawnEnv,
+    });
+
+    await harness.request("initialize", {
+      protocolVersion: 2,
+      proxyEnv: {
+        HTTP_PROXY: "http://127.0.0.1:7890",
+        HTTPS_PROXY: "http://127.0.0.1:7890",
+        NO_PROXY: "localhost",
+      },
+    });
+
+    const inspect = async () =>
+      ((await harness.request("plugin/action", { actionId: "inspect" })) as {
+        data: {
+          proxyEnv: Record<string, string>;
+          ctxEnv: Record<string, string | null>;
+          procEnv: Record<string, string | null>;
+          updates: Array<{ proxyEnv: Record<string, string> }>;
+        };
+      }).data;
+
+    // 1. Switching to ProxySource.none ({}) clears stale startup proxy vars.
+    await harness.request("plugin/configUpdated", { proxyEnv: {} });
+    const afterNone = await inspect();
+    expect(afterNone.proxyEnv).toEqual({});
+    expect(afterNone.ctxEnv).toEqual({
+      HTTP_PROXY: null,
+      HTTPS_PROXY: null,
+      ALL_PROXY: null,
+      NO_PROXY: null,
+    });
+    expect(afterNone.procEnv).toEqual({
+      HTTP_PROXY: null,
+      HTTPS_PROXY: null,
+      ALL_PROXY: null,
+      NO_PROXY: null,
+    });
+
+    // 2. Switching to manual proxy updates both ctx.env and process.env.
+    await harness.request("plugin/configUpdated", {
+      proxyEnv: {
+        HTTP_PROXY: "http://127.0.0.1:8888",
+        HTTPS_PROXY: "http://127.0.0.1:8888",
+        NO_PROXY: "127.0.0.1,localhost,.corp",
+      },
+    });
+    const afterManual = await inspect();
+    expect(afterManual.ctxEnv).toEqual({
+      HTTP_PROXY: "http://127.0.0.1:8888",
+      HTTPS_PROXY: "http://127.0.0.1:8888",
+      ALL_PROXY: null,
+      NO_PROXY: "127.0.0.1,localhost,.corp",
+    });
+    expect(afterManual.procEnv).toEqual({
+      HTTP_PROXY: "http://127.0.0.1:8888",
+      HTTPS_PROXY: "http://127.0.0.1:8888",
+      ALL_PROXY: null,
+      NO_PROXY: "127.0.0.1,localhost,.corp",
+    });
+
+    // 3. Switching to ProxyMode.off (empty strings) deletes from process.env while
+    // keeping explicit empty overrides on ctx.env / ctx.proxyEnv for child spawns.
+    await harness.request("plugin/configUpdated", {
+      proxyEnv: {
+        HTTP_PROXY: "",
+        HTTPS_PROXY: "",
+        ALL_PROXY: "",
+        NO_PROXY: "",
+      },
+    });
+    const afterOff = await inspect();
+    expect(afterOff.ctxEnv).toEqual({
+      HTTP_PROXY: "",
+      HTTPS_PROXY: "",
+      ALL_PROXY: "",
+      NO_PROXY: "",
+    });
+    expect(afterOff.procEnv).toEqual({
+      HTTP_PROXY: null,
+      HTTPS_PROXY: null,
+      ALL_PROXY: null,
+      NO_PROXY: null,
+    });
+    expect(afterOff.updates).toHaveLength(3);
 
     await harness.request("shutdown");
     expect(await harness.proc.exited).toBe(0);

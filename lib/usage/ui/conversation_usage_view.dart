@@ -9,6 +9,8 @@ import '../../ide/ide_button.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_surface_style.dart';
+import '../../workspace/islands.dart' show Islands;
 import '../usage_ledger.dart';
 import '../usage_prices.dart';
 import '../usage_query.dart';
@@ -86,6 +88,8 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
       _filter = const UsageFilter();
       _sessionId = _idOf(widget);
       _calls = const [];
+      _all = null;
+      _summary = null;
       _loading = true;
       unawaited(_load());
     }
@@ -192,7 +196,14 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
   static bool _same(List<UsageCall> a, List<UsageCall> b) {
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
-      if (a[i].at.millisecondsSinceEpoch != b[i].at.millisecondsSinceEpoch) {
+      final x = a[i];
+      final y = b[i];
+      if (x.at.millisecondsSinceEpoch != y.at.millisecondsSinceEpoch ||
+          x.total != y.total ||
+          x.costUsd != y.costUsd ||
+          x.requestClass != y.requestClass ||
+          x.agentKey != y.agentKey ||
+          x.status != y.status) {
         return false;
       }
     }
@@ -211,10 +222,29 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
     _summarize();
   });
 
-  /// An agent as named: the main one, or a subagent by its kind and its
-  /// id cut short.
+  /// An agent as named: the main one, an orchestrator worker by its member
+  /// name (and optional subagent id), or a subagent by its kind and its id cut
+  /// short.
   String _agentLabel(String agent) {
     if (agent.isEmpty) return context.l10n.ustatMainAgent;
+    if (UsageCall.isWorkerKey(agent)) {
+      final rest = agent.substring(UsageCall.workerKeyPrefix.length);
+      final slash = rest.indexOf('/');
+      final workerId = slash >= 0 ? rest.substring(0, slash) : rest;
+      final subId = slash >= 0 ? rest.substring(slash + 1) : null;
+      final label = _all?.byAgent[agent]?.label;
+      final shortWorker = workerId.length > 6
+          ? workerId.substring(0, 6)
+          : workerId;
+      final workerName = (label != null && label.isNotEmpty)
+          ? label
+          : shortWorker;
+      if (subId != null && subId.isNotEmpty) {
+        final shortSub = subId.length > 6 ? subId.substring(0, 6) : subId;
+        return '$workerName · $shortSub';
+      }
+      return workerName;
+    }
     final type = _all?.byAgent[agent]?.label ?? context.l10n.ustatClassSubagent;
     final short = agent.length > 6 ? agent.substring(0, 6) : agent;
     return '$type · $short';
@@ -236,7 +266,7 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
         UsageIconButton(
           icon: Codicons.refresh,
           tooltip: l10n.ustatRefresh,
-          onPressed: () => unawaited(_load(force: true)),
+          onPressed: () => _load(force: true),
         ),
       ],
       children: [
@@ -367,7 +397,9 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
     final hasCalls = all != null && all.calls.isNotEmpty && summary != null;
     // Its filters stay at the top, what scrolls fading out under them.
     return ColoredBox(
-      color: AppColors.code,
+      color: ThemeSurfaceStyle.current != null && Islands.on(context)
+          ? Colors.transparent
+          : AppColors.code,
       child: SmoothScrolling(
         builder: (context, controller) => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

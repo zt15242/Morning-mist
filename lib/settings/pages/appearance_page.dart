@@ -9,6 +9,7 @@ import 'package:flutter/material.dart' hide ColorScheme;
 import '../../chat/chat_keys.dart';
 import '../../chat/chat_width.dart';
 import '../../chat/edit_detail.dart';
+import '../../chat/marked_message_hue.dart';
 import '../../chat/message_times.dart';
 import '../../chat/reply_scroll.dart';
 import '../../chat/user_message_style.dart';
@@ -30,6 +31,7 @@ import '../../platform/event_log.dart' show appEvent;
 import '../../theme/app_theme.dart';
 import '../../theme/code_font.dart';
 import '../../theme/linux_code_fonts.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/window_blur.dart';
 import '../../theme/workbench_theme.dart'
     show AutoColorThemePreferences, ThemeSettingDefaults;
@@ -215,6 +217,20 @@ class AppearanceSettingsPage extends StatelessWidget {
       switch (side) {
         ChatMinimapSide.left => context.l10n.minimapSideLeft,
         ChatMinimapSide.right => context.l10n.minimapSideRight,
+      };
+
+  void _selectMarkedHue(MarkedMessageHue hue) {
+    MarkedMessageHue.current.value = hue;
+    _keep(MarkedMessageHue.settingKey, hue.setting);
+  }
+
+  static String _markedHueName(BuildContext context, MarkedMessageHue hue) =>
+      switch (hue) {
+        MarkedMessageHue.split => context.l10n.markedMessageHueSplit,
+        MarkedMessageHue.complementary =>
+          context.l10n.markedMessageHueComplementary,
+        MarkedMessageHue.triadic => context.l10n.markedMessageHueTriadic,
+        MarkedMessageHue.tetradic => context.l10n.markedMessageHueTetradic,
       };
 
   void _selectMinimapGlass(double opacity) {
@@ -417,6 +433,7 @@ class AppearanceSettingsPage extends StatelessWidget {
         ChatMinimap.glass,
         ChatMinimap.elasticity,
         ChatMinimap.side,
+        MarkedMessageHue.current,
         SidebarTimes.shown,
         WindowBlur.enabled,
         for (final role in PixelLoaderRole.values) ...[role.style, role.speed],
@@ -444,6 +461,10 @@ class AppearanceSettingsPage extends StatelessWidget {
         final minimapSideShown = _minimapSideName(
           context,
           ChatMinimap.side.value,
+        );
+        final markedHueShown = _markedHueName(
+          context,
+          MarkedMessageHue.current.value,
         );
         final glass = ChatMinimap.glass.value;
         final glassShown = '${(glass * 100).round()}%';
@@ -717,6 +738,30 @@ class AppearanceSettingsPage extends StatelessWidget {
                       ),
                     ),
                   ),
+                if (ChatMinimap.enabled.value)
+                  SettingsRow(
+                    label: l10n.appearanceSettingsMarkedMessageHue,
+                    description:
+                        l10n.appearanceSettingsMarkedMessageHueDescription,
+                    trailing: SettingsDropdown(
+                      current: markedHueShown,
+                      width: 220,
+                      semanticLabel: l10n
+                          .appearanceSettingsMarkedMessageHueLabel(
+                            markedHueShown,
+                          ),
+                      entries: () => ideMenuGroups([
+                        [
+                          for (final hue in MarkedMessageHue.values)
+                            IdeMenuAction(
+                              _markedHueName(context, hue),
+                              checked: hue == MarkedMessageHue.current.value,
+                              onSelected: () => _selectMarkedHue(hue),
+                            ),
+                        ],
+                      ]),
+                    ),
+                  ),
               ],
             ),
             SettingsCard(
@@ -944,7 +989,10 @@ class _TerminalFontPreview extends StatelessWidget {
           decoration: BoxDecoration(
             color: colors.background,
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: AppColors.partBorder),
+            border: ThemeSurfaceStyle.subtleOutlineBorder(
+              context,
+              fallback: AppColors.partBorder,
+            ),
           ),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -1024,7 +1072,10 @@ if (add(p, q).x >= 0 && p !== q) {
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: AppColors.partBorder),
+          border: ThemeSurfaceStyle.subtleOutlineBorder(
+            context,
+            fallback: AppColors.partBorder,
+          ),
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(8),

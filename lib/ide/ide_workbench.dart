@@ -19,6 +19,8 @@ import '../keybindings/keybinding_service.dart';
 import '../l10n/l10n.dart';
 import '../settings/user_settings.dart';
 import '../theme/app_theme.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../workspace/editor_launcher.dart';
 import '../workspace/islands.dart';
 import '../workspace/window_controls.dart';
@@ -41,6 +43,7 @@ import 'ide_quick_input.dart';
 import 'ide_status_bar.dart';
 import 'ide_welcome.dart';
 import 'ide_workspace.dart';
+import 'lsp/language_features.dart';
 import 'lsp/lsp_protocol.dart';
 import 'lsp/workbench_language_features.dart';
 import 'lsp_ui/problems_panel.dart' show IdePanelTab;
@@ -400,6 +403,7 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
         focusWorkbench: _workbenchFocus.requestFocus,
         // The one in front opened again puts the extension page behind.
         onShowEditor: () => _extensionsView.editorShown(),
+        isPageShown: () => _extensionsView.pageShown,
         storage: _storage,
         revealInExplorer: (path) => _explorerService.reveal(path),
       ),
@@ -642,14 +646,21 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
       removePaletteCommands();
       removeShortcutCommands();
     };
+    _syncLanguageLifecycle(visible: widget.visible);
     _lifecycle = AppLifecycleListener(
-      onResume: () => unawaited(_git?.refresh()),
+      onResume: () {
+        unawaited(_git?.refresh());
+        _syncLanguageForeground(true);
+      },
       // The window left: `onFocusChange` and `onWindowChange` save.
       onInactive: () {
         unawaited(_autoSave.saveNow(const {'onFocusChange', 'onWindowChange'}));
         // Where the editors are, should the app be quit from elsewhere.
         _storage.keep();
+        _syncLanguageForeground(false);
       },
+      onHide: () => _syncLanguageForeground(false),
+      onPause: () => _syncLanguageForeground(false),
     );
     IdeLanguageNames.ensureLoaded(() {
       if (mounted) setState(() {});
@@ -866,11 +877,15 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
       _debugView.givenChanged();
     }
     if (oldWidget.workspace != widget.workspace) {
+      _lifecycleOf(oldWidget.workspace)?.setVisible(false);
       _binding.detach();
       oldWidget.workspace.extensionLanguages = null;
       _bindWorkspaceExtensions();
       _binding.attach(widget.workspace);
+      _syncLanguageLifecycle(visible: widget.visible);
       _scmService.readBranch();
+    } else if (widget.visible != oldWidget.visible) {
+      _syncLanguageLifecycle(visible: widget.visible);
     }
     if (widget.visible && !oldWidget.visible) {
       unawaited(_workspaceExtensions?.showStartupTrustPrompt());
@@ -879,8 +894,27 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
     }
   }
 
+  LanguageLifecycle? _lifecycleOf(IdeWorkspace workspace) =>
+      switch (workspace.languages) {
+        final LanguageLifecycle lifecycle => lifecycle,
+        _ => null,
+      };
+
+  void _syncLanguageLifecycle({required bool visible}) {
+    final lifecycle = _lifecycleOf(widget.workspace);
+    if (lifecycle == null) return;
+    lifecycle
+      ..setVisible(visible)
+      ..setActiveDocument(widget.workspace.activePath);
+  }
+
+  void _syncLanguageForeground(bool foreground) {
+    _lifecycleOf(widget.workspace)?.setAppForeground(foreground);
+  }
+
   @override
   void dispose() {
+    _lifecycleOf(widget.workspace)?.setVisible(false);
     if (widget.agentEdits?.open == _openAgentChange) {
       widget.agentEdits?.open = null;
     }
@@ -1014,78 +1048,91 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
   /// notifications and the quick input over them.
   @override
   Widget build(BuildContext context) {
+    final style = ThemeSurfaceStyle.current;
+    final stack = Stack(
+      children: [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!WindowControls.drawsHeader) TitleBarPart(options: widget),
+            Expanded(
+              // The other half of the gap at the window's right
+              // (each card keeps half a gap about it).
+              child: Padding(
+                padding: EdgeInsets.only(right: IdeWorkbench.gap / 2),
+                child: WorkbenchGrid(options: widget),
+              ),
+            ),
+          ],
+        ),
+        // VS Code's toasts and center: 8px from the right, 36px
+        // from the bottom (`notificationsDialogs.css`).
+        Positioned(
+          right: 8,
+          bottom: 36,
+          top: AppMetrics.titleBarHeight,
+          left: 8,
+          child: Align(
+            alignment: Alignment.bottomRight,
+            child: IdeNotificationsCenter(notifications: _notifications),
+          ),
+        ),
+        Positioned(
+          right: 8,
+          bottom: 36,
+          left: 8,
+          child: Align(
+            alignment: Alignment.bottomRight,
+            child: IdeNotificationToasts(notifications: _notifications),
+          ),
+        ),
+        if (_workspaceExtensions?.quickInput case final input?)
+          ListenableBuilder(
+            listenable: input,
+            builder: (context, _) => switch (input.current) {
+              final current? => Positioned(
+                left: 0,
+                right: 0,
+                top: WindowControls.drawsHeader ? 0 : AppMetrics.titleBarHeight,
+                child: ExtensionQuickInputView(
+                  key: ObjectKey(current),
+                  input: current,
+                  service: input,
+                ),
+              ),
+              null => const SizedBox.shrink(),
+            },
+          ),
+        QuickInputPart(
+          service: _quickInput,
+          top: WindowControls.drawsHeader ? 0 : AppMetrics.titleBarHeight,
+        ),
+      ],
+    );
+    final hasOuterBackdrop =
+        WindowControls.drawsHeader &&
+        context.findAncestorWidgetOfExactType<OpticalAmbientBackdrop>() != null;
+    final Widget surface = hasOuterBackdrop
+        ? Material(
+            type: style == null
+                ? MaterialType.canvas
+                : MaterialType.transparency,
+            color: style == null ? IdeModernUI.shell : null,
+            child: stack,
+          )
+        : ColoredBox(
+            color: IdeModernUI.shell,
+            child: OpticalAmbientBackdrop(
+              child: Material(type: MaterialType.transparency, child: stack),
+            ),
+          );
     final focus = Focus(
       focusNode: _workbenchFocus,
       onKeyEvent: _keybindings.onKey,
       // The explorer's uploads and downloads show their progress here.
       child: IdeNotificationsScope(
         notifications: _notifications,
-        child: Material(
-          color: IdeModernUI.shell,
-          child: Stack(
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (!WindowControls.drawsHeader)
-                    TitleBarPart(options: widget),
-                  Expanded(
-                    // The other half of the gap at the window's right
-                    // (each card keeps half a gap about it).
-                    child: Padding(
-                      padding: EdgeInsets.only(right: IdeWorkbench.gap / 2),
-                      child: WorkbenchGrid(options: widget),
-                    ),
-                  ),
-                ],
-              ),
-              // VS Code's toasts and center: 8px from the right, 36px
-              // from the bottom (`notificationsDialogs.css`).
-              Positioned(
-                right: 8,
-                bottom: 36,
-                top: AppMetrics.titleBarHeight,
-                left: 8,
-                child: Align(
-                  alignment: Alignment.bottomRight,
-                  child: IdeNotificationsCenter(notifications: _notifications),
-                ),
-              ),
-              Positioned(
-                right: 8,
-                bottom: 36,
-                left: 8,
-                child: Align(
-                  alignment: Alignment.bottomRight,
-                  child: IdeNotificationToasts(notifications: _notifications),
-                ),
-              ),
-              if (_workspaceExtensions?.quickInput case final input?)
-                ListenableBuilder(
-                  listenable: input,
-                  builder: (context, _) => switch (input.current) {
-                    final current? => Positioned(
-                      left: 0,
-                      right: 0,
-                      top: WindowControls.drawsHeader
-                          ? 0
-                          : AppMetrics.titleBarHeight,
-                      child: ExtensionQuickInputView(
-                        key: ObjectKey(current),
-                        input: current,
-                        service: input,
-                      ),
-                    ),
-                    null => const SizedBox.shrink(),
-                  },
-                ),
-              QuickInputPart(
-                service: _quickInput,
-                top: WindowControls.drawsHeader ? 0 : AppMetrics.titleBarHeight,
-              ),
-            ],
-          ),
-        ),
+        child: surface,
       ),
     );
     // The mouse's back and forward buttons go back and forward, as

@@ -16,9 +16,15 @@ import type {
 } from "@baocode/kernel-sdk";
 import {
   AgyAccountStore,
+  DEFAULT_QUOTA_COOLDOWN_MS,
+  MIN_QUOTA_COOLDOWN_MS,
+  classifyAgyFailoverError,
   copyTokensBetweenDirs,
+  parseGoDurationMs,
+  parseQuotaResetUntilMs,
   readGeminiDirTokenIdentity,
 } from "../src/accounts.ts";
+import { withAgyGeminiHome } from "../src/cli.ts";
 import {
   COMPANION_TOKEN_RELATIVE,
   PRIMARY_TOKEN_RELATIVE,
@@ -140,6 +146,15 @@ afterEach(() => {
 });
 
 describe("Antigravity multi-account vault & cross-platform file storage", () => {
+  test("creates and replaces the account index without a prior login", () => {
+    const root = makeTempDir();
+    const store = new AgyAccountStore(root, { isWindows: true });
+    store.setBalanceStrategy("round-robin");
+    expect(new AgyAccountStore(root).balanceStrategy).toBe("round-robin");
+    store.setBalanceStrategy("most-remaining");
+    expect(new AgyAccountStore(root).balanceStrategy).toBe("most-remaining");
+  });
+
   test("forceFileTokenStorage enables file token storage across macOS, Linux, and Windows without SSH_CONNECTION", () => {
     const winEnv = buildProcessEnvironment(
       {
@@ -156,6 +171,42 @@ describe("Antigravity multi-account vault & cross-platform file storage", () => 
     expect(winEnv.SSH_CONNECTION).toBeUndefined();
     expect(usesFileTokenStorage(winEnv, true)).toBe(true);
     expect(usesFileTokenStorage(winEnv, false)).toBe(true);
+  });
+
+  test("file-mode CLI commands promote a companion-only token without replacing primary or unified credentials", async () => {
+    const geminiDir = makeTempDir();
+    const primary = path.join(geminiDir, PRIMARY_TOKEN_RELATIVE);
+    const companion = path.join(geminiDir, COMPANION_TOKEN_RELATIVE);
+    const payload = JSON.stringify({
+      id_token_email: "saved@gmail.com",
+      token: { access_token: "at", refresh_token: "rt" },
+    });
+    writeFileSync(companion, payload);
+
+    const run = (environment: Record<string, string>) =>
+      withAgyGeminiHome({
+        environment,
+        geminiDir,
+        action: async () =>
+          existsSync(primary) ? readFileSync(primary, "utf8") : null,
+      });
+    expect(await run({})).toBeNull();
+
+    const isolated = { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
+    expect(await run(isolated)).toBe(payload);
+    expect(readFileSync(companion, "utf8")).toBe(payload);
+
+    writeToken(geminiDir, "primary@gmail.com", "r-primary");
+    const existing = readFileSync(primary, "utf8");
+    expect(await run(isolated)).toBe(existing);
+
+    rmSync(primary);
+    writeToken(geminiDir, "team@company.com", "r-unified", { unified: true });
+    expect(await run(isolated)).toBeNull();
+    expect(readGeminiDirTokenIdentity(geminiDir)).toMatchObject({
+      email: "team@company.com",
+      isUnified: true,
+    });
   });
 
   test("copyTokensBetweenDirs swaps legacy and unified token formats cleanly without stale markers", () => {
@@ -459,7 +510,7 @@ process.stdin.on("data", (chunk) => {
     writeFileSync(
       fakeBin,
       `#!/usr/bin/env bun
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 const args = process.argv.slice(2);
 if (args.includes("--version")) {
@@ -486,13 +537,17 @@ process.stdin.on("data", (chunk) => {
       if (process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE === "1") {
         writeFileSync(${JSON.stringify(forceFileFlag)}, "1");
       }
-      const tok = path.join(geminiDir, "antigravity-cli", "antigravity-oauth-token");
-      mkdirSync(path.dirname(tok), { recursive: true });
-      writeFileSync(tok, JSON.stringify({
+      writeFileSync(path.join(geminiDir, ${JSON.stringify(COMPANION_TOKEN_RELATIVE)}), JSON.stringify({
         id_token_email: "isolated@gmail.com",
         token: { access_token: "at-iso", refresh_token: "rt-iso" },
       }));
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+    } else if (msg.method === "session/list") {
+      const authenticated = process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE === "1" &&
+        existsSync(path.join(geminiDir, ${JSON.stringify(PRIMARY_TOKEN_RELATIVE)}));
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, ...(authenticated
+        ? { result: { sessions: [] } }
+        : { error: { code: -32000, message: "Authentication required" } }) }) + "\\n");
     }
   }
 });
@@ -558,7 +613,10 @@ process.stdin.on("data", (chunk) => {
     expect(rt.usesIsolatedFileStorage).toBe(true);
     expect((await rt.runEnvironment()).AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
     expect(readGeminiDirTokenIdentity(rt.home)?.email).toBe("isolated@gmail.com");
+    expect(existsSync(path.join(rt.home, PRIMARY_TOKEN_RELATIVE))).toBe(false);
 
+    await rt.warmAndWait();
+    expect(rt.hasSpare).toBe(true);
     await rt.stopAll();
   });
 
@@ -848,5 +906,418 @@ process.stdin.on("data", (chunk) => {
     expect(readGeminiDirTokenIdentity(singleHome)?.email).toBe("terminal-a@gmail.com");
 
     await rt.stopAll();
+  });
+
+  test("classifyAgyFailoverError parses quota resets, auth failures, and ignores bare prompt refusals", () => {
+    const now = Date.UTC(2026, 11, 23, 12, 0, 0);
+
+    expect(parseGoDurationMs("1h43m56s")).toBe((3600 + 43 * 60 + 56) * 1000);
+    expect(parseGoDurationMs("500ms")).toBe(500);
+    expect(parseGoDurationMs("invalid")).toBeNull();
+
+    // Quota exhaustion with human text reset delay
+    const q1 = classifyAgyFailoverError(
+      "You have exhausted your capacity on this model. Your quota will reset after 1h30m.",
+      { nowMs: now },
+    );
+    expect(q1).toEqual({
+      kind: "quota",
+      resetUntilMs: now + 90 * 60_000,
+    });
+
+    // Structured ACP error data with quotaResetDelay
+    const q2 = classifyAgyFailoverError("Request failed", {
+      code: 429,
+      data: {
+        error: {
+          status: "RESOURCE_EXHAUSTED",
+          details: [{ metadata: { quotaResetDelay: "12m" } }],
+        },
+      },
+      nowMs: now,
+    });
+    expect(q2).toEqual({
+      kind: "quota",
+      resetUntilMs: now + 12 * 60_000,
+    });
+
+    // Short delay is clamped to MIN_QUOTA_COOLDOWN_MS
+    expect(
+      parseQuotaResetUntilMs("Quota will reset after 2s.", { nowMs: now }),
+    ).toBe(now + MIN_QUOTA_COOLDOWN_MS);
+
+    // Explicit quota error without reset time falls back to DEFAULT_QUOTA_COOLDOWN_MS
+    const q3 = classifyAgyFailoverError("HTTP 429 Too Many Requests", {
+      nowMs: now,
+    });
+    expect(q3).toEqual({
+      kind: "quota",
+      resetUntilMs: now + DEFAULT_QUOTA_COOLDOWN_MS,
+    });
+
+    // Auth / sign-in required error
+    expect(
+      classifyAgyFailoverError("Sign in to Antigravity in Plugins → Antigravity.", {
+        signInRequired: true,
+        nowMs: now,
+      }),
+    ).toEqual({ kind: "auth" });
+
+    // Bare "resource has been exhausted" refusal without quota/429 markers must NOT failover
+    expect(
+      classifyAgyFailoverError("The resource has been exhausted for this prompt.", {
+        nowMs: now,
+      }),
+    ).toBeNull();
+
+    // Ordinary non-quota error must NOT failover
+    expect(
+      classifyAgyFailoverError("ENOENT: file not found", { nowMs: now }),
+    ).toBeNull();
+  });
+
+  test("AgyAccountStore tracks per-model runtime limits, pool propagation, quota reconciliation, and strategy migration", async () => {
+    const dir = makeTempDir();
+    const root = path.join(dir, "agy-limits");
+    const home = path.join(root, "home");
+    let nowMs = Date.UTC(2026, 11, 23, 12, 0, 0);
+
+    // Legacy 0.1.2 file with implicit `"manual"` migrates to `"fill-first"`
+    mkdirSync(root, { recursive: true });
+    writeFileSync(
+      path.join(root, "accounts.json"),
+      JSON.stringify({
+        version: 1,
+        activeAccountId: null,
+        balanceStrategy: "manual",
+        accounts: [],
+      }),
+      "utf8",
+    );
+
+    const store = new AgyAccountStore(root, { now: () => new Date(nowMs) });
+    expect(store.balanceStrategy).toBe("fill-first");
+
+    const s1 = path.join(dir, "s1");
+    const s2 = path.join(dir, "s2");
+    writeToken(s1, "one@gmail.com", "rt-1");
+    writeToken(s2, "two@gmail.com", "rt-2");
+    const acc1 = store.upsertFromGeminiDir(s1, { label: "One", makeActive: true })!;
+    const acc2 = store.upsertFromGeminiDir(s2, { label: "Two", makeActive: false })!;
+    store.applySlotToHome(acc1.id, home);
+
+    // Populate quota pools for acc1: Gemini Models + Claude and GPT Models
+    await store.writeSlotQuota(acc1.id, {
+      fetchedAt: new Date(nowMs),
+      description: null,
+      groups: [
+        {
+          name: "Gemini Models",
+          description: null,
+          buckets: [
+            { id: "g", window: "5h", name: "5h", remainingFraction: 0.5, resetTime: null, description: null },
+          ],
+        },
+        {
+          name: "Claude and GPT Models",
+          description: null,
+          buckets: [
+            { id: "c", window: "5h", name: "5h", remainingFraction: 0.8, resetTime: null, description: null },
+          ],
+        },
+      ],
+    });
+
+    // Mark acc1 limited on gemini-4-neon-high for 10 minutes
+    store.markModelLimited(acc1.id, "gemini-4-neon-high", nowMs + 10 * 60_000);
+    // Same model family & same Gemini quota pool are limited; Claude remains available
+    expect(store.isAccountModelAvailable(acc1.id, "gemini-4-neon", nowMs)).toBe(false);
+    expect(store.isAccountModelAvailable(acc1.id, "gemini-3.8-flash", nowMs)).toBe(false);
+    expect(store.isAccountModelAvailable(acc1.id, "claude-sonnet-4-5", nowMs)).toBe(true);
+    expect(
+      store.selectAccount({ model: "gemini-4-neon", sessionId: "s-1" }).accountId,
+    ).toBe(acc2.id);
+    expect(
+      store.selectAccount({ model: "claude-sonnet-4-5", sessionId: "s-2" }).accountId,
+    ).toBe(acc1.id);
+
+    // Authoritative quota refresh reporting Gemini recovered clears runtime limit
+    await store.writeSlotQuota(acc1.id, {
+      fetchedAt: new Date(nowMs + 1000),
+      description: null,
+      groups: [
+        {
+          name: "Gemini Models",
+          description: null,
+          buckets: [
+            { id: "g", window: "5h", name: "5h", remainingFraction: 1.0, resetTime: null, description: null },
+          ],
+        },
+        {
+          name: "Claude and GPT Models",
+          description: null,
+          buckets: [
+            { id: "c", window: "5h", name: "5h", remainingFraction: 0.8, resetTime: null, description: null },
+          ],
+        },
+      ],
+    });
+    expect(store.isAccountModelAvailable(acc1.id, "gemini-4-neon", nowMs + 1000)).toBe(true);
+
+    // Explicit `setBalanceStrategy("manual")` persists and is NOT migrated on reload
+    store.setBalanceStrategy("manual");
+    const reloaded = new AgyAccountStore(root, { now: () => new Date(nowMs) });
+    expect(reloaded.balanceStrategy).toBe("manual");
+  });
+
+  test("AgyRuntimeManager failoverAccount & ensureTurnAccount switch on quota, recover reset slots, guard concurrent races, and respect explicit manual mode", async () => {
+    const dir = makeTempDir();
+    const dataDir = path.join(dir, "data");
+    const root = path.join(dataDir, "antigravity");
+    const home = path.join(root, "home");
+    const fakeBin = path.join(dir, "fake-agy-fo");
+    writeFileSync(fakeBin, "#!/bin/sh\necho 1.6.2\n", "utf8");
+    chmodSync(fakeBin, 0o755);
+
+    const s1 = path.join(dir, "a1");
+    const s2 = path.join(dir, "a2");
+    writeToken(s1, "alpha@gmail.com", "rt-alpha");
+    writeToken(s2, "beta@gmail.com", "rt-beta");
+
+    let nowMs = Date.UTC(2026, 11, 23, 12, 0, 0);
+    const seedStore = new AgyAccountStore(root, { now: () => new Date(nowMs) });
+    const a1 = seedStore.upsertFromGeminiDir(s1, { label: "Alpha", makeActive: true })!;
+    const a2 = seedStore.upsertFromGeminiDir(s2, { label: "Beta", makeActive: false })!;
+    seedStore.applySlotToHome(a1.id, home);
+
+    // Pre-seed stale exhausted quota on Beta so failover must refresh Beta to discover reset
+    await seedStore.writeSlotQuota(a2.id, {
+      fetchedAt: new Date(nowMs - 120_000),
+      description: null,
+      groups: [
+        {
+          name: "Gemini Models",
+          description: null,
+          buckets: [
+            {
+              id: "5h",
+              window: "5h",
+              name: "5h",
+              remainingFraction: 0,
+              resetTime: new Date(nowMs + 30 * 60_000),
+              description: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    const quotaCalls: string[] = [];
+    const { ctx } = makeFakeHost(dataDir);
+    const rt = new AgyRuntimeManager(ctx, {
+      root,
+      binaryPath: fakeBin,
+      autoWarm: false,
+      adoptLegacy: false,
+      now: () => new Date(nowMs),
+      runQuota: async ({ geminiDir }) => {
+        const email = readGeminiDirTokenIdentity(geminiDir ?? "")?.email ?? "unknown";
+        quotaCalls.push(email);
+        return {
+          fetchedAt: new Date(nowMs),
+          description: null,
+          groups: [
+            {
+              name: "Gemini Models",
+              description: null,
+              buckets: [
+                {
+                  id: "5h",
+                  window: "5h",
+                  name: "5h",
+                  remainingFraction: email === "alpha@gmail.com" ? 0 : 0.9,
+                  resetTime:
+                    email === "alpha@gmail.com"
+                      ? new Date(nowMs + 45 * 60_000)
+                      : null,
+                  description: null,
+                },
+              ],
+            },
+          ],
+        };
+      },
+    });
+
+    // Failover from Alpha on gemini-4-neon refreshes stale Beta and switches to Beta
+    const fo1 = await rt.failoverAccount({
+      sessionId: "conv-1",
+      model: "gemini-4-neon",
+      reason: "quota",
+      error: "RESOURCE_EXHAUSTED: quota exceeded",
+      resetUntilMs: nowMs + 5 * 60_000,
+      failedFingerprint: a1.fingerprint,
+    });
+    expect(fo1.switched).toBe(true);
+    expect(fo1.fromAccountId).toBe(a1.id);
+    expect(fo1.toAccountId).toBe(a2.id);
+    expect(readGeminiDirTokenIdentity(home)?.email).toBe("beta@gmail.com");
+    expect(quotaCalls).toContain("beta@gmail.com");
+
+    // Concurrent session that was still on Alpha (failedFingerprint === a1.fingerprint)
+    // adopts already-active healthy Beta without marking Beta limited!
+    const foConcurrent = await rt.failoverAccount({
+      sessionId: "conv-2",
+      model: "gemini-4-neon",
+      reason: "quota",
+      error: "429 Too Many Requests",
+      failedFingerprint: a1.fingerprint,
+    });
+    expect(foConcurrent.switched).toBe(true);
+    expect(foConcurrent.fromAccountId).toBe(a1.id);
+    expect(foConcurrent.toAccountId).toBe(a2.id);
+
+    // Proactive ensureTurnAccount switches away when active account is already limited
+    await rt.activateAccount(a1.id);
+    const preTurn = await rt.ensureTurnAccount({
+      sessionId: "conv-3",
+      model: "gemini-4-neon",
+    });
+    expect(preTurn.switched).toBe(true);
+    expect(preTurn.toAccountId).toBe(a2.id);
+
+    // Explicit `manual` mode refuses automatic failover
+    await rt.setBalanceStrategy("manual");
+    const manualFo = await rt.failoverAccount({
+      sessionId: "conv-4",
+      model: "gemini-4-neon",
+      reason: "quota",
+      error: "429 quota exhausted",
+      failedFingerprint: a2.fingerprint,
+    });
+    expect(manualFo.switched).toBe(false);
+    expect(manualFo.reason).toBe("manual");
+
+    await rt.stopAll();
+  });
+
+  test("syncActiveToVault refuses to overwrite active slot on identity mismatch and returns token to owning slot", () => {
+    const dir = makeTempDir();
+    const root = path.join(dir, "antigravity");
+    const home = path.join(root, "home");
+    const store = new AgyAccountStore(root);
+
+    const srcA = path.join(dir, "srcA");
+    const srcB = path.join(dir, "srcB");
+    writeToken(srcA, "alpha@gmail.com", "rt-alpha-1");
+    writeToken(srcB, "beta@corp.com", "rt-beta-1");
+    const slotA = store.upsertFromGeminiDir(srcA, { makeActive: true })!;
+    const slotB = store.upsertFromGeminiDir(srcB, { makeActive: true })!;
+    expect(store.activeAccountId).toBe(slotB.id);
+
+    // Simulate a stale live process for A refreshing A's token into shared `home`.
+    writeToken(home, "alpha@gmail.com", "rt-alpha-refreshed");
+    const synced = store.syncActiveToVault(home);
+    expect(synced).toBe(false);
+
+    // B's slot stays untouched, A's slot receives its refreshed token,
+    // and shared `home` is restored to B so A's stale token does not linger.
+    const alphaId = readGeminiDirTokenIdentity(store.slotGeminiDir(slotA.id))!;
+    const betaId = readGeminiDirTokenIdentity(store.slotGeminiDir(slotB.id))!;
+    expect(betaId.email).toBe("beta@corp.com");
+    expect(betaId.fingerprint).toBe(slotB.fingerprint!);
+    expect(readGeminiDirTokenIdentity(home)!.email).toBe("beta@corp.com");
+    expect(readGeminiDirTokenIdentity(home)!.fingerprint).toBe(slotB.fingerprint!);
+    expect(alphaId.email).toBe("alpha@gmail.com");
+    expect(alphaId.fingerprint).not.toBe(slotB.fingerprint!);
+    expect(store.find(slotA.id)!.fingerprint).toBe(alphaId.fingerprint);
+
+    // Unknown third account in `home` also refuses to overwrite B and restores B.
+    writeToken(home, "stranger@other.com", "rt-stranger");
+    expect(store.syncActiveToVault(home)).toBe(false);
+    expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotB.id))!.email).toBe(
+      "beta@corp.com",
+    );
+    expect(readGeminiDirTokenIdentity(home)!.email).toBe("beta@corp.com");
+
+    // Active slot with explicit email refuses an email-less token with a different fingerprint.
+    const anonHomeToken = path.join(home, ...PRIMARY_TOKEN_RELATIVE.split("/"));
+    mkdirSync(path.dirname(anonHomeToken), { recursive: true });
+    writeFileSync(
+      anonHomeToken,
+      JSON.stringify({ token: { access_token: "at", refresh_token: "rt-anon-diff" } }),
+      "utf8",
+    );
+    expect(store.syncActiveToVault(home)).toBe(false);
+    expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotB.id))!.email).toBe(
+      "beta@corp.com",
+    );
+    expect(readGeminiDirTokenIdentity(home)!.email).toBe("beta@corp.com");
+
+    // When both active slot and home token have no email (and fingerprint doesn't
+    // belong to another slot), refresh is allowed.
+    const srcNoEmail = path.join(dir, "srcNoEmail");
+    const noEmailFile = path.join(srcNoEmail, ...PRIMARY_TOKEN_RELATIVE.split("/"));
+    mkdirSync(path.dirname(noEmailFile), { recursive: true });
+    writeFileSync(
+      noEmailFile,
+      JSON.stringify({ token: { access_token: "at", refresh_token: "rt-noemail-1" } }),
+      "utf8",
+    );
+    const slotAnon = store.upsertFromGeminiDir(srcNoEmail, { makeActive: true })!;
+    expect(slotAnon.email).toBeNull();
+    writeFileSync(
+      anonHomeToken,
+      JSON.stringify({ token: { access_token: "at", refresh_token: "rt-noemail-2" } }),
+      "utf8",
+    );
+    expect(store.syncActiveToVault(home)).toBe(true);
+    expect(store.find(slotAnon.id)!.fingerprint).toBe(
+      readGeminiDirTokenIdentity(home)!.fingerprint,
+    );
+
+    // Probed-email account (slot has email metadata, token file itself has no
+    // email claim) must still accept refresh_token rotation without reverting.
+    const srcProbed = path.join(dir, "srcProbed");
+    const probedFile = path.join(srcProbed, ...PRIMARY_TOKEN_RELATIVE.split("/"));
+    mkdirSync(path.dirname(probedFile), { recursive: true });
+    writeFileSync(
+      probedFile,
+      JSON.stringify({ token: { access_token: "at", refresh_token: "rt-probe-1" } }),
+      "utf8",
+    );
+    const slotProbed = store.upsertFromGeminiDir(srcProbed, {
+      email: "probed@example.com",
+      makeActive: true,
+    })!;
+    expect(slotProbed.email).toBe("probed@example.com");
+    expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotProbed.id))!.email).toBeNull();
+    writeFileSync(
+      anonHomeToken,
+      JSON.stringify({ token: { access_token: "at", refresh_token: "rt-probe-2" } }),
+      "utf8",
+    );
+    expect(store.syncActiveToVault(home)).toBe(true);
+    expect(store.find(slotProbed.id)!.fingerprint).toBe(
+      readGeminiDirTokenIdentity(home)!.fingerprint,
+    );
+
+    // `activate` back to A must not corrupt B either when `home` still has A's token.
+    store.activate(slotB.id, home);
+    writeToken(home, "alpha@gmail.com", "rt-alpha-refreshed-2");
+    store.activate(slotA.id, home);
+    expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotB.id))!.email).toBe(
+      "beta@corp.com",
+    );
+    expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotA.id))!.email).toBe(
+      "alpha@gmail.com",
+    );
+
+    // Matching email with different casing still syncs normally.
+    writeToken(home, "ALPHA@GMAIL.COM", "rt-alpha-3");
+    expect(store.syncActiveToVault(home)).toBe(true);
+    expect(store.find(slotA.id)!.fingerprint).toBe(
+      readGeminiDirTokenIdentity(home)!.fingerprint,
+    );
   });
 });

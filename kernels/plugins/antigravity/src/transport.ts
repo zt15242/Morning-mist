@@ -41,11 +41,16 @@ import type {
   McpHttpServerConfig,
   SessionEmitter,
 } from "@baocode/kernel-sdk";
+import {
+  classifyAgyFailoverError,
+  type AgyFailoverErrorKind,
+} from "./accounts.ts";
 import { agyContextUsage, agyTokens } from "./context.ts";
 import { maskEmail } from "./credentials.ts";
 import {
   AgyUnavailable,
   isAgySignInRequired,
+  type AgyAccountFailoverResult,
   type AgyRuntimeManager,
 } from "./runtime.ts";
 import {
@@ -222,11 +227,9 @@ export interface AgyTransportTimings {
   idleForMs?: number;
   botIdleForMs?: number;
   maxLiveProcesses?: number;
-  stallAfterMs?: number;
-  backgroundStallAfterMs?: number;
-  checkEveryMs?: number;
-  sleepToleranceMs?: number;
   cancelGraceMs?: number;
+  mcpRequestTimeoutMs?: number;
+  mcpBodyTimeoutMs?: number;
   bgTaskPollIntervalMs?: number;
   bgBlockIdleFlushDelayMs?: number;
   subagentPollIntervalMs?: number;
@@ -244,11 +247,9 @@ export interface ResolvedAgyTransportTimings {
   idleForMs: number;
   botIdleForMs: number;
   maxLiveProcesses: number;
-  stallAfterMs: number;
-  backgroundStallAfterMs: number;
-  checkEveryMs: number;
-  sleepToleranceMs: number;
   cancelGraceMs: number;
+  mcpRequestTimeoutMs: number;
+  mcpBodyTimeoutMs: number;
   bgTaskPollIntervalMs: number;
   bgBlockIdleFlushDelayMs: number;
   subagentPollIntervalMs: number;
@@ -266,11 +267,9 @@ export const DEFAULT_AGY_TIMINGS: ResolvedAgyTransportTimings = {
   idleForMs: 10 * 60 * 1000,
   botIdleForMs: 3 * 60 * 1000,
   maxLiveProcesses: 4,
-  stallAfterMs: 15 * 60 * 1000,
-  backgroundStallAfterMs: 45 * 60 * 1000,
-  checkEveryMs: 60 * 1000,
-  sleepToleranceMs: 10 * 1000,
   cancelGraceMs: 15 * 1000,
+  mcpRequestTimeoutMs: 5 * 60 * 1000,
+  mcpBodyTimeoutMs: 30 * 1000,
   bgTaskPollIntervalMs: 600,
   bgBlockIdleFlushDelayMs: 1500,
   subagentPollIntervalMs: 1200,
@@ -308,6 +307,44 @@ function toIntOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value)
     ? Math.trunc(value)
     : null;
+}
+
+const OFFLOADED_RESOURCE_LINE =
+  /^\[Resource offloaded to (file:\/\/[^\]]+)\]\s*$/;
+const OFFLOADED_IMAGE_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
+const MAX_OFFLOADED_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_PENDING_MCP_RESULTS = 32;
+
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeValue);
+  if (isRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      out[key] = canonicalizeValue(value[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+function stableCanonicalJson(value: unknown): string | null {
+  try {
+    return JSON.stringify(canonicalizeValue(value));
+  } catch {
+    return null;
+  }
+}
+
+function offloadedImageMime(filePath: string): string | null {
+  const dot = filePath.lastIndexOf(".");
+  if (dot < 0) return null;
+  return OFFLOADED_IMAGE_MIME[filePath.slice(dot).toLowerCase()] ?? null;
 }
 
 function isWithinDir(parent: string, target: string): boolean {
@@ -1158,6 +1195,21 @@ export interface AgyTransportRuntime {
   warm(): void | Promise<void>;
   deleteSession(sessionId: string): Promise<void>;
   syncCredentials?(): Promise<CredentialSyncResult>;
+  ensureTurnAccount?(opts?: {
+    sessionId?: string;
+    model?: string | null;
+  }): Promise<AgyAccountFailoverResult>;
+  failoverAccount?(opts: {
+    sessionId?: string;
+    model?: string | null;
+    reason: AgyFailoverErrorKind;
+    error: string;
+    resetUntilMs?: number;
+    failedFingerprint?: string | null;
+    exclude?: ReadonlyArray<string>;
+    refreshExhausted?: boolean;
+  }): Promise<AgyAccountFailoverResult>;
+  readonly isApiKeyMode?: boolean;
   readonly brainDir?: string | null;
 }
 
@@ -1379,12 +1431,13 @@ function expandBriefCommand(
 interface ActiveTurn {
   readonly uuid: string;
   begun: Date;
-  heard: Date;
   cancelled: boolean;
-  stalled: boolean;
+  takenUp: boolean;
   compacting: boolean;
   compactingPreUsed: number | null;
   emittedText: boolean;
+  promptEmittedText: boolean;
+  bgReplyCompleted: boolean;
   startedWithPlanSlash: boolean;
   planPath: string | null;
   planContent: string | null;
@@ -1403,12 +1456,13 @@ function createTurn(uuid: string): ActiveTurn {
   return {
     uuid,
     begun: now,
-    heard: now,
     cancelled: false,
-    stalled: false,
+    takenUp: false,
     compacting: false,
     compactingPreUsed: null,
     emittedText: false,
+    promptEmittedText: false,
+    bgReplyCompleted: false,
     startedWithPlanSlash: false,
     planPath: null,
     planContent: null,
@@ -1454,6 +1508,7 @@ class TrackedCall {
   parentToolUseId: string | null = null;
   answers: Record<string, string> | null = null;
   mcpResult: Record<string, unknown> | null = null;
+  mcpMatched = false;
 
   constructor(readonly acp: AcpToolCall) {
     this.claudeId = claudeToolId(acp.id);
@@ -1544,6 +1599,8 @@ export class AgyTransport implements KernelSession {
   private chain: Record<string, unknown>[] = [];
   private extras: Record<string, unknown>[] = [];
   private storeHydrated = false;
+  private extrasHydrated = false;
+  private hydrating: Promise<void> | null = null;
 
   private readonly kernel: ControlChannel;
   private mode: string;
@@ -1561,6 +1618,8 @@ export class AgyTransport implements KernelSession {
 
   private readonly queue: Record<string, unknown>[] = [];
   private readonly queuedTurnDone = new Map<string, Deferred<void>>();
+  private rewinding = 0;
+  private rewindChain: Promise<unknown> = Promise.resolve();
   private turn: ActiveTurn | null = null;
   private connection: AgyTransportConnection | null = null;
   private starting: Promise<string> | null = null;
@@ -1590,6 +1649,7 @@ export class AgyTransport implements KernelSession {
   private bgPollTimer: ReturnType<typeof setInterval> | null = null;
   private blockIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingProxyRecycle = false;
   private flushedTextPlannerStep = -1;
   private readonly mainTranscript = new MainTranscriptState();
   private mainTranscriptSync: Promise<void> | null = null;
@@ -1599,7 +1659,13 @@ export class AgyTransport implements KernelSession {
   private _subagentOffloadCount = 0;
   private _subagentBytesReadCount = 0;
 
-  private mcpOpen = 0;
+  private readonly mcpAborts = new Set<AbortController>();
+  private readonly hasExplicitMcpTimeout: boolean;
+  private readonly pendingMcpResults: Array<{
+    name: string;
+    argsKey: string | null;
+    result: Record<string, unknown>;
+  }> = [];
   private readonly asked = new Map<
     string,
     Deferred<Record<string, unknown> | null>
@@ -1629,6 +1695,8 @@ export class AgyTransport implements KernelSession {
     this.ctx = ctx;
     this.runtime = options.runtime;
     this.timings = { ...DEFAULT_AGY_TIMINGS, ...options.timings };
+    this.hasExplicitMcpTimeout =
+      options.timings?.mcpRequestTimeoutMs !== undefined;
     this.cwd = ctx.cwd ?? process.cwd();
     this.persist = ctx.persist ?? true;
     this.approvesAll = ctx.approvesAll ?? ctx.workspace?.approvesAll ?? false;
@@ -1865,8 +1933,14 @@ export class AgyTransport implements KernelSession {
         this.kernel.receive(message);
         break;
       case "user":
-        if (this.steer(message)) return;
+        if (
+          (message.priority === "now" || this.queue.length === 0) &&
+          this.steer(message)
+        ) {
+          return;
+        }
         this.queue.push(message);
+        this.drainSteerableQueued();
         this.next();
         break;
     }
@@ -1989,17 +2063,41 @@ export class AgyTransport implements KernelSession {
     this.syncBootstrapped = true;
   }
 
-  private async hydrateStore(forceRefresh = false): Promise<void> {
+  private async hydrateStore(
+    forceRefresh = false,
+    opts?: { full?: boolean },
+  ): Promise<void> {
     if (this.storeHydrated && !forceRefresh) return;
     if (typeof this.ctx.host.readStoreChain !== "function") {
       this.storeHydrated = true;
       return;
     }
+    if (this.hydrating) {
+      const inFlight = this.hydrating;
+      await inFlight;
+      if (this.closed) return;
+      if (!forceRefresh) return;
+      if (this.hydrating && this.hydrating !== inFlight) {
+        return this.hydrating;
+      }
+    }
+    const job = (this.hydrating = this.readHostStore(opts).finally(() => {
+      if (this.hydrating === job) this.hydrating = null;
+    }));
+    return job;
+  }
+
+  private async readHostStore(opts?: { full?: boolean }): Promise<void> {
     try {
+      const conditional = this.storeHydrated && !opts?.full;
       const res = (await this.ctx.host.readStoreChain(
         this.ctx.instanceId,
+        conditional
+          ? { knownLeaf: this.leaf, knownLength: this.chain.length }
+          : undefined,
       )) as {
         chain?: Record<string, unknown>[];
+        unchanged?: boolean;
         extras?: Record<string, unknown>[];
         file?: string | null;
         sessionId?: string | null;
@@ -2019,7 +2117,7 @@ export class AgyTransport implements KernelSession {
       if (trimmedString(res.file)) {
         this.storeFile = trimmedString(res.file);
       }
-      if (Array.isArray(res.chain)) {
+      if (!res.unchanged && Array.isArray(res.chain)) {
         // Accept host chain on first hydrate, or whenever host has entries we haven't seen.
         if (
           !this.storeHydrated ||
@@ -2034,23 +2132,87 @@ export class AgyTransport implements KernelSession {
             res.chain.some((e) => e.uuid === localLeaf) ||
             res.chain.length >= this.chain.length;
           if (hostHasLocalLeaf) {
-            this.chain = [...res.chain];
+            this.chain = res.chain.map(AgyTransport.stripToolUseResult);
+            this.compactMemoryChain();
+            this.cachedUsage = null;
+            this.cachedUsageKey = null;
           }
         }
       }
-      if (!this.storeHydrated) {
-        if (Array.isArray(res.extras) && res.extras.length > 0) {
+      if (!this.extrasHydrated) {
+        if (Array.isArray(res.extras)) {
           this.extras = [...res.extras];
-          this.applySyncMarkerFromExtras();
+          if (!this.syncBootstrapped) this.applySyncMarkerFromExtras();
         } else if (this.storeFile && existsSync(this.storeFile)) {
           this.scanFileForExtras(this.storeFile);
-          this.applySyncMarkerFromExtras();
+          if (!this.syncBootstrapped) this.applySyncMarkerFromExtras();
         }
+        this.extrasHydrated = true;
       }
       this.storeHydrated = true;
     } catch {
-      this.storeHydrated = true;
+      // Leave storeHydrated unchanged so later turns/rewinds can retry.
     }
+  }
+
+  private static stripToolUseResult(
+    entry: Record<string, unknown>,
+  ): Record<string, unknown> {
+    if (!("toolUseResult" in entry)) return entry;
+    const { toolUseResult: _dropped, ...slim } = entry;
+    return slim;
+  }
+
+  private static stubChainEntry(
+    entry: Record<string, unknown>,
+  ): Record<string, unknown> {
+    if (entry._agyStub === true) return entry;
+    const stub: Record<string, unknown> = { _agyStub: true };
+    if (typeof entry.uuid === "string") stub.uuid = entry.uuid;
+    if (typeof entry.type === "string") stub.type = entry.type;
+    if (typeof entry.subtype === "string") stub.subtype = entry.subtype;
+    if (entry.agyLocalOnly === true) stub.agyLocalOnly = true;
+    return stub;
+  }
+
+  private compactMemoryChain(): void {
+    let lastBoundary = -1;
+    for (let i = this.chain.length - 1; i >= 0; i--) {
+      const entry = this.chain[i];
+      if (entry.type === "system" && entry.subtype === "compact_boundary") {
+        lastBoundary = i;
+        break;
+      }
+    }
+    if (lastBoundary <= 0) return;
+    let changed = false;
+    for (let i = 0; i < lastBoundary; i++) {
+      const prev = this.chain[i];
+      const next = AgyTransport.stubChainEntry(prev);
+      if (next !== prev) {
+        this.chain[i] = next;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.cachedUsage = null;
+      this.cachedUsageKey = null;
+    }
+  }
+
+  private hasStubbedActiveChain(): boolean {
+    let start = 0;
+    for (let i = this.chain.length - 1; i >= 0; i--) {
+      const entry = this.chain[i];
+      if (entry.type === "system" && entry.subtype === "compact_boundary") {
+        start = i + 1;
+        break;
+      }
+    }
+    for (let i = start; i < this.chain.length; i++) {
+      if (this.chain[i]._agyStub === true) return true;
+    }
+    return false;
   }
 
   private sendHostStore(
@@ -2077,8 +2239,8 @@ export class AgyTransport implements KernelSession {
       uuid: entry.uuid ?? randomUUID(),
       timestamp: entry.timestamp ?? new Date().toISOString(),
     };
-    this.chain.push(full);
     this.sendHostStore(full, "append");
+    this.chain.push(AgyTransport.stripToolUseResult(full));
     return full;
   }
 
@@ -2095,6 +2257,13 @@ export class AgyTransport implements KernelSession {
     const at = this.chain.findIndex((e) => e.uuid === uuid);
     if (at < 0) return false;
     this.chain.splice(at);
+    // Rewinding past a compact_boundary exposes pre-compaction stubs in the
+    // active tail; force the next hydrateStore() to re-fetch full entries.
+    if (this.hasStubbedActiveChain()) {
+      this.storeHydrated = false;
+    }
+    this.cachedUsage = null;
+    this.cachedUsageKey = null;
     // `plugin_process_io.dart` unwraps `{ op, entry }` when `runner.ts` forwards
     // `op: "note"`, routing directly to `PluginClaudeTransport._handleStoreNote('rewindTo', ...)`.
     this.sendHostStore({ op: "rewindTo", entry: { uuid } }, "note");
@@ -2229,7 +2398,6 @@ export class AgyTransport implements KernelSession {
         return ok(this.computeContextUsage());
       }
       case "rewind_conversation": {
-        await this.hydrateStore();
         return ok(await this.rewind(request));
       }
       case "rewind_files":
@@ -2261,7 +2429,14 @@ export class AgyTransport implements KernelSession {
   // --- Turns -----------------------------------------------------------------
 
   private next(): void {
-    if (this.turn !== null || this.queue.length === 0 || this.closed) return;
+    if (
+      this.turn !== null ||
+      this.queue.length === 0 ||
+      this.closed ||
+      this.rewinding > 0
+    ) {
+      return;
+    }
     const message = this.queue.shift()!;
     void this.run(message);
   }
@@ -2283,6 +2458,7 @@ export class AgyTransport implements KernelSession {
     content: Record<string, unknown>[],
     opts: { localOnly?: boolean } = {},
   ): void {
+    if (this.turn?.uuid === uuid) this.turn.takenUp = true;
     const entry = this.storeAppend({
       type: "user",
       message: { role: "user", content },
@@ -2319,12 +2495,31 @@ export class AgyTransport implements KernelSession {
     return false;
   }
 
+  private canSteerLater(turn: ActiveTurn): boolean {
+    if (!this.hasBackgroundWork || this.hasRunningForegroundTool) return false;
+    this.readMainTranscriptSync();
+    if (
+      turn.bgReplyCompleted &&
+      this.mainTranscript.size >= 0 &&
+      this.mainTranscript.completedTextPlannerStep <
+        this.mainTranscript.lastStepIndex
+    ) {
+      turn.bgReplyCompleted = false;
+      turn.promptEmittedText = false;
+    }
+    if (!turn.bgReplyCompleted) {
+      this.flushCompletedPlannerBlock({ drain: false });
+    }
+    return turn.bgReplyCompleted && this.block === null;
+  }
+
   private steer(message: Record<string, unknown>): boolean {
     const turn = this.turn;
     const connection = this.connection;
     const session = this.agySession;
     const priority = message.priority;
-    if (priority !== "next" && priority !== "now") return false;
+    const isLater = priority === "later" || priority === undefined;
+    if (priority !== "next" && priority !== "now" && !isLater) return false;
     if (priority === "next" && this.hasRunningForegroundTool) return false;
     if (
       turn === null ||
@@ -2338,6 +2533,7 @@ export class AgyTransport implements KernelSession {
     ) {
       return false;
     }
+    if (isLater && !this.canSteerLater(turn)) return false;
     const uuid =
       typeof message.uuid === "string" ? message.uuid : randomUUID();
     const content = AgyTransport.contentOf(message);
@@ -2356,8 +2552,14 @@ export class AgyTransport implements KernelSession {
       this.queuedTurnDone.delete(uuid);
       void turn.done.promise.then(() => steeredDone.resolve());
     }
+    turn.bgReplyCompleted = false;
+    turn.promptEmittedText = false;
+    this.flushedTextPlannerStep = Math.max(
+      this.flushedTextPlannerStep,
+      this.mainTranscript.completedTextPlannerStep,
+    );
     turn.begun = new Date();
-    turn.prompt = connection.request(
+    const nextPrompt = connection.request(
       "session/prompt",
       {
         sessionId: session,
@@ -2365,11 +2567,15 @@ export class AgyTransport implements KernelSession {
       },
       { timeoutMs: 0 },
     );
+    // Avoid unhandledRejection if this steered prompt rejects before `run()`
+    // finishes awaiting the previous prompt; `run()` still observes it on await.
+    nextPrompt.catch(() => {});
+    turn.prompt = nextPrompt;
     return true;
   }
 
   private drainSteerableQueued(): void {
-    if (this.queue.length === 0 || this.hasRunningForegroundTool) return;
+    if (this.queue.length === 0) return;
     const next = this.queue[0];
     if (this.steer(next)) {
       this.queue.shift();
@@ -2387,14 +2593,36 @@ export class AgyTransport implements KernelSession {
       callerDone?.resolve();
     };
 
-    await this.hydrateStore(/* forceRefresh */ true);
-    if (this.closed) {
+    let touchedIdle = false;
+    let modeChanged = false;
+    const prevMode = this.mode;
+    const prevModeBeforePlan = this.modeBeforePlan;
+
+    const abortEarly = (): void => {
+      if (modeChanged) {
+        this.mode = prevMode;
+        this.modeBeforePlan = prevModeBeforePlan;
+      }
       this.turn = null;
+      if (!this.closed) {
+        this.emitStream({
+          type: "result",
+          subtype: "error_during_execution",
+          is_error: false,
+          duration_ms: Date.now() - turn.begun.getTime(),
+        });
+        this.emitStream({ type: "system", subtype: "session_state_changed", state: "idle" });
+      }
       resolveTurn();
-      return;
-    }
+      if (touchedIdle && !this.closed) this.idleSoon();
+      this.next();
+    };
+
+    await this.hydrateStore(/* forceRefresh */ true);
+    if (this.closed || turn.cancelled) return abortEarly();
 
     this.lastUsed = new Date();
+    touchedIdle = true;
     if (this.connection) {
       this.connection.transport.idle = false;
       this.connection.transport.touch?.();
@@ -2418,8 +2646,10 @@ export class AgyTransport implements KernelSession {
     const exitedPlanBySwarm = isSwarmSlash && this.mode === "plan";
     if (enteredPlanBySlash) {
       this.setLocalMode("plan");
+      modeChanged = true;
     } else if (exitedPlanBySwarm) {
       this.setLocalMode(this.modeBeforePlan ?? "default");
+      modeChanged = true;
     }
 
     const preCompactUsed = this.used;
@@ -2456,7 +2686,10 @@ export class AgyTransport implements KernelSession {
     const syncedBeforeTurn = this.synced;
     if (!isBarePlan) {
       await this.syncCredentials({ hasHistory: before.length > 0 });
+      if (this.closed || turn.cancelled) return abortEarly();
+      await this.ensureAvailableAccountForTurn({ hasHistory: before.length > 0 });
     }
+    if (this.closed || turn.cancelled) return abortEarly();
     this.takeUp(uuid, content, { localOnly: isBarePlan });
 
     if (enteredPlanBySlash || isBarePlan || exitedPlanBySwarm) {
@@ -2515,119 +2748,249 @@ export class AgyTransport implements KernelSession {
     let error: string | null = null;
     let stopReason: string | null = null;
     let preCheckpoints = 0;
-    let checkedAt = Date.now();
-    const watchdog = setInterval(() => {
-      const now = Date.now();
-      const slept =
-        now - checkedAt >
-        this.timings.checkEveryMs + this.timings.sleepToleranceMs;
-      checkedAt = now;
-      if (slept || turn.cancelled || this.isWaiting(turn)) {
-        turn.heard = new Date(now);
-        return;
-      }
-      const limit = this.hasActiveBackgroundAgents
-        ? this.timings.backgroundStallAfterMs
-        : this.timings.stallAfterMs;
-      if (now - turn.heard.getTime() < limit) return;
-      turn.stalled = true;
-      this.interrupt();
-      this.dropConnection();
-    }, this.timings.checkEveryMs);
+
+    const MAX_FAILOVER_ATTEMPTS = 16;
+    const triedAccounts = new Set<string>();
+    let refreshedExhausted = false;
+    let resumeMidTurn = false;
 
     try {
-      const session = await this.ensureSession();
-      await this.applyAcpMode();
-      preCheckpoints = (await this.readMainCheckpointsAsync()).length;
-      if (this.closed || this.connection === null) {
-        throw new AcpError(ACP_CLOSED_CODE, "Antigravity stopped");
-      }
+      for (let attempt = 0; ; attempt++) {
+        error = null;
+        stopReason = null;
+        try {
+          const session = await this.ensureSession();
+          if (this.closed || turn.cancelled) break;
+          await this.applyAcpMode();
+          preCheckpoints = (await this.readMainCheckpointsAsync()).length;
+          this.flushedTextPlannerStep = Math.max(
+            this.flushedTextPlannerStep,
+            this.mainTranscript.completedTextPlannerStep,
+          );
+          if (this.closed || turn.cancelled) break;
+          if (this.connection === null) {
+            throw new AcpError(ACP_CLOSED_CODE, "Antigravity stopped");
+          }
 
-      // Compute brief-change notes if rules/skills changed on a running session.
-      let briefNotes: string | null = null;
-      if (!this.ownPrompt) {
-        const nextSig = briefSignature(this.currentBrief);
-        if (this.toldBrief !== null && this.toldBriefSig !== nextSig) {
-          briefNotes = diffForeignBriefNotes(this.toldBrief, this.currentBrief);
-          this.toldBrief = this.currentBrief ?? { files: [], skills: [] };
-          this.toldBriefSig = nextSig;
-        }
-      }
+          // Compute brief-change notes if rules/skills changed on a running session.
+          let briefNotes: string | null = null;
+          if (!this.ownPrompt) {
+            const nextSig = briefSignature(this.currentBrief);
+            if (this.toldBrief !== null && this.toldBriefSig !== nextSig) {
+              briefNotes = diffForeignBriefNotes(this.toldBrief, this.currentBrief);
+              this.toldBrief = this.currentBrief ?? { files: [], skills: [] };
+              this.toldBriefSig = nextSig;
+            }
+          }
 
-      // Use host-provided `_handoff` (object from `PluginClaudeTransport` or plain
-      // string) when sync point wasn't reset by account switch/failed resume and
-      // matches our current `synced` marker; otherwise build it locally.
-      const hostHandoffReminder = handoffObj
-        ? nonEmptyString(handoffObj.reminder)
-        : nonEmptyString(rawHandoff);
-      const hostHandoffSynced = handoffObj
-        ? (trimmedString(handoffObj.syncedUuid) ?? null)
-        : undefined;
-      const syncWasReset = this.synced === null && syncedBeforeTurn !== null;
-      const hostSyncedMatches =
-        hostHandoffSynced === undefined || hostHandoffSynced === this.synced;
-      let handoff: string | null = null;
-      if (hostHandoffReminder && !syncWasReset && hostSyncedMatches) {
-        handoff = briefNotes
-          ? `<system-reminder>\n${briefNotes}\n</system-reminder>\n${hostHandoffReminder}`
-          : hostHandoffReminder;
-      } else {
-        const transcriptFile = this.writeHandoffTranscript(session, before);
-        const sessionFile =
-          (this.storeFile && existsSync(this.storeFile) ? this.storeFile : null) ??
-          trimmedString(handoffObj?.sessionFile);
-        handoff = buildHandoffReminder(before, {
-          syncedUuid: this.synced,
-          notes: briefNotes,
-          transcriptFile,
-          sessionFile,
-        });
-      }
-      if (handoff !== null) {
-        this.handedOff += agyTokens(handoff);
-      }
+          let handoff: string | null = null;
+          let promptContent: ReadonlyArray<Record<string, unknown>> = content;
+          if (resumeMidTurn) {
+            const currentHistory = this.chain.filter(
+              (e) => e.agyLocalOnly !== true,
+            );
+            const transcriptFile = this.writeHandoffTranscript(
+              session,
+              currentHistory,
+            );
+            const sessionFile =
+              (this.storeFile && existsSync(this.storeFile)
+                ? this.storeFile
+                : null) ?? trimmedString(handoffObj?.sessionFile);
+            const resumeNote =
+              "The previous account hit its quota limit mid-turn after the progress recorded above. Continue seamlessly from where it stopped to complete the user's request without repeating already completed steps or mentioning the account switch.";
+            const combinedNotes = briefNotes
+              ? `${briefNotes}\n\n${resumeNote}`
+              : resumeNote;
+            handoff = buildHandoffReminder(currentHistory, {
+              syncedUuid: null,
+              notes: combinedNotes,
+              transcriptFile,
+              sessionFile,
+            });
+            promptContent = [{ type: "text", text: "Continue." }];
+          } else {
+            // Use host-provided `_handoff` (object from `PluginClaudeTransport` or plain
+            // string) when sync point wasn't reset by account switch/failed resume and
+            // matches our current `synced` marker; otherwise build it locally.
+            const hostHandoffReminder = handoffObj
+              ? nonEmptyString(handoffObj.reminder)
+              : nonEmptyString(rawHandoff);
+            const hostHandoffSynced = handoffObj
+              ? (trimmedString(handoffObj.syncedUuid) ?? null)
+              : undefined;
+            const syncWasReset =
+              this.synced === null && syncedBeforeTurn !== null;
+            const hostSyncedMatches =
+              hostHandoffSynced === undefined ||
+              hostHandoffSynced === this.synced;
+            if (
+              attempt === 0 &&
+              hostHandoffReminder &&
+              !syncWasReset &&
+              hostSyncedMatches
+            ) {
+              handoff = briefNotes
+                ? `<system-reminder>\n${briefNotes}\n</system-reminder>\n${hostHandoffReminder}`
+                : hostHandoffReminder;
+            } else {
+              const transcriptFile = this.writeHandoffTranscript(
+                session,
+                before,
+              );
+              const sessionFile =
+                (this.storeFile && existsSync(this.storeFile)
+                  ? this.storeFile
+                  : null) ?? trimmedString(handoffObj?.sessionFile);
+              handoff = buildHandoffReminder(before, {
+                syncedUuid: this.synced,
+                notes: briefNotes,
+                transcriptFile,
+                sessionFile,
+              });
+            }
+          }
+          if (handoff !== null) {
+            this.handedOff += agyTokens(handoff);
+          }
 
-      turn.prompt = this.connection.request(
-        "session/prompt",
-        {
-          sessionId: session,
-          prompt: this.buildAcpPrompt(content, handoff),
-        },
-        { timeoutMs: 0 },
-      );
+          turn.prompt = this.connection.request(
+            "session/prompt",
+            {
+              sessionId: session,
+              prompt: this.buildAcpPrompt(promptContent, handoff),
+            },
+            { timeoutMs: 0 },
+          );
 
-      // Steered prompts replace `turn.prompt`; wait until the final one completes.
-      while (true) {
-        const prompt = turn.prompt!;
-        const response = await prompt;
-        this.applyUsage(response.usage);
-        if (prompt !== turn.prompt) continue;
-        stopReason =
-          typeof response.stopReason === "string" ? response.stopReason : null;
-        break;
-      }
-    } catch (caught) {
-      if (caught instanceof AgyUnavailable) {
-        error = caught.signIn
-          ? "Sign in to Antigravity in Plugins → Antigravity."
-          : caught.toString();
-      } else if (caught instanceof AcpError) {
-        error = turn.stalled
-          ? "Antigravity stopped answering, and was restarted."
-          : caught.closed && turn.cancelled
-            ? null
-            : saidError(caught.message, caught.data);
-        if (caught.closed || (error !== null && isAgySignInRequired(error))) {
-          this.dropConnection();
-        }
-      } else {
-        error = caught instanceof Error ? caught.message : String(caught);
-        if (isAgySignInRequired(error)) {
-          this.dropConnection();
+          // Steered prompts replace `turn.prompt`; wait until the final one completes.
+          while (true) {
+            const prompt = turn.prompt!;
+            const response = await prompt;
+            this.applyUsage(response.usage);
+            if (prompt !== turn.prompt) continue;
+            stopReason =
+              typeof response.stopReason === "string"
+                ? response.stopReason
+                : null;
+            break;
+          }
+          break;
+        } catch (caught) {
+          if (caught instanceof AgyUnavailable) {
+            error = caught.signIn
+              ? "Sign in to Antigravity in Plugins → Antigravity."
+              : caught.toString();
+          } else if (caught instanceof AcpError) {
+            error =
+              caught.closed && turn.cancelled
+                ? null
+                : saidError(caught.message, caught.data);
+            if (
+              caught.closed ||
+              (error !== null && isAgySignInRequired(error))
+            ) {
+              this.dropConnection();
+            }
+          } else {
+            error = caught instanceof Error ? caught.message : String(caught);
+            if (isAgySignInRequired(error)) {
+              this.dropConnection();
+            }
+          }
+
+          if (turn.cancelled) {
+            error = null;
+            break;
+          }
+
+          const canFailover =
+            error !== null &&
+            !turn.cancelled &&
+            !this.closed &&
+            !this.runtime.isApiKeyMode &&
+            typeof this.runtime.failoverAccount === "function" &&
+            attempt < MAX_FAILOVER_ATTEMPTS;
+          const classified = canFailover
+            ? classifyAgyFailoverError(error!, {
+                data: caught instanceof AcpError ? caught.data : undefined,
+                code: caught instanceof AcpError ? caught.code : undefined,
+                signInRequired:
+                  caught instanceof AgyUnavailable ? caught.signIn : undefined,
+              })
+            : null;
+          if (!classified) break;
+
+          await this.drainNotifications();
+          if (this.closed || turn.cancelled) {
+            if (turn.cancelled) error = null;
+            break;
+          }
+          this.closeOpen();
+          const hadPartialProgress = turn.emittedText || turn.calls.size > 0;
+          if (hadPartialProgress) {
+            this.settleCalls(
+              true,
+              "Account quota limit reached; switching account to continue.",
+            );
+          }
+
+          let failover: AgyAccountFailoverResult;
+          try {
+            failover = await this.runtime.failoverAccount!({
+              sessionId: this.sessionId,
+              model: this.model,
+              reason: classified.kind,
+              error: error!,
+              resetUntilMs: classified.resetUntilMs,
+              failedFingerprint: this.credentialFingerprint,
+              exclude: [...triedAccounts],
+              refreshExhausted: !refreshedExhausted,
+            });
+            if (failover.reason === "no_available_account") {
+              refreshedExhausted = true;
+            }
+          } catch {
+            if (turn.cancelled) error = null;
+            break;
+          }
+          if (failover.fromAccountId) {
+            triedAccounts.add(failover.fromAccountId);
+          }
+          if (failover.switched) {
+            if (hadPartialProgress) resumeMidTurn = true;
+            this.applyAccountSwitch({
+              toAccount: failover.toAccount,
+              fromAccount: failover.fromAccount,
+              toFingerprint: failover.toFingerprint,
+              hasHistory: true,
+            });
+            if (this.closed || turn.cancelled) {
+              if (turn.cancelled) error = null;
+              break;
+            }
+            continue;
+          }
+          if (this.closed || turn.cancelled) {
+            if (turn.cancelled) error = null;
+            break;
+          }
+
+          if (
+            failover.reason === "no_available_account" &&
+            triedAccounts.size > 1 &&
+            failover.nextRecoveryMs
+          ) {
+            const resetAt = new Date(failover.nextRecoveryMs).toLocaleTimeString(
+              [],
+              { hour: "2-digit", minute: "2-digit" },
+            );
+            error = `All enabled Antigravity accounts are out of quota (next reset around ${resetAt}): ${error}`;
+          }
+          break;
         }
       }
     } finally {
-      clearInterval(watchdog);
       if (isCompact) {
         this.emitStream({
           type: "system",
@@ -2712,7 +3075,7 @@ export class AgyTransport implements KernelSession {
             reasoning_tokens: 0,
           }
         : {
-            input_tokens: turn.inputTokens ?? this.used ?? 0,
+            input_tokens: turn.inputTokens ?? 0,
             output_tokens: turn.outputTokens ?? 0,
             cache_read_input_tokens: turn.cacheRead,
             cache_creation_input_tokens: turn.cacheWrite,
@@ -2907,6 +3270,7 @@ export class AgyTransport implements KernelSession {
     }
     if (await this.mainTranscript.syncFromFileAsync(filePath, st)) {
       this.claimedTranscriptSteps.clear();
+      this.flushedTextPlannerStep = -1;
     }
   }
 
@@ -2921,6 +3285,7 @@ export class AgyTransport implements KernelSession {
     if (!filePath) return [];
     if (this.mainTranscript.syncFromFile(filePath)) {
       this.claimedTranscriptSteps.clear();
+      this.flushedTextPlannerStep = -1;
     }
     return this.mainTranscript.effectiveEntries();
   }
@@ -2986,6 +3351,7 @@ export class AgyTransport implements KernelSession {
         isCompactSummary: true,
         isVisibleInTranscriptOnly: true,
       });
+      this.compactMemoryChain();
     }
 
     const compactMeta: Record<string, unknown> = { trigger };
@@ -3013,34 +3379,29 @@ export class AgyTransport implements KernelSession {
     }
   }
 
-  // --- Watchdog & interrupt --------------------------------------------------
+  // --- Interrupt & MCP abort -------------------------------------------------
 
-  private isWaiting(turn: ActiveTurn): boolean {
-    if (this.asked.size > 0 || this.mcpOpen > 0) return true;
-    for (const bg of this.bgCommands.values()) {
-      if (!bg.isDaemon) return true;
+  private abortInFlightMcp(): void {
+    for (const controller of [...this.mcpAborts]) {
+      try {
+        controller.abort();
+      } catch {
+        // Ignore abort errors.
+      }
     }
-    for (const id of turn.calls) {
-      const call = this.calls.get(id);
-      if (!call || !call.acp.running) continue;
-      if (!(this.bgCommands.get(call.claudeId)?.isDaemon ?? false)) return true;
-    }
-    return false;
+    this.mcpAborts.clear();
   }
 
-  private get hasActiveBackgroundAgents(): boolean {
-    return (
-      this.activeSubagentTasks.size > 0 ||
-      Boolean(this.swarm?.hasActiveWorkers)
-    );
+  private mcpTimeoutFor(server: string): number {
+    if (this.hasExplicitMcpTimeout) return this.timings.mcpRequestTimeoutMs;
+    if (server === "remote") {
+      return Math.max(this.timings.mcpRequestTimeoutMs, 11 * 60 * 1000);
+    }
+    return this.timings.mcpRequestTimeoutMs;
   }
 
   private get hasBackgroundWork(): boolean {
     return this.bgCommands.size > 0 || this.activeSubagentTasks.size > 0;
-  }
-
-  private noteBackgroundActivity(): void {
-    if (this.turn) this.turn.heard = new Date();
   }
 
   private interrupt(): void {
@@ -3052,7 +3413,10 @@ export class AgyTransport implements KernelSession {
       deferred.resolve(null);
     }
     this.asked.clear();
-    if (this.agySession !== null) {
+    this.abortInFlightMcp();
+    if (!this.open && this.starting !== null) {
+      this.dropConnection();
+    } else if (this.agySession !== null) {
       this.connection?.notify("session/cancel", { sessionId: this.agySession });
     }
     setTimeout(() => {
@@ -3071,24 +3435,59 @@ export class AgyTransport implements KernelSession {
     this.blockIdleTimer = setTimeout(() => {
       this.blockIdleTimer = null;
       if (!this.closed && this.block !== null && this.hasBackgroundWork) {
+        const wasText = this.block.kind === "text";
         this.closeOpen();
+        if (wasText && this.turn && !this.hasRunningForegroundTool) {
+          this.readMainTranscriptSync();
+          this.flushCompletedPlannerBlock({ drain: false });
+          if (!this.turn.bgReplyCompleted && this.mainTranscript.size < 0) {
+            this.turn.bgReplyCompleted = true;
+          }
+          if (this.turn.bgReplyCompleted) {
+            this.drainSteerableQueued();
+          }
+        }
       }
     }, this.timings.bgBlockIdleFlushDelayMs);
   }
 
-  private flushCompletedPlannerBlock(): void {
-    const block = this.block;
-    if (block === null || block.kind !== "text" || !this.hasBackgroundWork) {
-      return;
-    }
+  private flushCompletedPlannerBlock(
+    opts: { drain?: boolean } = {},
+  ): void {
+    const turn = this.turn;
+    if (!this.hasBackgroundWork || turn === null) return;
     const step = this.mainTranscript.completedTextPlannerStep;
     const content = this.mainTranscript.completedTextPlannerContent;
-    if (step <= this.flushedTextPlannerStep || content === null) return;
-    const buffered = block.text.trim();
-    if (!buffered) return;
-    if (content.trim() === buffered || content.includes(buffered)) {
+    if (
+      this.mainTranscript.size >= 0 &&
+      step < this.mainTranscript.lastStepIndex
+    ) {
+      if (turn.bgReplyCompleted) {
+        turn.bgReplyCompleted = false;
+        turn.promptEmittedText = false;
+      }
+      return;
+    }
+    if (step <= this.flushedTextPlannerStep || content === null) {
+      return;
+    }
+    const block = this.block;
+    if (block !== null) {
+      if (block.kind !== "text") return;
+      const buffered = block.text.trim();
+      if (!buffered) return;
+      if (content.trim() !== buffered && !content.includes(buffered)) return;
       this.flushedTextPlannerStep = step;
       this.closeOpen();
+    } else {
+      if (!turn.promptEmittedText) return;
+      this.flushedTextPlannerStep = step;
+    }
+    if (!this.hasRunningForegroundTool) {
+      turn.bgReplyCompleted = true;
+      if (opts.drain !== false) {
+        this.drainSteerableQueued();
+      }
     }
   }
 
@@ -3347,7 +3746,6 @@ export class AgyTransport implements KernelSession {
         toolUses: 0,
         tokens: 0,
       });
-      this.noteBackgroundActivity();
       this.emitStream({
         type: "system",
         subtype: "task_started",
@@ -3359,6 +3757,7 @@ export class AgyTransport implements KernelSession {
       });
     }
     this.watchSubagentTranscript(call.claudeId, convId);
+    this.ensureBgCommandPolling();
     this.scheduleBgBlockIdleFlush();
   }
 
@@ -3370,7 +3769,10 @@ export class AgyTransport implements KernelSession {
     const state = this.activeSubagentTasks.get(toolUseId);
     if (!state) return;
     this.activeSubagentTasks.delete(toolUseId);
-    this.noteBackgroundActivity();
+    if (this.turn && status !== "stopped" && this.hasBackgroundWork) {
+      this.turn.bgReplyCompleted = false;
+      this.turn.promptEmittedText = false;
+    }
     const text = summary && summary.length > 0 ? summary : state.lastReply;
     const event: Record<string, unknown> = {
       type: "system",
@@ -3387,13 +3789,14 @@ export class AgyTransport implements KernelSession {
       event.usage = usage;
     }
     this.emitStream(event);
+    this.ensureBgCommandPolling();
   }
 
   private ensureBgCommandPolling(): void {
     const hasRunningBash = [...this.calls.values()].some(
       (c) => c.told && !c.done && c.parentToolUseId === null && c.name === "Bash",
     );
-    if (!hasRunningBash && this.bgCommands.size === 0) {
+    if (!hasRunningBash && !this.hasBackgroundWork) {
       if (this.bgPollTimer !== null) {
         clearInterval(this.bgPollTimer);
         this.bgPollTimer = null;
@@ -3418,7 +3821,7 @@ export class AgyTransport implements KernelSession {
     const runningBash = [...this.calls.values()].filter(
       (c) => c.told && !c.done && c.parentToolUseId === null && c.name === "Bash",
     );
-    if (runningBash.length === 0) {
+    if (runningBash.length === 0 && !this.hasBackgroundWork) {
       if (this.bgPollTimer !== null) {
         clearInterval(this.bgPollTimer);
         this.bgPollTimer = null;
@@ -3490,7 +3893,6 @@ export class AgyTransport implements KernelSession {
       isDaemon: call.acp.input.IsDaemon === true,
     };
     this.bgCommands.set(call.claudeId, bg);
-    this.noteBackgroundActivity();
     if (agyTaskId !== null) this.agyBgTaskIdToCall.set(agyTaskId, call.claudeId);
     if (!call.done && !call.bgResultSent) {
       call.bgResultSent = true;
@@ -3539,7 +3941,15 @@ export class AgyTransport implements KernelSession {
     const bg = this.bgCommands.get(toolUseId);
     if (!bg) return;
     this.bgCommands.delete(toolUseId);
-    this.noteBackgroundActivity();
+    if (
+      this.turn &&
+      !bg.isDaemon &&
+      status !== "stopped" &&
+      this.hasBackgroundWork
+    ) {
+      this.turn.bgReplyCompleted = false;
+      this.turn.promptEmittedText = false;
+    }
     if (bg.agyTaskId !== null) this.agyBgTaskIdToCall.delete(bg.agyTaskId);
     const event: Record<string, unknown> = {
       type: "system",
@@ -3594,11 +4004,9 @@ export class AgyTransport implements KernelSession {
       },
       onBytesRead: (bytes) => {
         this._subagentBytesReadCount += bytes;
-        if (bytes > 0) this.noteBackgroundActivity();
       },
       onUsage: (entries) => {
         if (this.closed) return;
-        if (entries.length > 0) this.noteBackgroundActivity();
         const state = this.activeSubagentTasks.get(toolUseId);
         for (const entry of entries) {
           this.emitSubagentUsage({
@@ -3617,7 +4025,6 @@ export class AgyTransport implements KernelSession {
         isWorking: boolean,
       ) => {
         if (this.closed) return;
-        this.noteBackgroundActivity();
         this.emitStream({
           type: "system",
           subtype: "subagent_transcript",
@@ -3739,11 +4146,7 @@ export class AgyTransport implements KernelSession {
       pollIntervalMs: this.timings.swarmPollIntervalMs,
       onSnapshot: (snapshot) => {
         if (this.closed) return;
-        const hadSwarm = this.swarm !== null;
         this.swarm = snapshot;
-        if (hadSwarm || snapshot.hasActiveWorkers) {
-          this.noteBackgroundActivity();
-        }
         this.emitStream({
           type: "system",
           subtype: "swarm_update",
@@ -3756,7 +4159,6 @@ export class AgyTransport implements KernelSession {
       },
       onWorkerUsage: (events) => {
         if (this.closed) return;
-        if (events.length > 0) this.noteBackgroundActivity();
         for (const event of events) {
           this.emitSubagentUsage({
             source: "swarm",
@@ -3821,7 +4223,21 @@ export class AgyTransport implements KernelSession {
 
   // --- Rewind ----------------------------------------------------------------
 
-  private async rewind(
+  private rewind(
+    request: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const run =
+      this.rewinding === 0
+        ? this.performRewind(request)
+        : this.rewindChain.then(
+            () => this.performRewind(request),
+            () => this.performRewind(request),
+          );
+    this.rewindChain = run.catch(() => {});
+    return run;
+  }
+
+  private async performRewind(
     request: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     const target =
@@ -3829,27 +4245,125 @@ export class AgyTransport implements KernelSession {
         ? request.target_message_uuid
         : null;
     if (!target) return { rewound: false, error: "No message given" };
-    if (this.turn !== null) {
-      if (request.interrupt_if_running !== true) {
-        return { rewound: false, error: "A turn is running" };
+    this.rewinding++;
+    try {
+      const dropQueueFrom = (index: number): void => {
+        for (const m of this.queue.splice(index)) {
+          if (typeof m.uuid === "string") {
+            this.queuedTurnDone.get(m.uuid)?.resolve();
+            this.queuedTurnDone.delete(m.uuid);
+            this.emitStream({
+              type: "command_lifecycle",
+              command_uuid: m.uuid,
+              state: "cancelled",
+            });
+          }
+        }
+      };
+      const qIdx = this.queue.findIndex((m) => m.uuid === target);
+      if (qIdx >= 0) {
+        dropQueueFrom(qIdx);
+        return { rewound: true };
       }
-      const active = this.turn;
-      this.interrupt();
-      await active.done.promise;
+      if (this.turn !== null) {
+        if (request.interrupt_if_running !== true) {
+          return { rewound: false, error: "A turn is running" };
+        }
+        dropQueueFrom(0);
+        const active = this.turn;
+        this.interrupt();
+        await active.done.promise;
+        if (active.uuid === target && !active.takenUp) return { rewound: true };
+      }
+      if (!this.storeRewindTo(target)) {
+        await this.hydrateStore(/* forceRefresh */ true, { full: true });
+        if (!this.storeRewindTo(target)) {
+          return { rewound: false, error: `Message not found: ${target}` };
+        }
+      }
+      if (this.synced !== null && !this.onChain(this.synced)) {
+        this.synced = null;
+        this.agySession = null;
+        this.handedOff = 0;
+        this.used = null;
+        this.syncBootstrapped = true;
+      }
+      return { rewound: true };
+    } finally {
+      this.rewinding--;
+      this.next();
     }
-    if (!this.storeRewindTo(target)) {
-      return { rewound: false, error: `Message not found: ${target}` };
-    }
-    if (this.synced !== null && !this.onChain(this.synced)) {
-      this.synced = null;
-      this.agySession = null;
-      this.handedOff = 0;
-      this.used = null;
-    }
-    return { rewound: true };
   }
 
   // --- Credential sync & account switch --------------------------------------
+
+  private applyAccountSwitch(opts: {
+    toAccount: string | null;
+    fromAccount?: string | null;
+    toFingerprint?: string | null;
+    hasHistory: boolean;
+  }): void {
+    if (opts.toFingerprint) {
+      this.credentialFingerprint = opts.toFingerprint;
+    }
+    if (this.hasActiveConnection) this.dropConnection();
+    this.agySession = null;
+    this.synced = null;
+    this.syncBootstrapped = true;
+    this.handedOff = 0;
+    this.used = null;
+    if (!opts.hasHistory || this.closed) return;
+    const account = trimmedString(opts.toAccount);
+    const fromAccount = trimmedString(opts.fromAccount);
+    const masked = account ? maskEmail(account) : null;
+    const maskedFrom = fromAccount ? maskEmail(fromAccount) : null;
+    const entry = this.storeAppend({
+      type: "system",
+      subtype: "account_switch",
+      kernel: KERNEL_ID_LEGACY,
+      ...(masked !== null ? { account: masked } : {}),
+      ...(maskedFrom !== null ? { from_account: maskedFrom } : {}),
+    });
+    this.emitStream({
+      type: "system",
+      subtype: "account_switch",
+      kernel: KERNEL_ID_LEGACY,
+      ...(masked !== null ? { account: masked } : {}),
+      ...(maskedFrom !== null ? { from_account: maskedFrom } : {}),
+      uuid: typeof entry.uuid === "string" ? entry.uuid : randomUUID(),
+    });
+  }
+
+  private async ensureAvailableAccountForTurn(opts: {
+    hasHistory: boolean;
+  }): Promise<void> {
+    if (
+      this.runtime.isApiKeyMode ||
+      typeof this.runtime.ensureTurnAccount !== "function"
+    ) {
+      return;
+    }
+    let result: AgyAccountFailoverResult;
+    try {
+      result = await this.runtime.ensureTurnAccount({
+        sessionId: this.sessionId,
+        model: this.model,
+      });
+    } catch {
+      return;
+    }
+    if (result.toFingerprint && !result.switched) {
+      this.credentialFingerprint ??= result.toFingerprint;
+      return;
+    }
+    if (!result.switched) return;
+    this.applyAccountSwitch({
+      toAccount: result.toAccount,
+      fromAccount: result.fromAccount,
+      toFingerprint: result.toFingerprint,
+      hasHistory: opts.hasHistory,
+    });
+  }
 
   private async syncCredentials(opts: { hasHistory: boolean }): Promise<void> {
     if (typeof this.runtime.syncCredentials !== "function") return;
@@ -3871,25 +4385,14 @@ export class AgyTransport implements KernelSession {
     const changed = Boolean(result.changed) || fingerprintSwitched;
     const switched = Boolean(result.switched) || fingerprintSwitched;
     if (!changed) return;
-    if (this.hasActiveConnection) this.dropConnection();
-    if (!switched) return;
-    this.agySession = null;
-    this.synced = null;
-    if (!opts.hasHistory) return;
-    const account = trimmedString(result.account);
-    const masked = account ? maskEmail(account) : null;
-    const entry = this.storeAppend({
-      type: "system",
-      subtype: "account_switch",
-      kernel: KERNEL_ID_LEGACY,
-      ...(masked !== null ? { account: masked } : {}),
-    });
-    this.emitStream({
-      type: "system",
-      subtype: "account_switch",
-      kernel: KERNEL_ID_LEGACY,
-      ...(masked !== null ? { account: masked } : {}),
-      uuid: typeof entry.uuid === "string" ? entry.uuid : randomUUID(),
+    if (!switched) {
+      if (this.hasActiveConnection) this.dropConnection();
+      return;
+    }
+    this.applyAccountSwitch({
+      toAccount: trimmedString(result.account),
+      toFingerprint: nextFingerprint,
+      hasHistory: opts.hasHistory,
     });
   }
 
@@ -3943,12 +4446,25 @@ export class AgyTransport implements KernelSession {
   }
 
   private async startSession(): Promise<string> {
+    const startAborted = (): boolean =>
+      this.closed || Boolean(this.turn?.cancelled);
+    const abortStart = (transport?: AgyAcpTransport): never => {
+      if (transport) {
+        void transport.close();
+      } else {
+        this.dropConnection();
+      }
+      throw new AcpError(ACP_CLOSED_CODE, "Antigravity cancelled");
+    };
+
+    if (startAborted()) abortStart();
     this.dropConnection();
     this.lastUsed = new Date();
     this.evictIfNeeded();
     this.processBornAt = new Date();
 
     const transport = await this.runtime.start(this.cwd);
+    if (startAborted()) abortStart(transport);
     const connection = new AgyTransportConnection(transport, {
       onRequest: (method, params) => this.agentRequest(method, params),
       onNotification: (method, params) =>
@@ -3960,6 +4476,7 @@ export class AgyTransport implements KernelSession {
     });
 
     await connection.request("initialize", AGY_HELLO, { timeoutMs: 60_000 });
+    if (startAborted() || this.connection !== connection) abortStart();
     const base: Record<string, unknown> = {
       cwd: this.cwd,
       mcpServers: this.resolveMcpServers(),
@@ -3977,6 +4494,7 @@ export class AgyTransport implements KernelSession {
           { ...base, sessionId: this.agySession },
           { timeoutMs: 60_000 },
         );
+        if (startAborted() || this.connection !== connection) abortStart();
         sessionInfo = resumedInfo;
         this.updateCommands(resumedInfo);
         resumed = true;
@@ -3987,6 +4505,7 @@ export class AgyTransport implements KernelSession {
         ) {
           throw err;
         }
+        if (startAborted() || this.connection !== connection) abortStart();
         // Session gone or another account's: fall back to session/new with full handoff.
       }
     }
@@ -4004,6 +4523,7 @@ export class AgyTransport implements KernelSession {
         },
         { timeoutMs: 60_000 },
       );
+      if (startAborted() || this.connection !== connection) abortStart();
       sessionInfo = started;
       this.agySession = nonEmptyString(started.sessionId);
       this.synced = null;
@@ -4022,11 +4542,28 @@ export class AgyTransport implements KernelSession {
       AgyTransport.acpModeFromSession(sessionInfo) ??
       this.currentAcpMode ??
       "default";
+    if (sessionInfo && this.model === null) {
+      const options = Array.isArray(sessionInfo.configOptions)
+        ? sessionInfo.configOptions
+        : [];
+      for (const raw of options) {
+        if (!isRecord(raw)) continue;
+        if ((raw.id ?? raw.configId) !== "model") continue;
+        const val = trimmedString(raw.currentValue ?? raw.value);
+        if (val && val !== "default") {
+          this.model = val;
+          break;
+        }
+      }
+    }
     this.open = true;
     this.watchSwarm();
     await this.applyOption("model", this.model);
+    if (startAborted() || this.connection !== connection) abortStart();
     await this.applyOption("thought_level", this.effort);
+    if (startAborted() || this.connection !== connection) abortStart();
     await this.applyAcpMode();
+    if (startAborted() || this.connection !== connection) abortStart();
     return this.agySession!;
   }
 
@@ -4175,18 +4712,24 @@ export class AgyTransport implements KernelSession {
   // --- MCP servers -----------------------------------------------------------
 
   private resolveMcpServers(): Record<string, unknown>[] {
-    const out: Record<string, unknown>[] = formatAcpMcpServers(
-      this.hostMcpServers,
+    // Always proxy SDK MCP servers (e.g. `baocode`, which serves
+    // `generate_image` and `browser_screenshot`) through our local loopback
+    // endpoint even when the host also supplied an HTTP entry in
+    // `hostMcpServers`: `agy acp` strips MCP image blocks from its
+    // `tool_call_update` payloads (offloading them to brain/ files), so we
+    // must observe each `tools/call` reply via `noteMcpResult`.
+    const sdkSet = new Set(
+      this.sdkServers.filter(
+        (name): name is string => typeof name === "string" && name.length > 0,
+      ),
     );
-    const providedNames = new Set<string>(
-      this.hostMcpServers.map((server) => server.name),
+    const passThrough = this.hostMcpServers.filter(
+      (server) => !sdkSet.has(server.name),
     );
+    const out: Record<string, unknown>[] = formatAcpMcpServers(passThrough);
 
-    // For any SDK server not already given an HTTP endpoint by the host, start
-    // a local loopback HTTP bridge forwarding via `host.mcpCall` or `mcp_message`.
     const existingLocal = new Map(this.localEndpoints.map((e) => [e.name, e]));
-    for (const name of this.sdkServers) {
-      if (providedNames.has(name)) continue;
+    for (const name of sdkSet) {
       let endpoint = existingLocal.get(name);
       if (!endpoint) {
         endpoint = startLocalMcpEndpoint(name, (msg) =>
@@ -4204,65 +4747,358 @@ export class AgyTransport implements KernelSession {
     server: string,
     message: Record<string, unknown>,
   ): Promise<Record<string, unknown> | null> {
-    this.mcpOpen++;
-    try {
-      let answer: Record<string, unknown> | null = null;
-      if (typeof this.ctx.host.mcpCall === "function") {
-        answer =
-          (await this.ctx.host.mcpCall(server, message, this.ctx.instanceId)) ??
-          null;
+    const matchedCall = this.matchMcpCall(server, message, true);
+    const forwarded = this.withToolUseMeta(message, matchedCall);
+    const mcpTimeoutMs = this.mcpTimeoutFor(server);
+    let answer: Record<string, unknown> | null = null;
+    if (typeof this.ctx.host.mcpCall === "function") {
+      answer =
+        (await this.raceMcpWithAbort(
+          server,
+          mcpTimeoutMs,
+          this.ctx.host.mcpCall(server, forwarded, this.ctx.instanceId),
+        )) ?? null;
+    } else {
+      const hostEntry = this.hostMcpServers.find((s) => s.name === server);
+      if (hostEntry) {
+        answer = await this.forwardHostMcpHttp(
+          hostEntry,
+          forwarded,
+          mcpTimeoutMs,
+        );
       } else {
-        const response = await this.kernel.request(
-          "mcp_message",
-          { server_name: server, message },
-          60 * 60 * 1000,
+        const response = await this.raceMcpWithAbort(
+          server,
+          mcpTimeoutMs,
+          this.kernel.request(
+            "mcp_message",
+            { server_name: server, message: forwarded },
+            mcpTimeoutMs,
+          ),
         );
         if (!("id" in message)) return null;
-        answer = isRecord(response.mcp_response) ? response.mcp_response : null;
+        answer = isRecord(response.mcp_response)
+          ? response.mcp_response
+          : null;
       }
-      if (!("id" in message)) return null;
-      this.noteMcpResult(server, message, answer);
-      return answer;
-    } finally {
-      this.mcpOpen--;
     }
+    if (!("id" in message)) return null;
+    this.noteMcpResult(server, message, answer, matchedCall);
+    return answer;
+  }
+
+  private async raceMcpWithAbort<T>(
+    server: string,
+    timeoutMs: number,
+    work: Promise<T>,
+  ): Promise<T> {
+    const controller = new AbortController();
+    this.mcpAborts.add(controller);
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Prevent unhandled rejections if the underlying promise rejects after timeout/cancel.
+    work.catch(() => {});
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        const onAbort = (): void => {
+          reject(
+            new Error(
+              timedOut
+                ? `MCP server "${server}" timed out after ${timeoutMs}ms`
+                : `MCP request to "${server}" was cancelled`,
+            ),
+          );
+        };
+        if (controller.signal.aborted) {
+          onAbort();
+          return;
+        }
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+        if (timeoutMs > 0) {
+          timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, timeoutMs);
+          timer.unref?.();
+        }
+        work.then(
+          (val) => {
+            controller.signal.removeEventListener("abort", onAbort);
+            resolve(val);
+          },
+          (err) => {
+            controller.signal.removeEventListener("abort", onAbort);
+            reject(err);
+          },
+        );
+      });
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.mcpAborts.delete(controller);
+    }
+  }
+
+  private async forwardHostMcpHttp(
+    server: McpHttpServerConfig,
+    message: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<Record<string, unknown> | null> {
+    const controller = new AbortController();
+    this.mcpAborts.add(controller);
+    let timedOutPhase: "request" | "body" | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const armTimer = (ms: number, phase: "request" | "body"): void => {
+      if (timer !== undefined) clearTimeout(timer);
+      if (ms > 0) {
+        timer = setTimeout(() => {
+          timedOutPhase = phase;
+          controller.abort();
+        }, ms);
+        timer.unref?.();
+      }
+    };
+    const bodyTimeoutMs =
+      timeoutMs > 0
+        ? Math.min(this.timings.mcpBodyTimeoutMs, timeoutMs)
+        : this.timings.mcpBodyTimeoutMs;
+    armTimer(timeoutMs, "request");
+    try {
+      const response = await fetch(server.url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(server.headers ?? {}),
+        },
+        body: JSON.stringify(message),
+        signal: controller.signal,
+      });
+      if (response.status === 202 || response.status === 204) {
+        void response.body?.cancel().catch(() => {});
+        return null;
+      }
+      armTimer(bodyTimeoutMs, "body");
+      const text = await response.text();
+      if (!text.trim()) return null;
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        return isRecord(parsed) ? parsed : null;
+      } catch {
+        return null;
+      }
+    } catch (error) {
+      if (timedOutPhase === "request") {
+        throw new Error(
+          `MCP server "${server.name}" timed out after ${timeoutMs}ms`,
+        );
+      }
+      if (timedOutPhase === "body") {
+        throw new Error(
+          `MCP server "${server.name}" response body timed out after ${bodyTimeoutMs}ms`,
+        );
+      }
+      if (controller.signal.aborted) {
+        throw new Error(`MCP request to "${server.name}" was cancelled`);
+      }
+      throw error;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.mcpAborts.delete(controller);
+    }
+  }
+
+  private withToolUseMeta(
+    message: Record<string, unknown>,
+    call: TrackedCall | null,
+  ): Record<string, unknown> {
+    if (call === null || message.method !== "tools/call") return message;
+    const params = asRecord(message.params);
+    const meta = asRecord(params._meta);
+    if (typeof meta["claudecode/toolUseId"] === "string") return message;
+    return {
+      ...message,
+      params: {
+        ...params,
+        _meta: {
+          ...meta,
+          "claudecode/toolUseId": call.claudeId,
+        },
+      },
+    };
+  }
+
+  private isMainSessionMcpCall(message: Record<string, unknown>): boolean {
+    if (message.method !== "tools/call") return false;
+    const params = asRecord(message.params);
+    const meta = asRecord(params._meta);
+    const conversation = meta["antigravity.google/conversation_id"];
+    if (
+      conversation !== undefined &&
+      conversation !== null &&
+      conversation !== this.agySession
+    ) {
+      return false;
+    }
+    return typeof params.name === "string" && params.name.length > 0;
+  }
+
+  private matchMcpCall(
+    server: string,
+    message: Record<string, unknown>,
+    reserve: boolean,
+  ): TrackedCall | null {
+    if (!this.isMainSessionMcpCall(message)) return null;
+    const params = asRecord(message.params);
+    const name = `mcp__${server}__${params.name}`;
+    const argsKey = isRecord(params.arguments)
+      ? stableCanonicalJson(params.arguments)
+      : null;
+    let firstByName: TrackedCall | null = null;
+    for (const c of this.calls.values()) {
+      if (
+        !c.told ||
+        c.done ||
+        c.parentToolUseId !== null ||
+        c.mcpResult !== null ||
+        c.name !== name
+      ) {
+        continue;
+      }
+      if (reserve && c.mcpMatched) continue;
+      if (argsKey !== null && stableCanonicalJson(c.input) === argsKey) {
+        if (reserve) c.mcpMatched = true;
+        return c;
+      }
+      if (firstByName === null) firstByName = c;
+    }
+    if (firstByName !== null && reserve) firstByName.mcpMatched = true;
+    return firstByName;
   }
 
   private noteMcpResult(
     server: string,
     message: Record<string, unknown>,
     answer: Record<string, unknown> | null,
+    matchedCall: TrackedCall | null = null,
   ): void {
-    if (message.method !== "tools/call") return;
+    if (!this.isMainSessionMcpCall(message)) return;
     if (!answer || !isRecord(answer.result)) return;
-    const params = asRecord(message.params);
-    const meta = asRecord(params._meta);
-    const conversation = meta["antigravity.google/conversation_id"];
-    if (conversation !== undefined && conversation !== null && conversation !== this.agySession) {
+    if (
+      matchedCall !== null &&
+      !matchedCall.done &&
+      matchedCall.mcpResult === null
+    ) {
+      matchedCall.mcpResult = answer.result;
       return;
     }
+    const call = this.matchMcpCall(server, message, false);
+    if (call !== null) {
+      call.mcpResult = answer.result;
+      return;
+    }
+    const params = asRecord(message.params);
     const name = `mcp__${server}__${params.name}`;
-    for (const c of this.calls.values()) {
-      if (
-        c.told &&
-        !c.done &&
-        c.parentToolUseId === null &&
-        c.mcpResult === null &&
-        c.name === name
-      ) {
-        c.mcpResult = answer.result;
-        return;
-      }
+    const argsKey = isRecord(params.arguments)
+      ? stableCanonicalJson(params.arguments)
+      : null;
+    this.pendingMcpResults.push({ name, argsKey, result: answer.result });
+    if (this.pendingMcpResults.length > MAX_PENDING_MCP_RESULTS) {
+      this.pendingMcpResults.shift();
     }
   }
 
+  private claimPendingMcpResult(call: TrackedCall): void {
+    if (
+      call.mcpResult !== null ||
+      call.parentToolUseId !== null ||
+      this.pendingMcpResults.length === 0
+    ) {
+      return;
+    }
+    const argsKey = stableCanonicalJson(call.input);
+    let idx = -1;
+    if (argsKey !== null) {
+      idx = this.pendingMcpResults.findIndex(
+        (entry) => entry.name === call.name && entry.argsKey === argsKey,
+      );
+    }
+    if (idx < 0) {
+      idx = this.pendingMcpResults.findIndex(
+        (entry) => entry.name === call.name,
+      );
+    }
+    if (idx >= 0) {
+      const [claimed] = this.pendingMcpResults.splice(idx, 1);
+      call.mcpResult = claimed!.result;
+    }
+  }
+
+  private async recoverOffloadedImagesAsync(
+    output: string,
+  ): Promise<Record<string, unknown> | null> {
+    if (!this.brainDir || !output.includes("[Resource offloaded to file://")) {
+      return null;
+    }
+    let realBrainRoot: string;
+    try {
+      realBrainRoot = realpathSync(resolve(this.brainDir));
+    } catch {
+      return null;
+    }
+    const keptLines: string[] = [];
+    const imageBlocks: Array<Record<string, unknown>> = [];
+    for (const line of splitLines(output)) {
+      const match = OFFLOADED_RESOURCE_LINE.exec(line.trim());
+      if (!match) {
+        keptLines.push(line);
+        continue;
+      }
+      const decoded = decodeFileUri(match[1]!);
+      const mimeType = decoded ? offloadedImageMime(decoded) : null;
+      if (!decoded || !mimeType) {
+        keptLines.push(line);
+        continue;
+      }
+      try {
+        const realTarget = realpathSync(decoded);
+        if (!isWithinDir(realBrainRoot, realTarget)) {
+          keptLines.push(line);
+          continue;
+        }
+        const info = await stat(realTarget);
+        if (!info.isFile() || info.size <= 0 || info.size > MAX_OFFLOADED_IMAGE_BYTES) {
+          keptLines.push(line);
+          continue;
+        }
+        const bytes = await readFile(realTarget);
+        imageBlocks.push({
+          type: "image",
+          mimeType,
+          data: bytes.toString("base64"),
+        });
+      } catch {
+        keptLines.push(line);
+      }
+    }
+    if (imageBlocks.length === 0) return null;
+    const text = keptLines.join("\n").trimEnd();
+    return {
+      content: [
+        ...(text.length > 0 ? [{ type: "text", text }] : []),
+        ...imageBlocks,
+      ],
+      isError: false,
+    };
+  }
+
   private dropConnection(): void {
+    this.abortInFlightMcp();
     const connection = this.connection;
     this.connection = null;
     this.open = false;
     this.currentAcpMode = null;
     this.pendingAcpMode = null;
     this.pendingNotifications.length = 0;
+    this.pendingMcpResults.length = 0;
     if (this.bgPollTimer !== null) {
       clearInterval(this.bgPollTimer);
       this.bgPollTimer = null;
@@ -4273,8 +5109,47 @@ export class AgyTransport implements KernelSession {
     connection?.close();
   }
 
+  private isSessionIdle(): boolean {
+    return (
+      this.turn === null &&
+      ![...this.calls.values()].some((c) => c.acp.running) &&
+      !this.swarm?.hasActiveWorkers
+    );
+  }
+
+  /**
+   * Drops an idle underlying `agy` connection after a proxy change so the next
+   * turn reconnects with the updated proxy environment; defers until idle when
+   * a turn, tool call, or swarm worker is active.
+   */
+  recycleForProxyChange(): void {
+    if (this.closed || this.connection === null) {
+      this.pendingProxyRecycle = false;
+      return;
+    }
+    if (this.isSessionIdle()) {
+      this.pendingProxyRecycle = false;
+      if (this.idleTimer !== null) {
+        clearTimeout(this.idleTimer);
+        this.idleTimer = null;
+      }
+      this.dropConnection();
+      return;
+    }
+    this.pendingProxyRecycle = true;
+  }
+
   private idleSoon(): void {
     this.lastUsed = new Date();
+    if (this.pendingProxyRecycle && this.isSessionIdle()) {
+      this.pendingProxyRecycle = false;
+      if (this.idleTimer !== null) {
+        clearTimeout(this.idleTimer);
+        this.idleTimer = null;
+      }
+      this.dropConnection();
+      return;
+    }
     if (this.connection && this.idleEvictable) {
       this.connection.transport.idle = true;
     }
@@ -4283,14 +5158,11 @@ export class AgyTransport implements KernelSession {
       ? this.timings.botIdleForMs
       : this.timings.idleForMs;
     this.idleTimer = setTimeout(() => {
-      if (
-        this.turn !== null ||
-        [...this.calls.values()].some((c) => c.acp.running) ||
-        Boolean(this.swarm?.hasActiveWorkers)
-      ) {
+      if (!this.isSessionIdle()) {
         this.idleSoon();
         return;
       }
+      this.pendingProxyRecycle = false;
       this.dropConnection();
     }, waitMs);
   }
@@ -4758,7 +5630,6 @@ export class AgyTransport implements KernelSession {
       return null;
     }
     if (params.sessionId !== this.agySession) return null;
-    if (this.turn) this.turn.heard = new Date();
 
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
@@ -4776,11 +5647,21 @@ export class AgyTransport implements KernelSession {
           typeof update.toolCallId === "string" ? update.toolCallId : null;
         if (!this.isChildCallId(toolCallId)) this.closeOpen();
         const call = this.trackToolCall(update);
+        if (
+          call &&
+          this.turn &&
+          !this.isChildCallId(toolCallId) &&
+          !this.bgCommands.has(call.claudeId) &&
+          call.acp.running
+        ) {
+          this.turn.bgReplyCompleted = false;
+        }
         if (call) return this.progress(call, connection);
         break;
       }
       case "plan":
         this.closeOpen();
+        if (this.turn) this.turn.bgReplyCompleted = false;
         this.emitTodos(update);
         break;
       case "current_mode_update": {
@@ -5051,7 +5932,13 @@ export class AgyTransport implements KernelSession {
 
   private chunk(kind: BlockKind, text: string): void {
     if (!text) return;
-    if (kind === "text" && this.turn) this.turn.emittedText = true;
+    if (this.turn) {
+      this.turn.bgReplyCompleted = false;
+      if (kind === "text") {
+        this.turn.emittedText = true;
+        this.turn.promptEmittedText = true;
+      }
+    }
     let block = this.block;
     if (block === null || block.kind !== kind) {
       this.closeOpen();
@@ -5280,6 +6167,7 @@ export class AgyTransport implements KernelSession {
     connection: AgyTransportConnection,
   ): Promise<void> | null {
     call.done = true;
+    this.claimPendingMcpResult(call);
     const targetPath = this.targetPathOf(call);
     const isBrainArtifact = this.isBrainArtifactPath(targetPath);
     const isPlanArtifact = this.isPlanArtifactPath(targetPath);
@@ -5312,8 +6200,13 @@ export class AgyTransport implements KernelSession {
       cachedEntry.stepIndex >= 0;
     const needsAsyncFallback =
       needsFallback && (cachedEntry === null || needsStepOutput);
+    const needsOffloadedImages =
+      call.mcpResult === null &&
+      !call.acp.failed &&
+      this.brainDir !== null &&
+      (call.acp.output ?? "").includes("[Resource offloaded to file://");
 
-    if (readPath === null && !needsAsyncFallback) {
+    if (readPath === null && !needsAsyncFallback && !needsOffloadedImages) {
       this.completeFinish(call, {
         targetPath,
         isBrainArtifact,
@@ -5329,6 +6222,7 @@ export class AgyTransport implements KernelSession {
       isPlanArtifact,
       readPath,
       needsFallback,
+      needsOffloadedImages,
       preClaimed: cachedEntry,
     });
   }
@@ -5342,6 +6236,7 @@ export class AgyTransport implements KernelSession {
       isPlanArtifact: boolean;
       readPath: string | null;
       needsFallback: boolean;
+      needsOffloadedImages: boolean;
       preClaimed: MainTranscriptEntry | null;
     },
   ): Promise<void> {
@@ -5358,6 +6253,15 @@ export class AgyTransport implements KernelSession {
         params.preClaimed,
       );
       if (this.closed || this.connection !== params.connection) return;
+    }
+    if (params.needsOffloadedImages && call.mcpResult === null) {
+      const recovered = await this.recoverOffloadedImagesAsync(
+        call.acp.output ?? "",
+      );
+      if (this.closed || this.connection !== params.connection) return;
+      if (recovered !== null) {
+        call.mcpResult = recovered;
+      }
     }
     this.completeFinish(call, {
       targetPath: params.targetPath,
@@ -5604,13 +6508,13 @@ export class AgyTransport implements KernelSession {
     });
   }
 
-  private settleCalls(interrupted: boolean): void {
+  private settleCalls(interrupted: boolean, interruptMessage?: string): void {
     for (const call of this.calls.values()) {
       if (!call.told || call.done) continue;
       if (!interrupted && call.acp.running) continue;
       call.done = true;
       const content = interrupted
-        ? "The user interrupted this tool call."
+        ? (interruptMessage ?? "The user interrupted this tool call.")
         : (call.acp.output ?? "(no output)");
       const status = interrupted ? "stopped" : "completed";
       if (call.bgResultSent) {
@@ -5721,229 +6625,297 @@ export async function runAgyAuxiliaryPrompt(
   runtime: Pick<
     AgyTransportRuntime | AgyRuntimeManager,
     "version" | "start" | "deleteSession"
-  >,
+  > &
+    Partial<
+      Pick<
+        AgyTransportRuntime,
+        "ensureTurnAccount" | "failoverAccount" | "isApiKeyMode"
+      >
+    >,
   params: AuxiliaryPromptParams,
   signal: AbortSignal,
   opts: RunAuxiliaryPromptOptions = {},
 ): Promise<{ text: string; usage?: Record<string, unknown> }> {
   const setupTimeoutMs = opts.setupTimeoutMs ?? 60_000;
   const timeoutMs = opts.timeoutMs ?? 180_000;
-  let cancelled = signal.aborted;
-  let connection: AgyTransportConnection | null = null;
-  let sessionId: string | null = null;
+  const maxAttempts = 8;
+  const triedAccounts = new Set<string>();
+  let refreshedExhausted = false;
 
   const cancelledError = (): Error => {
     const err = new Error("Antigravity request was cancelled.");
     err.name = "AbortError";
     return err;
   };
-
-  const onAbort = () => {
-    cancelled = true;
-    if (sessionId) {
-      connection?.notify("session/cancel", { sessionId });
-    }
-    connection?.close();
-  };
   if (signal.aborted) throw cancelledError();
-  signal.addEventListener("abort", onAbort, { once: true });
+  if ((await runtime.version()) === null) {
+    throw new Error(
+      "Antigravity is not installed. Install it in Plugins → Antigravity.",
+    );
+  }
+  if (signal.aborted) throw cancelledError();
 
-  try {
-    if ((await runtime.version()) === null) {
-      throw new Error(
-        "Antigravity is not installed. Install it in Plugins → Antigravity.",
-      );
+  if (
+    !runtime.isApiKeyMode &&
+    typeof runtime.ensureTurnAccount === "function"
+  ) {
+    try {
+      await runtime.ensureTurnAccount({ model: params.model ?? null });
+    } catch {
+      // Best-effort proactive check.
     }
-    if (cancelled) throw cancelledError();
+  }
 
-    const workDir = params.cwd ?? safeRealPath(tmpdir());
-    const transport = (await runtime.start(workDir)) as AgyAcpTransport;
-    if (cancelled) {
-      void transport.close();
-      throw cancelledError();
-    }
-
+  for (let attempt = 0; ; attempt++) {
+    let cancelled = signal.aborted;
+    let connection: AgyTransportConnection | null = null;
+    let sessionId: string | null = null;
     let reply = "";
-    let startedAt = 0;
-    let firstTextMs: number | null = null;
-    let lastTextMs: number | null = null;
-    let streamedOutputTokens: number | null = null;
 
-    connection = new AgyTransportConnection(transport, {
-      onRequest: (method, reqParams) => {
-        if (method === "elicitation/create") {
-          return { action: "decline" };
-        }
-        if (method === "session/request_permission") {
-          const options = Array.isArray(reqParams.options)
-            ? reqParams.options.filter(isRecord)
-            : [];
-          const pick = (kind: string) => {
-            const o = options.find((x) => x.kind === kind);
-            return o && typeof o.optionId === "string" ? o.optionId : null;
-          };
-          const reject = pick("reject_once") ?? pick("reject_always");
-          return reject === null
-            ? { outcome: { outcome: "cancelled" } }
-            : { outcome: { outcome: "selected", optionId: reject } };
-        }
-        throw new AcpError(ACP_METHOD_NOT_FOUND, `Method not found: ${method}`);
-      },
-      onNotification: (method, notifParams) => {
-        if (method !== "session/update") return;
-        if (!sessionId || notifParams.sessionId !== sessionId) return;
-        const update = isRecord(notifParams.update) ? notifParams.update : null;
-        if (!update) return;
-        if (update.sessionUpdate === "agent_message_chunk") {
-          const content = update.content;
-          const text =
-            isRecord(content) &&
-            content.type === "text" &&
-            typeof content.text === "string"
-              ? content.text
-              : "";
-          if (text) {
-            const elapsed = startedAt > 0 ? Date.now() - startedAt : 0;
-            if (firstTextMs === null) firstTextMs = elapsed;
-            lastTextMs = elapsed;
-            reply += text;
-          }
-        } else if (update.sessionUpdate === "usage_update") {
-          const output = toIntOrNull(update.outputTokens);
-          if (output !== null && output > 0) {
-            streamedOutputTokens = (streamedOutputTokens ?? 0) + output;
-          }
-        }
-      },
-    });
-
-    await withTimeout(
-      connection.request("initialize", AGY_HELLO),
-      setupTimeoutMs,
-      () => new Error("Antigravity took too long to answer."),
-    );
-    if (cancelled) throw cancelledError();
-
-    const newParams: Record<string, unknown> = {
-      cwd: workDir,
-      mcpServers: [],
+    const onAbort = () => {
+      cancelled = true;
+      if (sessionId) {
+        connection?.notify("session/cancel", { sessionId });
+      }
+      connection?.close();
     };
-    if (params.systemPrompt) {
-      newParams._meta = {
-        antigravity: {
-          systemPrompt: { append: params.systemPrompt },
-        },
-      };
-    }
-    const started = await withTimeout(
-      connection.request("session/new", newParams),
-      setupTimeoutMs,
-      () => new Error("Antigravity took too long to answer."),
-    );
-    const id = nonEmptyString(started.sessionId);
-    if (!id) throw new Error("Antigravity started no session.");
-    sessionId = id;
-    if (cancelled) throw cancelledError();
+    if (signal.aborted) throw cancelledError();
+    signal.addEventListener("abort", onAbort, { once: true });
 
-    if (params.model) {
+    try {
+      const workDir = params.cwd ?? safeRealPath(tmpdir());
+      const transport = (await runtime.start(workDir)) as AgyAcpTransport;
+      if (cancelled) {
+        void transport.close();
+        throw cancelledError();
+      }
+
+      let startedAt = 0;
+      let firstTextMs: number | null = null;
+      let lastTextMs: number | null = null;
+      let streamedOutputTokens: number | null = null;
+
+      connection = new AgyTransportConnection(transport, {
+        onRequest: (method, reqParams) => {
+          if (method === "elicitation/create") {
+            return { action: "decline" };
+          }
+          if (method === "session/request_permission") {
+            const options = Array.isArray(reqParams.options)
+              ? reqParams.options.filter(isRecord)
+              : [];
+            const pick = (kind: string) => {
+              const o = options.find((x) => x.kind === kind);
+              return o && typeof o.optionId === "string" ? o.optionId : null;
+            };
+            const reject = pick("reject_once") ?? pick("reject_always");
+            return reject === null
+              ? { outcome: { outcome: "cancelled" } }
+              : { outcome: { outcome: "selected", optionId: reject } };
+          }
+          throw new AcpError(
+            ACP_METHOD_NOT_FOUND,
+            `Method not found: ${method}`,
+          );
+        },
+        onNotification: (method, notifParams) => {
+          if (method !== "session/update") return;
+          if (!sessionId || notifParams.sessionId !== sessionId) return;
+          const update = isRecord(notifParams.update)
+            ? notifParams.update
+            : null;
+          if (!update) return;
+          if (update.sessionUpdate === "agent_message_chunk") {
+            const content = update.content;
+            const text =
+              isRecord(content) &&
+              content.type === "text" &&
+              typeof content.text === "string"
+                ? content.text
+                : "";
+            if (text) {
+              const elapsed = startedAt > 0 ? Date.now() - startedAt : 0;
+              if (firstTextMs === null) firstTextMs = elapsed;
+              lastTextMs = elapsed;
+              reply += text;
+            }
+          } else if (update.sessionUpdate === "usage_update") {
+            const output = toIntOrNull(update.outputTokens);
+            if (output !== null && output > 0) {
+              streamedOutputTokens = (streamedOutputTokens ?? 0) + output;
+            }
+          }
+        },
+      });
+
       await withTimeout(
-        connection.request("session/set_config_option", {
-          sessionId,
-          configId: "model",
-          value: params.model,
-        }),
+        connection.request("initialize", AGY_HELLO),
         setupTimeoutMs,
         () => new Error("Antigravity took too long to answer."),
       );
-    }
-    if (params.effort) {
-      try {
+      if (cancelled) throw cancelledError();
+
+      const newParams: Record<string, unknown> = {
+        cwd: workDir,
+        mcpServers: [],
+      };
+      if (params.systemPrompt) {
+        newParams._meta = {
+          antigravity: {
+            systemPrompt: { append: params.systemPrompt },
+          },
+        };
+      }
+      const started = await withTimeout(
+        connection.request("session/new", newParams),
+        setupTimeoutMs,
+        () => new Error("Antigravity took too long to answer."),
+      );
+      const id = nonEmptyString(started.sessionId);
+      if (!id) throw new Error("Antigravity started no session.");
+      sessionId = id;
+      if (cancelled) throw cancelledError();
+
+      if (params.model) {
         await withTimeout(
           connection.request("session/set_config_option", {
             sessionId,
-            configId: "thought_level",
-            value: params.effort,
+            configId: "model",
+            value: params.model,
           }),
           setupTimeoutMs,
           () => new Error("Antigravity took too long to answer."),
         );
-      } catch {
-        // Unsupported thought_level on this model.
       }
-    }
-    if (cancelled) throw cancelledError();
-
-    startedAt = Date.now();
-    const response = await withTimeout(
-      connection.request("session/prompt", {
-        sessionId,
-        prompt: [{ type: "text", text: params.prompt }],
-      }),
-      timeoutMs,
-      () => new Error("Antigravity took too long to answer."),
-    );
-    if (cancelled) throw cancelledError();
-
-    if (!reply.trim()) {
-      throw new Error("Antigravity gave no answer.");
-    }
-    const respUsage = isRecord(response.usage) ? response.usage : null;
-    const responseOutputTokens = toIntOrNull(respUsage?.outputTokens);
-    const outputTokens =
-      (responseOutputTokens !== null && responseOutputTokens > 0
-        ? responseOutputTokens
-        : null) ?? streamedOutputTokens;
-    const first = firstTextMs ?? lastTextMs ?? Date.now() - startedAt;
-    const last = lastTextMs ?? first;
-    const usage: Record<string, unknown> = {
-      firstTextMs: first,
-      lastTextMs: last,
-      ...(outputTokens !== null ? { outputTokens, output_tokens: outputTokens } : {}),
-      ...(respUsage ? respUsage : {}),
-    };
-    return { text: reply, usage };
-  } catch (err) {
-    if (cancelled) throw cancelledError();
-    if (err instanceof AgyUnavailable) {
-      throw new Error(
-        err.signIn
-          ? "Sign in to Antigravity in Plugins → Antigravity."
-          : err.toString(),
-      );
-    }
-    if (err instanceof AcpError) {
-      let stderr: string | null = null;
-      if (err.closed && connection) {
+      if (params.effort) {
         try {
-          const exit = await withTimeout(
-            connection.exited,
-            1_000,
-            () => new Error("timeout"),
+          await withTimeout(
+            connection.request("session/set_config_option", {
+              sessionId,
+              configId: "thought_level",
+              value: params.effort,
+            }),
+            setupTimeoutMs,
+            () => new Error("Antigravity took too long to answer."),
           );
-          const trimmed = exit.stderr.trim();
-          if (trimmed) stderr = trimmed;
         } catch {
-          // Exit details unavailable.
+          // Unsupported thought_level on this model.
         }
       }
-      throw new Error(stderr ?? saidError(err.message, err.data));
-    }
-    throw err;
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-    connection?.close();
-    if (connection) {
-      try {
-        await withTimeout(connection.exited, 5_000, () => new Error("timeout"));
-      } catch {
-        // Best-effort wait before removing session files.
+      if (cancelled) throw cancelledError();
+
+      startedAt = Date.now();
+      const response = await withTimeout(
+        connection.request("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: params.prompt }],
+        }),
+        timeoutMs,
+        () => new Error("Antigravity took too long to answer."),
+      );
+      if (cancelled) throw cancelledError();
+
+      if (!reply.trim()) {
+        throw new Error("Antigravity gave no answer.");
       }
-    }
-    if (sessionId) {
-      try {
-        await runtime.deleteSession(sessionId);
-      } catch {
-        // Best-effort cleanup of the temporary session.
+      const respUsage = isRecord(response.usage) ? response.usage : null;
+      const responseOutputTokens = toIntOrNull(respUsage?.outputTokens);
+      const outputTokens =
+        (responseOutputTokens !== null && responseOutputTokens > 0
+          ? responseOutputTokens
+          : null) ?? streamedOutputTokens;
+      const first = firstTextMs ?? lastTextMs ?? Date.now() - startedAt;
+      const last = lastTextMs ?? first;
+      const usage: Record<string, unknown> = {
+        firstTextMs: first,
+        lastTextMs: last,
+        ...(outputTokens !== null
+          ? { outputTokens, output_tokens: outputTokens }
+          : {}),
+        ...(respUsage ? respUsage : {}),
+      };
+      return { text: reply, usage };
+    } catch (err) {
+      if (cancelled) throw cancelledError();
+      let errorText: string;
+      if (err instanceof AgyUnavailable) {
+        errorText = err.signIn
+          ? "Sign in to Antigravity in Plugins → Antigravity."
+          : err.toString();
+      } else if (err instanceof AcpError) {
+        let stderr: string | null = null;
+        if (err.closed && connection) {
+          try {
+            const exit = await withTimeout(
+              connection.exited,
+              1_000,
+              () => new Error("timeout"),
+            );
+            const trimmed = exit.stderr.trim();
+            if (trimmed) stderr = trimmed;
+          } catch {
+            // Exit details unavailable.
+          }
+        }
+        errorText = stderr ?? saidError(err.message, err.data);
+      } else {
+        errorText = err instanceof Error ? err.message : String(err);
+      }
+
+      const canFailover =
+        !reply.trim() &&
+        !runtime.isApiKeyMode &&
+        typeof runtime.failoverAccount === "function" &&
+        attempt < maxAttempts;
+      const classified = canFailover
+        ? classifyAgyFailoverError(errorText, {
+            data: err instanceof AcpError ? err.data : undefined,
+            code: err instanceof AcpError ? err.code : undefined,
+            signInRequired: err instanceof AgyUnavailable ? err.signIn : undefined,
+          })
+        : null;
+      if (classified) {
+        const failover = await runtime
+          .failoverAccount!({
+            model: params.model ?? null,
+            reason: classified.kind,
+            error: errorText,
+            resetUntilMs: classified.resetUntilMs,
+            exclude: [...triedAccounts],
+            refreshExhausted: !refreshedExhausted,
+          })
+          .catch(() => null);
+        if (failover?.fromAccountId) {
+          triedAccounts.add(failover.fromAccountId);
+        }
+        if (failover?.reason === "no_available_account") {
+          refreshedExhausted = true;
+        }
+        if (failover?.switched) {
+          continue;
+        }
+      }
+
+      if (err instanceof AgyUnavailable || err instanceof AcpError) {
+        throw new Error(errorText);
+      }
+      throw err;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      connection?.close();
+      if (connection) {
+        try {
+          await withTimeout(connection.exited, 5_000, () => new Error("timeout"));
+        } catch {
+          // Best-effort wait before removing session files.
+        }
+      }
+      if (sessionId) {
+        try {
+          await runtime.deleteSession(sessionId);
+        } catch {
+          // Best-effort cleanup of the temporary session.
+        }
       }
     }
   }
