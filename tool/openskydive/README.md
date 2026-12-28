@@ -1,16 +1,18 @@
 # OpenSkydive in Morning Mist
 
-The macOS and Windows release scripts stage the [OpenSkydive native executor](https://github.com/Mars-CRM-Agent/OpenSkydive/tree/e53c7c9ec5c95a278a2c4b4ee9de0080ef221e25) and Node in the application. Building requires Git, npm, curl, tar and either Xcode or the Windows Rust toolchain used by bao_iroh. End users need none of these build tools. The pinned commit, Node checksums and license files are handled in [bundle_openskydive.dart](../bundle_openskydive.dart).
+The macOS and Windows release scripts stage the [OpenSkydive native executor](https://github.com/Mars-CRM-Agent/OpenSkydive/tree/1da55129218f71dcfceec14a5306d041f60c6b07) and Node in the application. Building requires Git, npm, curl, tar and either Xcode or the Windows Rust toolchain used by bao_iroh. End users need none of these build tools. The pinned commit, Node checksums and license files are handled in [bundle_openskydive.dart](../bundle_openskydive.dart).
 
 Enable Computer Use in General settings and select OpenSkydive. On macOS 14 or later, allow Accessibility and Screen Recording for Morning Mist. Some application-specific actions also use Apple Events. Existing CUA selections remain active. A change takes effect at the next idle turn in a supported local chat.
 
-The bundle pins OpenSkydive 0.1.47. Each session gets its own native helper and uses the upstream desktop lock. The chat tools include `observe`, `act`, `list_apps`, `search_actions`, `get_action_guide` and `execute_action`. Check availability before use. Excel automation via AppleScript requires Excel on a Mac. Drawing, WeChat input and some Windows actions can take foreground focus.
+The bundle pins OpenSkydive 0.1.67. Each session gets its own native helper and uses the upstream desktop lock. The chat tools include `observe`, `act`, `list_apps`, `search_actions`, `get_action_guide` and `execute_action`. Check availability before use. Excel automation via AppleScript requires Excel on a Mac. Drawing, WeChat input and some Windows actions can take foreground focus.
 
 When the local Morning Mist model proxy provides a vision route, chat also supports `locate_click`, `static_layout`, `wait.vision` and `until.vision`. Verify the result of a visual click. Without this route, use the accessibility tree or an observation with a screenshot and coordinates. A local proxy can forward images and text to the configured provider.
 
 ## Floating command bar (HUD)
 
 For browser input, enable the target browser in **Settings → Browser → OpenSkydive browser control**. The switches start off, apply to chat and the native planner, and are checked again before input. Local MCP calls still require individual approval. The bundled OpenSkydive uses a private permission file. No browser extension is needed. For plain text clicks it can use its own web route when the target browser already exposes a local DevTools endpoint. Otherwise it uses the native executor, which may briefly focus the window on Windows. Verify the target page and the outcome before submitting more data.
+
+Morning Mist does not import standalone OpenSkydive's high-risk app grants. Operations that require the standalone consent flow are refused in the bundled runtime.
 
 Select a local project and use **Show bar** in General settings or press **Command+Shift+Space** on macOS or **Ctrl+Alt+Space** on Windows. Change the shortcut with `chat.openSkydiveHotkey`. Clearing it disables global activation.
 

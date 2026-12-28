@@ -103,7 +103,9 @@ _DockHeaderSummary _computeHeaderSummary(
   }
 
   String? warning;
-  if (snapshot.stallAlert != null) {
+  if (snapshot.coordinatorBlock case final block?) {
+    warning = block.isQuota ? '额度受限' : '需登录';
+  } else if (snapshot.stallAlert != null) {
     warning = '停滞';
   } else {
     final failed = snapshot.members
@@ -494,7 +496,8 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
       _openMember(context, match);
       return;
     }
-    if (!isOrchestratorCoordinatorName(name)) {
+    if (!isOrchestratorCoordinatorName(name) &&
+        !isOrchestratorSystemName(name)) {
       SessionLinks.of(context)?.open(name);
     }
   }
@@ -823,10 +826,7 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
             final compactCoord = maxW < 640;
             final compactWorkers = maxW < 460;
             final showCounts = maxW >= 460;
-            final titleMaxW = math.min(
-              180.0,
-              math.max(48.0, maxW * 0.20),
-            );
+            final titleMaxW = math.min(180.0, math.max(48.0, maxW * 0.20));
 
             return Row(
               children: [
@@ -1088,7 +1088,9 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
         children: [
           if (alerts.isNotEmpty) _buildAlertStrip(alerts),
           if (snapshot.coordinatorPaused) _buildCoordinatorPausedStrip(),
-          if (liveOrdered.isEmpty && killed.isEmpty && !snapshot.coordinatorPaused)
+          if (liveOrdered.isEmpty &&
+              killed.isEmpty &&
+              !snapshot.coordinatorPaused)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
               child: Text(
@@ -1220,12 +1222,7 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
       final prefix = (target != null && target.isNotEmpty)
           ? '停滞 ($target)'
           : '停滞';
-      list.add(
-        _AlertEntry(
-          text: '$prefix：${stall.reason}',
-          isSevere: false,
-        ),
-      );
+      list.add(_AlertEntry(text: '$prefix：${stall.reason}', isSevere: false));
     }
     for (final m in snapshot.members) {
       if (m.status == OrchestratorLiveStatus.killed) continue;
@@ -1252,10 +1249,7 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
       decoration: BoxDecoration(
         color: accent.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(7),
-        border: Border.all(
-          color: accent.withValues(alpha: 0.35),
-          width: 0.75,
-        ),
+        border: Border.all(color: accent.withValues(alpha: 0.35), width: 0.75),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1302,11 +1296,7 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
       return SizedBox.square(
         dimension: 14,
         child: Center(
-          child: Icon(
-            Codicons.debugPause,
-            size: 13,
-            color: AppColors.caution,
-          ),
+          child: Icon(Codicons.debugPause, size: 13, color: AppColors.caution),
         ),
       );
     }
@@ -1397,10 +1387,7 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
                   ? constraints.maxWidth
                   : 520.0;
               final showModel = modelLabel.isNotEmpty && maxW >= 240;
-              final modelMaxW = math.min(
-                136.0,
-                math.max(44.0, maxW * 0.24),
-              );
+              final modelMaxW = math.min(136.0, math.max(44.0, maxW * 0.24));
               final statusIndicator = _buildMemberStatusIndicator(
                 member,
                 killed: killed,
@@ -1463,10 +1450,7 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
                               ),
                             ),
                             Padding(
-                              padding: const EdgeInsets.only(
-                                left: 5,
-                                right: 4,
-                              ),
+                              padding: const EdgeInsets.only(left: 5, right: 4),
                               child: Text(
                                 '·',
                                 strutStyle: _memberRowStrut,

@@ -419,9 +419,35 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
     if (event is KernelInfoChanged || _transcript.apply(event)) {
       switch (event) {
+        case ItemRemoved(:final id, hold: final item?):
+          _holdQueued(id, item);
         case TurnStarted(:final turnId):
+          _userStoppedTurnId = null;
+          _lastTurnUserStopped = false;
           _pendingQueuedIds.remove(turnId);
           _queueOrder.remove(turnId);
+        case TurnEnded(:final turnId, :final interrupted):
+          final wasUserStop = _userStoppedTurnId == turnId;
+          _lastTurnUserStopped = wasUserStop;
+          if (wasUserStop) _userStoppedTurnId = null;
+          final kernelHandlesErrorHold = switch (_kernel) {
+            final QueuesMessages q => q.holdsQueuedOnError,
+            _ => false,
+          };
+          if (interrupted &&
+              !wasUserStop &&
+              !kernelHandlesErrorHold &&
+              _transcript.queued.isNotEmpty) {
+            final liveIds = [for (final (id, _) in _transcript.queued) id];
+            scheduleMicrotask(() {
+              if (_disposed || isStreaming) return;
+              for (final id in liveIds) {
+                if (_transcript.queued.any((e) => e.$1 == id)) {
+                  unawaited(setQueuedHeld(id, held: true));
+                }
+              }
+            });
+          }
         case ItemUpserted(:final id, :final item):
           _pendingQueuedIds.remove(id);
           if (item is! UserMessageItem || !item.queued) {
@@ -599,6 +625,19 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   int _views = 0;
 
+  /// Opens the review of the agent's changes without starting the kernel.
+  Future<ChangeReview?>? ensureReview() => _startReview();
+
+  /// Whether read-only history browsing needs [attach] (`prepare()`).
+  ///
+  /// Local `claude-code` sessions replay history on construction without
+  /// spawning the CLI; plugin-hosted kernels (e.g. Codex/Antigravity) and
+  /// remote sessions rely on `prepare()` to replay history and load choices.
+  bool get needsPrepareForOpen =>
+      kernel.id != 'claude-code' ||
+      (kernelContext.cwd != null &&
+          RemoteLocation.isRemote(kernelContext.cwd!));
+
   /// A view shows the conversation: the kernel gets ready.
   void attach() {
     _views++;
@@ -761,6 +800,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Whether this session currently has running orchestrator worker members
   /// (even after the main coordinator turn has gone idle).
   bool get hasRunningOrchestratorMembers => runningOrchestratorMemberCount > 0;
+
+  /// Whether this session has queued orchestrator coordinator wakes waiting
+  /// for delivery before the next turn starts.
+  bool get hasPendingCoordinatorWakes =>
+      _orchestrator?.hasPendingCoordinatorWakes ?? false;
 
   /// Stops all running orchestrator workers immediately without cancelling an
   /// idle coordinator kernel.
@@ -1329,6 +1373,10 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// Whether the last turn to end was stopped rather than done.
   bool get lastTurnInterrupted => _transcript.lastTurnInterrupted;
+
+  /// Whether the last turn to end was stopped explicitly by [stop] or
+  /// preempted via `send(now: true)` / [sendQueuedNow].
+  bool get lastTurnUserStopped => _lastTurnUserStopped;
 
   /// Whether the last turn to end was one the agent took up on its own,
   /// e.g. about a background subagent's report.
@@ -1984,6 +2032,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     // history edit box immediately rather than on a later unrelated event.
     final countsAsUserSend = fromUser && !isAgentMessage;
     if (countsAsUserSend) _userSendSeq++;
+    if (!wasBusy) _lastTurnUserStopped = false;
+    if (wasBusy && now) _userStoppedTurnId = _transcript.activeTurn;
     _kernel.send(turn);
     if (wasBusy && kernelIndex != null) {
       if (_kernel case final QueuesMessages kernel) {
@@ -2047,6 +2097,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Turn ids recently passed to `_kernel.send` whose `ItemUpserted` event has
   /// not arrived on the stream yet.
   final Set<String> _pendingQueuedIds = {};
+
+  /// Turn id stopped explicitly by the user via [stop] or preempted via
+  /// [sendQueuedNow] / `send(now: true)`, so [TurnEnded] distinguishes an
+  /// explicit user stop from an unexpected/error interruption.
+  String? _userStoppedTurnId;
+
+  bool _lastTurnUserStopped = false;
 
   /// Turn ids currently being cancelled from the kernel to move into
   /// [_heldQueued], kept in [_queueOrder] so their slot is preserved.
@@ -2159,6 +2216,19 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return result;
   }
 
+  void _holdQueued(String id, UserMessageItem item) {
+    final meta = _queuedMeta[id];
+    _heldQueued[id] = _HeldQueuedMessage(
+      id: id,
+      item: item.copyWith(queued: true, held: true),
+      message:
+          meta?.message ??
+          ComposerMessage(text: item.text, images: item.images),
+      from: meta?.from,
+      notes: meta?.notes ?? const [],
+    );
+  }
+
   /// Marks the queued message [id] as held (待定, will not auto-send when the
   /// current turn ends) or restores it back to auto-send ([held] == false).
   /// Returns the item's resulting id when the state was applied, or `null` if
@@ -2188,16 +2258,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
               _transcript.queued.any((entry) => entry.$1 == currentId)) {
             return null;
           }
-          final meta = _queuedMeta[id];
-          _heldQueued[id] = _HeldQueuedMessage(
-            id: id,
-            item: item.copyWith(queued: true, held: true),
-            message:
-                meta?.message ??
-                ComposerMessage(text: item.text, images: item.images),
-            from: meta?.from,
-            notes: meta?.notes ?? const [],
-          );
+          _holdQueued(id, item);
           _cache.clear();
           notifyListeners();
           return id;
@@ -2253,7 +2314,17 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       return true;
     }
     if (_kernel case final QueuesMessages kernel) {
-      return kernel.cancelQueued(id);
+      final cancelled = await kernel.cancelQueued(id);
+      if (cancelled && !_disposed) {
+        final resolved = _resolveQueuedId(id);
+        if (_heldQueued.remove(resolved) != null) {
+          _queueOrder.remove(resolved);
+          _queuedMeta.remove(resolved);
+          _cache.clear();
+          notifyListeners();
+        }
+      }
+      return cancelled;
     }
     return false;
   }
@@ -2295,6 +2366,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
     if (_kernel case final QueuesMessages kernel
         when await kernel.cancelQueued(id) && !_disposed) {
+      final resolved = _resolveQueuedId(id);
+      if (_heldQueued.remove(resolved) != null) {
+        _queueOrder.remove(resolved);
+        _queuedMeta.remove(resolved);
+        _cache.clear();
+        notifyListeners();
+      }
       _editBeforeIds = afterIds;
       draft.restore(message.text, message.images);
     }
@@ -2319,6 +2397,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       _queuedMeta.remove(id);
       _queuedIdAliases[id] = newId;
       if (wasBusy) {
+        _userStoppedTurnId = _transcript.activeTurn;
         if (_kernel case final QueuesMessages kernel) {
           kernel.sendQueuedNow(newId);
         }
@@ -2327,6 +2406,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       notifyListeners();
       return;
     }
+    if (isStreaming) _userStoppedTurnId = _transcript.activeTurn;
     if (_kernel case final QueuesMessages kernel) kernel.sendQueuedNow(id);
   }
 
@@ -2456,6 +2536,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   }
 
   void stop() {
+    _userStoppedTurnId = _transcript.activeTurn;
     _kernel.cancel();
     _orchestrator?.stopAllMembers();
   }

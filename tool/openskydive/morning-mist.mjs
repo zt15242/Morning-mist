@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -17,6 +18,7 @@ import { knownHighRisk } from './src/executor/highrisk.js';
 import { activePort, envPorts } from './src/web-core/web-cdp.js';
 import { isCaptureToken } from './src/capture-token.js';
 import { mcpBrowserAllowed } from './src/executor/mcp-browser.js';
+import { ConsentGate, consentInputs } from './src/consent/index.js';
 
 // Only Morning Mist's Settings page grants browser input. Never inherit
 // the standalone OpenSkydive app's config or its connected-agent grant.
@@ -39,18 +41,20 @@ const nativeApp = win
   : resolve(import.meta.dirname, '../../Helpers/OpenSkydiveNative.app/Contents/MacOS/OSDNative');
 // A private socket and lock per session keep element IDs and helper
 // lifetimes separate. The upstream desk lock still orders desktop actions.
-const dir = win ? null : mkdtempSync('/tmp/mm-osd-');
+const dir = mkdtempSync(win ? join(tmpdir(), 'mm-osd-') : '/tmp/mm-osd-');
 const socket = win ? '\\\\.\\pipe\\mm-osd-' + randomUUID() : join(dir, 'native.sock');
+// Never inherit another OpenSkydive instance's high-risk application grants.
+process.env.OPENSKYDIVE_HIGHRISK_GRANTS = join(dir, 'high-risk-grants.json');
 let child;
 async function launchHelper(exe) {
   const env = { ...process.env, OPENSKYDIVE_NATIVE_SOCK: socket };
-  if (dir) env.OPENSKYDIVE_NATIVE_LOCK = join(dir, 'native.lock');
+  if (!win) env.OPENSKYDIVE_NATIVE_LOCK = join(dir, 'native.lock');
   child = spawn(exe, [], { env, stdio: 'ignore', windowsHide: true });
   await once(child, 'spawn');
 }
 process.once('exit', () => {
   if (child && child.exitCode === null) child.kill();
-  if (dir) rmSync(dir, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true });
 });
 const native = new NativeExecutor({ nativeApp, socket }, () => {}, {
   launchHelper, names: win ? windowsNames : undefined,
@@ -59,8 +63,12 @@ if (win) waitForWebContent(native);
 // Same order as OpenSkydive's native/backend.js. Keep our per-session
 // helper and apply the user's browser choices to every input, including
 // native planner calls and application names resolved by the OS.
-const executor = guardInputs(webRoute(native), {
+// Morning Mist has no UI for the standalone consent flow. Protected actions
+// stay blocked, rather than inheriting permission or waiting on another app.
+const consent = new ConsentGate({ appWaitMs: 0 });
+const executor = guardInputs(consentInputs(webRoute(native), consent), {
   allowed: hit => !!config && browserAllowed(hit) && mcpBrowserAllowed(),
+  granted: () => false,
   notice: false,
 });
 const { MM_OSD_BASE: base, MM_OSD_MODEL: model, MM_OSD_TOKEN: apiKey } = process.env;
@@ -68,7 +76,7 @@ for (const key of ['MM_OSD_BASE', 'MM_OSD_MODEL', 'MM_OSD_TOKEN']) delete proces
 const configured = base && /^http:\/\/127\.0\.0\.1:\d+\/p\/[^/]+$/.test(base) && model && apiKey;
 function unavailable() { throw new Error('No Morning Mist vision model. Use observe with screenshot:true, then act by index or [x,y].'); }
 const runtime = new Runtime({}, {
-  executor, desk: 'all', log: () => {},
+  executor, consent, desk: 'all', log: () => {},
   vision: configured
     ? new Vision({name:'Morning Mist', format:'anthropic', model, baseUrl:base + '/v1', apiKey})
     : { locate:unavailable, locateMany:unavailable, check:unavailable },

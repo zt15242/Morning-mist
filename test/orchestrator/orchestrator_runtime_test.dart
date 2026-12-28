@@ -2,11 +2,7 @@ import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _RecordingHost extends NoopOrchestratorHostDelegate {
-  _RecordingHost({
-    this.mutableProbes,
-    super.defaults,
-    super.probes,
-  });
+  _RecordingHost({this.mutableProbes, super.defaults, super.probes});
 
   final Map<String, OrchestratorLiveProbe>? mutableProbes;
   final List<({String member, int seq, String text})> memberWakes = [];
@@ -41,7 +37,11 @@ class _RecordingHost extends NoopOrchestratorHostDelegate {
     required OrchestratorMemberView member,
     required OrchestratorBoardMessage message,
   }) async {
-    memberWakes.add((member: member.name, seq: message.seq, text: message.text));
+    memberWakes.add((
+      member: member.name,
+      seq: message.seq,
+      text: message.text,
+    ));
   }
 
   @override
@@ -122,30 +122,36 @@ void main() {
     return rt;
   }
 
-  test('enter/exit/reminders have zero confirmation gate and slim prompt', () async {
-    final rt = makeRuntime();
-    expect(rt.isEnabled, isFalse);
-    expect(rt.buildCoordinatorReminder(), isNull);
+  test(
+    'enter/exit/reminders have zero confirmation gate and slim prompt',
+    () async {
+      final rt = makeRuntime();
+      expect(rt.isEnabled, isFalse);
+      expect(rt.buildCoordinatorReminder(), isNull);
 
-    rt.enter();
-    expect(rt.isEnabled, isTrue);
-    final reminder = rt.buildCoordinatorReminder()!;
-    expect(reminder, contains('no plan/confirm gate'));
-    expect(reminder, contains('session_new'));
-    expect(reminder, contains('board_post'));
-    expect(reminder, contains('board_read'));
-    expect(reminder, contains('session_models'));
-    expect(reminder.length, lessThan(900));
+      rt.enter();
+      expect(rt.isEnabled, isTrue);
+      final reminder = rt.buildCoordinatorReminder()!;
+      expect(reminder, contains('no plan/confirm gate'));
+      expect(reminder, contains('session_new'));
+      expect(reminder, contains('board_post'));
+      expect(reminder, contains('board_read'));
+      expect(reminder, contains('session_models'));
+      expect(reminder.length, lessThan(900));
 
-    // Spawning is immediately valid with zero confirmation gate.
-    expect(() => rt.validateSpawn(callerSessionId: 'coord-1'), returnsNormally);
+      // Spawning is immediately valid with zero confirmation gate.
+      expect(
+        () => rt.validateSpawn(callerSessionId: 'coord-1'),
+        returnsNormally,
+      );
 
-    rt.exit();
-    expect(rt.isEnabled, isFalse);
-    expect(rt.buildCoordinatorReminder(), isNull);
-    expect(rt.takeExitNote(), contains('exited BaoCode Orchestrator Mode'));
-    expect(rt.takeExitNote(), isNull);
-  });
+      rt.exit();
+      expect(rt.isEnabled, isFalse);
+      expect(rt.buildCoordinatorReminder(), isNull);
+      expect(rt.takeExitNote(), contains('exited BaoCode Orchestrator Mode'));
+      expect(rt.takeExitNote(), isNull);
+    },
+  );
 
   test('validateSpawn & validateFileEdit enforce coordinator-only and files_owned locks released on [done] or kill', () async {
     final rt = makeRuntime();
@@ -191,7 +197,10 @@ void main() {
 
     // Runtime edit check blocks 前端 from editing 后端's files (relative or absolute).
     expect(
-      rt.validateFileEdit(workerSessionId: 'w-fe', filePath: 'lib/api/auth.dart'),
+      rt.validateFileEdit(
+        workerSessionId: 'w-fe',
+        filePath: 'lib/api/auth.dart',
+      ),
       contains('后端'),
     );
     expect(
@@ -221,7 +230,10 @@ void main() {
       returnsNormally,
     );
     expect(
-      rt.validateFileEdit(workerSessionId: 'w-fe', filePath: 'lib/api/auth.dart'),
+      rt.validateFileEdit(
+        workerSessionId: 'w-fe',
+        filePath: 'lib/api/auth.dart',
+      ),
       isNull,
     );
 
@@ -334,7 +346,10 @@ void main() {
     expect(rt.snapshot.pausedCount, 0);
     expect(host.coordinatorResumes, ['continue with tests']);
     expect(host.resumedMembers.map((r) => r.member), ['前端', '后端']);
-    expect(host.resumedMembers.every((r) => r.text == 'continue with tests'), isTrue);
+    expect(
+      host.resumedMembers.every((r) => r.text == 'continue with tests'),
+      isTrue,
+    );
   });
 
   test('readBoard updates lastReadSeq and formats status table', () async {
@@ -376,40 +391,48 @@ void main() {
     expect(statusTable, contains('lib/api'));
   });
 
-  test('loadFromDisk replays board JSONL and rebinds workers in registry', () async {
-    final store = OrchestratorBoardStore(
-      storage: MemoryOrchestratorBoardStorage(),
-    );
-    final rt1 = makeRuntime(store: store, sessionId: 'persisted-coord');
-    rt1.enter();
-    await rt1.setTitle('Persisted Team');
-    await rt1.recordSpawn(
-      name: '后端',
-      sessionId: 'persisted-worker-be',
-      agent: 'codex',
-      model: 'gpt-5.4-codex',
-      worktreePath: '/wt/be',
-      filesOwned: const ['lib/be/'],
-      brief: 'Implement backend',
-    );
-    await rt1.postMessage(from: '后端', text: '@指挥官 halfway done');
-    rt1.dispose();
-    OrchestratorRuntimeRegistry.clear();
+  test(
+    'loadFromDisk replays board JSONL and rebinds workers in registry',
+    () async {
+      final store = OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      );
+      final rt1 = makeRuntime(store: store, sessionId: 'persisted-coord');
+      rt1.enter();
+      await rt1.setTitle('Persisted Team');
+      await rt1.recordSpawn(
+        name: '后端',
+        sessionId: 'persisted-worker-be',
+        agent: 'codex',
+        model: 'gpt-5.4-codex',
+        worktreePath: '/wt/be',
+        filesOwned: const ['lib/be/'],
+        brief: 'Implement backend',
+      );
+      await rt1.postMessage(from: '后端', text: '@指挥官 halfway done');
+      rt1.dispose();
+      OrchestratorRuntimeRegistry.clear();
 
-    final rt2 = makeRuntime(store: store, sessionId: 'fresh-placeholder');
-    final restored = await rt2.loadFromDisk('persisted-coord');
-    expect(restored, isTrue);
-    expect(rt2.isEnabled, isTrue);
-    expect(rt2.snapshot.title, 'Persisted Team');
-    expect(rt2.snapshot.members, hasLength(1));
-    expect(rt2.snapshot.messages, hasLength(2));
-    expect(OrchestratorRuntimeRegistry.isWorkerSession('persisted-worker-be'), isTrue);
-    expect(
-      OrchestratorRuntimeRegistry.resolveWorkerMemberName('persisted-worker-be'),
-      '后端',
-    );
-    expect(OrchestratorRuntimeRegistry.hasActiveInCwd('/wt/be'), isTrue);
-  });
+      final rt2 = makeRuntime(store: store, sessionId: 'fresh-placeholder');
+      final restored = await rt2.loadFromDisk('persisted-coord');
+      expect(restored, isTrue);
+      expect(rt2.isEnabled, isTrue);
+      expect(rt2.snapshot.title, 'Persisted Team');
+      expect(rt2.snapshot.members, hasLength(1));
+      expect(rt2.snapshot.messages, hasLength(2));
+      expect(
+        OrchestratorRuntimeRegistry.isWorkerSession('persisted-worker-be'),
+        isTrue,
+      );
+      expect(
+        OrchestratorRuntimeRegistry.resolveWorkerMemberName(
+          'persisted-worker-be',
+        ),
+        '后端',
+      );
+      expect(OrchestratorRuntimeRegistry.hasActiveInCwd('/wt/be'), isTrue);
+    },
+  );
 
   test('updateMemberSessionId upgrades synthetic new-* id to real UUID in .board.jsonl for cold-start loadFromDisk', () async {
     final store = OrchestratorBoardStore(
@@ -735,7 +758,11 @@ void main() {
   test('readBoard supports local timestamps, mine_only, unread_only, omitted_earlier, seq-gap notes, and coordinator status row', () async {
     var now = DateTime.utc(2026, 12, 24, 23, 55, 0);
     final host = _RecordingHost(
-      defaults: (agentId: 'claude-code', modelId: 'claude-opus-4-6', effort: 'high'),
+      defaults: (
+        agentId: 'claude-code',
+        modelId: 'claude-opus-4-6',
+        effort: 'high',
+      ),
       probes: const {
         'w1': OrchestratorLiveProbe(isOpen: true, isStreaming: false),
         'w2': OrchestratorLiveProbe(isOpen: true, isStreaming: true),
@@ -778,11 +805,13 @@ void main() {
     expect(status, contains('w1 | worker | waiting(paused)'));
     expect(status, contains('w2 | worker | working'));
 
-    // mine_only for w1 returns w1's own spawn brief (#2), @w1 (#5), and @all (#7) — NOT w2's brief (#3) or @指挥官 (#6).
+    // mine_only for paused w1 returns w1's own spawn brief (#2) and @w1 (#5),
+    // NOT #7 (skipped because w1 was paused at post time), w2's brief (#3),
+    // or @指挥官 (#6).
     final mineW1 = rt.readBoard(reader: 'w1', mineOnly: true);
     expect(mineW1, contains('W1 task'));
     expect(mineW1, contains('ping w1'));
-    expect(mineW1, contains('heads up'));
+    expect(mineW1, isNot(contains('heads up')));
     expect(mineW1, isNot(contains('W2 task')));
     expect(mineW1, isNot(contains('ping coord')));
 
@@ -799,6 +828,10 @@ void main() {
       contains('No new messages'),
     );
 
+    // mine_only for live w2 (which WAS in #7's broadcastTargets) includes #7.
+    final mineW2 = rt.readBoard(reader: 'w2', mineOnly: true);
+    expect(mineW2, contains('heads up'));
+
     // since: 0 with small limit reports omitted_earlier + next_since + head.
     final truncated = rt.readBoard(reader: '指挥官', since: 0, limit: 2);
     expect(truncated, contains('omitted_earlier: 3'));
@@ -808,7 +841,10 @@ void main() {
     // Full read explains internal non-message events (title/pause) and formats
     // different-day posts with MM-dd local timestamp.
     final full = rt.readBoard(reader: '指挥官', since: 0, limit: 50);
-    expect(full, contains('sequence gaps correspond to internal non-message events'));
+    expect(
+      full,
+      contains('sequence gaps correspond to internal non-message events'),
+    );
     expect(full, contains('title'));
     expect(full, contains('pause'));
     final firstDayLocal = DateTime.utc(2026, 12, 24, 23, 55, 0).toLocal();
@@ -903,7 +939,10 @@ void main() {
     );
     final revRightAfterSpawn = rt.structureRevision;
     // Do NOT read rt.snapshot before toggling w2 from working -> waiting.
-    probes['w2'] = const OrchestratorLiveProbe(isOpen: true, isStreaming: false);
+    probes['w2'] = const OrchestratorLiveProbe(
+      isOpen: true,
+      isStreaming: false,
+    );
     rt.notifyLiveChanged();
     expect(rt.structureRevision, greaterThan(revRightAfterSpawn));
   });
@@ -918,11 +957,7 @@ void main() {
         'w2': OrchestratorLiveProbe(isOpen: true, isStreaming: false),
       },
     );
-    final rt = makeRuntime(
-      store: store,
-      host: host,
-      sessionId: 'sess-cursors',
-    );
+    final rt = makeRuntime(store: store, host: host, sessionId: 'sess-cursors');
     rt.enter();
 
     await rt.recordSpawn(
@@ -989,13 +1024,229 @@ void main() {
     addTearDown(reloaded.dispose);
     expect(await reloaded.loadFromDisk('sess-cursors'), isTrue);
     expect(reloaded.lastReadSeqFor('指挥官'), 4);
-    final statusAfterReload = reloaded.readBoard(
-      reader: '指挥官',
-      status: true,
-    );
+    final statusAfterReload = reloaded.readBoard(reader: '指挥官', status: true);
     expect(
       statusAfterReload,
       contains('指挥官 | coordinator | waiting | - | false | #4 | #4 | 0'),
     );
+  });
+
+  test('recordSpawn rejects reserved names including system and postMessageWithDelivery skips system read cursor', () async {
+    final store = OrchestratorBoardStore(
+      storage: MemoryOrchestratorBoardStorage(),
+    );
+    final rt = makeRuntime(store: store, sessionId: 'sess-reserved');
+    rt.enter();
+
+    expect(rt.allocateShortName('system'), '成员');
+    expect(rt.allocateShortName('System'), '成员');
+    expect(rt.allocateShortName('所有人'), '成员');
+    expect(rt.allocateShortName('全体'), '成员');
+
+    for (final reserved in [
+      'system',
+      'System',
+      'coordinator',
+      'all',
+      '指挥官',
+      '所有人',
+      '全体',
+    ]) {
+      await expectLater(
+        () => rt.recordSpawn(
+          name: reserved,
+          sessionId: 'sid-$reserved',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'Should fail',
+        ),
+        throwsA(
+          isA<OrchestratorGateException>().having(
+            (e) => e.code,
+            'code',
+            'reserved_member_name',
+          ),
+        ),
+      );
+    }
+
+    await rt.recordSpawn(
+      name: 'w1',
+      sessionId: 'sid-w1',
+      agent: 'claude-code',
+      model: 'claude-opus-4-6',
+      brief: 'Task',
+    );
+    await rt.postMessageWithDelivery(
+      from: 'SYSTEM',
+      text: '@指挥官 [error] Worker failed',
+    );
+    expect(rt.lastReadSeqFor(orchestratorSystemName), 0);
+    expect(rt.snapshot.memberByNameOrSession('w1')!.unreadCount, 0);
+    expect(rt.readBoard(reader: '指挥官', status: true), contains('| 1 | - | -'));
+  });
+
+  test('tiered @all boundaries (live 8/9, active 8/9, explicit bypass guard), coordinator [done] close, and deterministic replay', () async {
+    // --- Boundary 1: live == 8 (4 active + 4 done) wakes ALL 8 + persists broadcastTargets ---
+    final store = OrchestratorBoardStore(
+      storage: MemoryOrchestratorBoardStorage(),
+    );
+    final probes8 = <String, OrchestratorLiveProbe>{
+      for (var i = 1; i <= 8; i++)
+        'w$i': const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+      'old-stopped': const OrchestratorLiveProbe(
+        isOpen: false,
+        isStreaming: false,
+      ),
+    };
+    final host8 = _RecordingHost(probes: probes8);
+    final rt8 = makeRuntime(store: store, host: host8, sessionId: 'sess-b8');
+    rt8.enter();
+    for (var i = 1; i <= 8; i++) {
+      await rt8.recordSpawn(
+        name: 'w$i',
+        sessionId: 's$i',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'W$i',
+      );
+    }
+    await rt8.recordSpawn(
+      name: 'old-stopped',
+      sessionId: 's-old',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      brief: 'old',
+    );
+    for (var i = 1; i <= 4; i++) {
+      await rt8.postMessage(from: 'w$i', text: '@指挥官 [done] done $i');
+    }
+    host8.memberWakes.clear();
+
+    final res8 = await rt8.postMessageWithDelivery(
+      from: '指挥官',
+      text: '@all small team sync',
+    );
+    expect(res8.delivery.woken, hasLength(8));
+    expect(res8.delivery.skippedDone, isEmpty);
+    expect(res8.delivery.skippedStopped, ['old-stopped']);
+    expect(res8.delivery.broadcastNarrowed, isFalse);
+    expect(res8.delivery.broadcastRejected, isFalse);
+    expect(res8.event.broadcastTargets, hasLength(8));
+    for (var i = 1; i <= 4; i++) {
+      expect(rt8.snapshot.memberByNameOrSession('w$i')!.taskDone, isFalse);
+    }
+
+    // Offline reload replays the EXACT same taskDone state with zero live probes!
+    final reloaded8 = OrchestratorRuntime(
+      host: NoopOrchestratorHostDelegate(),
+      boardStore: store,
+      sessionId: 'sess-b8',
+      cwd: '/repo',
+    );
+    addTearDown(reloaded8.dispose);
+    expect(await reloaded8.loadFromDisk('sess-b8'), isTrue);
+    for (var i = 1; i <= 4; i++) {
+      expect(
+        reloaded8.snapshot.memberByNameOrSession('w$i')!.taskDone,
+        isFalse,
+      );
+    }
+
+    // Coordinator [done] mentioning @all still closes the board and wakes 0 workers.
+    host8.memberWakes.clear();
+    final closeWithAll = await rt8.postMessageWithDelivery(
+      from: '指挥官',
+      text: '[done] wrap up, never spam @all',
+    );
+    expect(rt8.snapshot.closed, isTrue);
+    expect(host8.memberWakes, isEmpty);
+    expect(closeWithAll.event.broadcastTargets, isEmpty);
+    expect(
+      rt8.readBoard(reader: 'w1', mineOnly: true),
+      isNot(contains('wrap up, never spam')),
+    );
+
+    // --- Boundary 2: live == 9 (1 active + 8 done) + explicit @w1 must NOT bypass cap! ---
+    final probes9Done = <String, OrchestratorLiveProbe>{
+      for (var i = 1; i <= 9; i++)
+        'd$i': const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+    };
+    final host9Done = _RecordingHost(probes: probes9Done);
+    final rt9Done = makeRuntime(host: host9Done, sessionId: 'sess-b9-done');
+    rt9Done.enter();
+    for (var i = 1; i <= 9; i++) {
+      await rt9Done.recordSpawn(
+        name: 'd$i',
+        sessionId: 'ds$i',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'D$i',
+      );
+    }
+    for (var i = 2; i <= 9; i++) {
+      await rt9Done.postMessage(from: 'd$i', text: '@指挥官 [done] done $i');
+    }
+    host9Done.memberWakes.clear();
+
+    final mixed9 = await rt9Done.postMessageWithDelivery(
+      from: '指挥官',
+      text: '@all @d1 sync active only',
+    );
+    expect(mixed9.delivery.woken, ['d1']);
+    expect(mixed9.delivery.skippedDone, hasLength(8));
+    expect(mixed9.delivery.broadcastNarrowed, isTrue);
+    expect(mixed9.delivery.broadcastRejected, isFalse);
+    expect(mixed9.event.broadcastTargets, isEmpty);
+    for (var i = 2; i <= 9; i++) {
+      expect(rt9Done.snapshot.memberByNameOrSession('d$i')!.taskDone, isTrue);
+    }
+
+    // --- Boundary 3: active == 9 (> 8) rejects blind fan-out with broadcastNarrowed == false ---
+    final probes9Active = <String, OrchestratorLiveProbe>{
+      for (var i = 1; i <= 9; i++)
+        'a$i': const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+    };
+    final host9Active = _RecordingHost(probes: probes9Active);
+    final rt9Active = makeRuntime(
+      host: host9Active,
+      sessionId: 'sess-b9-active',
+    );
+    rt9Active.enter();
+    for (var i = 1; i <= 9; i++) {
+      await rt9Active.recordSpawn(
+        name: 'a$i',
+        sessionId: 'as$i',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'A$i',
+      );
+    }
+    host9Active.memberWakes.clear();
+
+    final rejected9 = await rt9Active.postMessageWithDelivery(
+      from: '指挥官',
+      text: '@all everyone stop',
+    );
+    expect(rejected9.delivery.broadcastRejected, isTrue);
+    expect(rejected9.delivery.broadcastNarrowed, isFalse);
+    expect(rejected9.delivery.woken, isEmpty);
+    expect(rejected9.delivery.skippedOverCap, hasLength(9));
+    expect(rejected9.delivery.broadcastNote, contains('@name'));
+    expect(rejected9.event.broadcastTargets, isEmpty);
+    expect(host9Active.memberWakes, isEmpty);
+
+    // --- Boundary 4: active == 8 + 1 done (live == 9) narrows cleanly to the 8 active ---
+    await rt9Active.postMessage(from: 'a9', text: '@指挥官 [done] finished 9');
+    host9Active.memberWakes.clear();
+    final narrowed8 = await rt9Active.postMessageWithDelivery(
+      from: '指挥官',
+      text: '@all active 8 sync',
+    );
+    expect(narrowed8.delivery.broadcastRejected, isFalse);
+    expect(narrowed8.delivery.broadcastNarrowed, isTrue);
+    expect(narrowed8.delivery.woken, hasLength(8));
+    expect(narrowed8.delivery.skippedDone, ['a9']);
+    expect(rt9Active.snapshot.memberByNameOrSession('a9')!.taskDone, isTrue);
   });
 }

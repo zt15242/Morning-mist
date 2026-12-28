@@ -6,7 +6,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
-const _commit = 'e53c7c9ec5c95a278a2c4b4ee9de0080ef221e25'; // v0.1.47
+const _commit = '1da55129218f71dcfceec14a5306d041f60c6b07'; // v0.1.67
 const _source = 'https://github.com/Mars-CRM-Agent/OpenSkydive.git';
 const _node = 'v24.21.0';
 const _hashes = {

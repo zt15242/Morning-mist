@@ -5,16 +5,16 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
-const _version = '0.84.1';
+const _version = '0.87.0';
 const _checksums = {
   'darwin-arm64.tar.gz':
-      '7e5dafe638814366f8d97bdb59eafbe06a5791503e05972e62941b68f13270a2',
+      '41ecbd3418a905c92624c11514ace06728181fbd5d5fde3b46d3e68d311a435a',
   'darwin-x86_64.tar.gz':
-      '5c71fc771ea2ab9b7928ca2807438fc9b4dbb152ab836f5d2a3c6eb5015951f1',
+      'd12c57f66c490ba14af30404c09e4d3b79ba720460600eecf5f55cbb6729266e',
   'windows-arm64.zip':
-      '141d96162da4caff4860d029545619b81db9a57f7efcb45784cae5d47ee462f3',
+      'dc162402db7528355bfb6aaa9922329f3b123f56779b1e407d874e6a5f2568cd',
   'windows-x86_64.zip':
-      '73c012fa4b560ea4a7da4e506af82f18ed4fe64614b4f92f47a961cd9a749b3c',
+      'bb8848127a1712ce7dba7a259a274a4aa01d6d0bcec3b62d6ab1cd298b29194d',
 };
 
 Future<void> main(List<String> arguments) async {
@@ -86,11 +86,8 @@ Future<void> bundleCuaDriver(
       await Directory(helpers).create(recursive: true);
       await _run('ditto', [signedApp, p.join(helpers, 'CuaDriver.app')]);
     } else {
-      for (final file in [
-        'cua-driver.exe',
-        'cua-driver-uia.exe',
-        'cua-cursor-theme.exe',
-      ]) {
+      // The current Windows release has no separate cursor-theme executable.
+      for (final file in ['cua-driver.exe', 'cua-driver-uia.exe']) {
         await File(p.join(source, file)).copy(p.join(notices, file));
       }
     }

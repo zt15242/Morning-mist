@@ -1225,7 +1225,11 @@ void main() {
       Future<AgentThread> run() async {
         final agent = workspace.startAgent(workspace.projectAt(app));
         agent.session.send(const ComposerMessage(text: 'build it'));
-        for (var i = 0; i < 300 && !agent.session.isStreaming; i++) {
+        for (
+          var i = 0;
+          i < 300 && (!agent.session.isStreaming || agent.id == null);
+          i++
+        ) {
           await Future<void>.delayed(const Duration(milliseconds: 10));
         }
         workspace.notifyListeners();
@@ -1257,6 +1261,7 @@ void main() {
       expect(notes(mia), isEmpty);
       expect(notes(assistant).last, contains('done: "${second.title}"'));
       await pumpEventQueue();
+      expect(second.id, isNotNull);
       expect(store.preferences['watching'], {
         mia.id: [second.id],
       });
@@ -2109,6 +2114,46 @@ a note
       final later = start.add(const Duration(hours: 25));
       text = BotEvents.withEvents(text, const [], later);
       expect(BotEvents.latest(text, 100), isEmpty);
+    });
+  });
+
+  group('Bot summary', () {
+    test('single-pass summary matches individual getters across mixed chat '
+        'and group items', () async {
+      final workspace = Workspace.mock();
+      final bots = Bots(workspace: workspace, folders: MemoryBotFolders());
+      await bots.start();
+      addTearDown(bots.dispose);
+      final bot = bots.save(name: 'Mina', identity: '', abilities: {});
+      final thread = bots.threadFor(bot);
+      final session = thread.session;
+
+      session.send(const ComposerMessage(text: 'hi direct'), fromUser: true);
+      for (var i = 0; i < 100 && session.isStreaming; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final s1 = bots.summary(bot);
+      expect(s1.thread, thread);
+      expect(s1.model, bots.modelOf(bot));
+      expect(s1.typing, bots.typing(bot));
+      expect(s1.unread, bots.unread(bot));
+      expect(s1.lastLine, bots.lastLine(bot));
+      expect(s1.chattedAt, bots.chattedAt(bot));
+
+      bots.seen(bot);
+      session.send(
+        ComposerMessage(text: botEventMessage('[group g1] group ping')),
+        fromUser: true,
+      );
+      for (var i = 0; i < 100 && session.isStreaming; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final s2 = bots.summary(bot);
+      expect(s2.unread, bots.unread(bot));
+      expect(s2.lastLine, bots.lastLine(bot));
+      expect(s2.chattedAt, bots.chattedAt(bot));
+      expect(s2.typing, bots.typing(bot));
+      expect(s2.unread, 0);
     });
   });
 }

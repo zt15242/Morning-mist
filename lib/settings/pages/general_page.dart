@@ -9,6 +9,7 @@ import '../../bash_exe/bao_bash_view.dart';
 import '../../cua/cua_driver.dart';
 import '../../cua/hud_controller.dart';
 import 'stash_hotkey_field.dart';
+import '../../ide/editor_preview.dart';
 import '../../ide/explorer_compact_folders.dart';
 import '../../ide/explorer_excludes.dart';
 import '../../ide/file_encoding.dart';
@@ -346,6 +347,7 @@ class GeneralSettingsPage extends StatelessWidget {
         ?settings,
         TerminalCopyOnSelection.on,
         ExplorerCompactFolders.on,
+        EditorPreview.on,
         FileEncodingSettings.defaultEncoding,
         FileEncodingSettings.autoGuess,
       ]),
@@ -781,6 +783,22 @@ class GeneralSettingsPage extends StatelessWidget {
                           );
                         } else {
                           ExplorerCompactFolders.set(on);
+                        }
+                      },
+                    ),
+                    SettingsSwitchRow(
+                      label: l10n.editorPreviewSetting,
+                      description: l10n.editorPreviewSettingDescription,
+                      value: EditorPreview.on.value,
+                      onChanged: (on) {
+                        EditorPreview.on.value = on;
+                        if (settings != null) {
+                          _write(
+                            EditorPreview.settingKey,
+                            EditorPreview.setting(on),
+                          );
+                        } else {
+                          EditorPreview.set(on);
                         }
                       },
                     ),

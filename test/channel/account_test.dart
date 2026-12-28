@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:baocode/channel/account/account_api.dart';
 import 'package:baocode/channel/account/channel_account.dart';
+import 'package:baocode/channel/account/native_login.dart';
 import 'package:baocode/channel/account/newapi_adapter.dart';
 import 'package:baocode/channel/account/sub2api_adapter.dart';
 import 'package:baocode/channel/channel_gate.dart';
@@ -169,8 +172,10 @@ void main() {
       adapter.credential = null;
       site.routes['POST /api/v1/auth/login'] = (_) =>
           sub({'requires_2fa': true, 'temp_token': 'temporary'});
-      site.routes['POST /api/v1/auth/login/2fa'] = (_) =>
-          sub({'refresh_token': 'verified-refresh'});
+      site.routes['POST /api/v1/auth/login/2fa'] = (_) => sub({
+        'refresh_token': 'verified-refresh',
+        'access_token': 'verified-access',
+      });
       final pending = await adapter.signInWithPassword(
         email: 'person@example.com',
         password: 'password',
@@ -191,6 +196,9 @@ void main() {
         'totp_code': '123456',
       });
       expect(adapter.credential, 'verified-refresh');
+      await adapter.profile();
+      expect(site.sent.last.headers['Authorization'], 'Bearer verified-access');
+      expect(site.paths, isNot(contains('POST /api/v1/auth/refresh')));
     });
 
     test('trades the refresh token for the next, and reads the user', () async {
@@ -200,6 +208,47 @@ void main() {
       expect(site.sent.last.headers['Authorization'], 'Bearer a1');
       expect(profile.balance, 12.5);
       expect(profile.name, 'sub@example.com');
+    });
+
+    test('a late 401 reuses the token another request has refreshed', () async {
+      final sentWithOldToken = Completer<void>();
+      final lateRejection = Completer<AccountResponse>();
+      site.routes['POST /api/v1/auth/login'] = (_) =>
+          sub({'refresh_token': 'rt0', 'access_token': 'old-access'});
+      site.routes['GET /api/v1/auth/me'] = (sent) =>
+          sent.headers['Authorization'] == 'Bearer a1'
+          ? sub({'email': 'sub@example.com'})
+          : const AccountResponse(401, null);
+      site.routes['POST /api/v1/user/mobile-account/exchange'] = (sent) {
+        expect(sent.headers['Authorization'], 'Bearer a1');
+        return const AccountResponse(200, {});
+      };
+      final concurrent = Sub2ApiAdapter(
+        site: _sub2api,
+        credential: null,
+        send: (method, url, {headers = const {}, json}) {
+          if (url.path.endsWith('/exchange') &&
+              headers['Authorization'] == 'Bearer old-access') {
+            sentWithOldToken.complete();
+            return lateRejection.future;
+          }
+          return site.send(method, url, headers: headers, json: json);
+        },
+      );
+      await concurrent.signInWithPassword(
+        email: 'sub@example.com',
+        password: 'pw',
+      );
+      final sync = concurrent.mobileAccountRequest('POST', '/exchange');
+      await sentWithOldToken.future;
+      expect((await concurrent.profile()).email, 'sub@example.com');
+      lateRejection.complete(const AccountResponse(401, null));
+      expect((await sync).status, 200);
+      expect(
+        site.paths.where((path) => path.endsWith('/auth/refresh')),
+        hasLength(1),
+      );
+      expect(concurrent.credential, 'rt1');
     });
 
     test('speaks to a key as its group\'s platform does', () async {
@@ -563,6 +612,92 @@ void main() {
       expect(store.credential, 'rt1');
     });
 
+    for (final hasAccessToken in [true, false]) {
+      testWidgets('one sign-in tap works with device sync '
+          '(${hasAccessToken ? 'login access token' : 'shared refresh'})', (
+        tester,
+      ) async {
+        site = sub2apiSite();
+        site.routes['POST /api/v1/auth/login'] = (_) => sub({
+          'refresh_token': 'login-refresh',
+          if (hasAccessToken) 'access_token': 'login-access',
+          'expires_in': 3600,
+        });
+        var refreshed = false;
+        site.routes['POST /api/v1/auth/refresh'] = (sent) {
+          expect(sent.json, {'refresh_token': 'login-refresh'});
+          if (refreshed) return const AccountResponse(401, null);
+          refreshed = true;
+          return sub({
+            'access_token': 'refreshed-access',
+            'refresh_token': 'rotated-refresh',
+            'expires_in': 3600,
+          });
+        };
+        site.routes['POST /api/v1/user/mobile-account/exchange'] = (_) =>
+            const AccountResponse(200, {});
+
+        final account = accountOf(_sub2api);
+        addTearDown(account.dispose);
+        await account.load();
+        Future<AccountResponse>? deviceSync;
+        account.addListener(() {
+          if (account.signedIn && deviceSync == null) {
+            deviceSync = account.mobileAccountRequest('POST', '/exchange');
+          }
+        });
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () =>
+                      unawaited(showAccountLogin(context, account)),
+                  child: const Text('Open login'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open login'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byType(TextField).at(0),
+          'person@example.com',
+        );
+        await tester.enterText(find.byType(TextField).at(1), 'password');
+        await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+        await tester.pumpAndSettle();
+
+        expect(account.signedIn, isTrue);
+        expect(account.provider, isNotNull);
+        expect(account.profile?.email, 'sub@example.com');
+        expect(find.byType(Dialog), findsNothing);
+        expect((await deviceSync!).status, 200);
+        final expectedAccess = hasAccessToken
+            ? 'login-access'
+            : 'refreshed-access';
+        expect(
+          site.sent
+              .singleWhere((s) => s.url.path.endsWith('/exchange'))
+              .headers,
+          containsPair('Authorization', 'Bearer $expectedAccess'),
+        );
+        expect(
+          site.paths.where((p) => p.endsWith('/auth/login')),
+          hasLength(1),
+        );
+        expect(
+          site.paths.where((p) => p.endsWith('/auth/refresh')),
+          hasLength(hasAccessToken ? 0 : 1),
+        );
+        expect(
+          store.credential,
+          hasAccessToken ? 'login-refresh' : 'rotated-refresh',
+        );
+      });
+    }
+
     test('speaks OpenAI\'s Responses to a sub2api key for OpenAI', () async {
       site = sub2apiSite();
       final account = accountOf(_sub2api);
@@ -847,7 +982,7 @@ void main() {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 50)),
     );
-    await tester.pump();
+    await tester.pumpAndSettle();
     final create = site.sent.lastWhere(
       (s) => s.method == 'POST' && s.url.path == '/api/token/',
     );

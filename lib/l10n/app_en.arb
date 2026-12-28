@@ -2105,6 +2105,37 @@
       }
     }
   },
+  "stripHandedCount": "{count, plural, =1{1 sub-conversation} other{{count} sub-conversations}}",
+  "@stripHandedCount": {
+    "description": "Collapsible header for the sub-conversations strip above the composer.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stripHandedWaiting": "{count} waiting",
+  "@stripHandedWaiting": {
+    "description": "Count of sub-conversations waiting on the user, shown on the right of the collapsible header.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stripHandedRunning": "{count} working",
+  "@stripHandedRunning": {
+    "description": "Count of running sub-conversations, shown on the right of the collapsible header.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stripArchiveFinished": "Archive Finished",
+  "@stripArchiveFinished": {
+    "description": "Context menu item on the sub-conversations strip: archives all completed or failed sub-conversations."
+  },
   "stripUndoAll": "Undo all",
   "stripKeepAll": "Keep all",
   "stripAlwaysAccept": "Always accept",
@@ -2601,6 +2632,24 @@
   "@explorerCannotReadFolder": {
     "placeholders": {
       "error": {
+        "type": "String"
+      }
+    }
+  },
+  "explorerSymbolicLink": "Symbolic link",
+  "explorerSymbolicLinkTarget": "Symbolic link → {target}",
+  "@explorerSymbolicLinkTarget": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "explorerBrokenSymbolicLink": "Broken symbolic link",
+  "explorerBrokenSymbolicLinkTarget": "Broken symbolic link → {target}",
+  "@explorerBrokenSymbolicLinkTarget": {
+    "placeholders": {
+      "target": {
         "type": "String"
       }
     }
@@ -4807,6 +4856,8 @@
   "explorerExcludeSettingPlaceholder": "e.g. .git, node_modules, *.log",
   "explorerCompactFoldersSetting": "Compact folders",
   "explorerCompactFoldersSettingDescription": "Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)",
+  "editorPreviewSetting": "Preview editors",
+  "editorPreviewSettingDescription": "Open files clicked in the explorer as preview tabs, replaced by the next one until pinned by a double click or an edit. (workbench.editor.enablePreview)",
   "gitAutoFetchSetting": "Git auto-fetch",
   "gitAutoFetchSettingDescription": "Periodically fetch the current branch's remote in the background so incoming commits appear without a manual Fetch. (git.autofetchInterval)",
   "gitAutoFetchOff": "Off",
@@ -11610,6 +11661,18 @@
   },
   "swarmStallResume": "Resume",
   "swarmStallDismiss": "Dismiss",
+  "orchestratorCoordinatorBlockedQuota": "Coordinator stopped: quota reached",
+  "orchestratorCoordinatorBlockedQuotaWithReset": "Coordinator stopped: quota reached (resets {time})",
+  "@orchestratorCoordinatorBlockedQuotaWithReset": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "orchestratorCoordinatorBlockedAuth": "Coordinator stopped: sign-in required",
+  "orchestratorCoordinatorSwitchModel": "Switch model",
+  "orchestratorCoordinatorRetry": "Retry",
   "modelsDisplayNames": "Model Display Names",
   "modelsDisplayNamesDescription": "Unified display names shown on desktop and mobile. Leave a field blank to auto-shorten.",
   "modelsDisplayNamesEdit": "Edit",

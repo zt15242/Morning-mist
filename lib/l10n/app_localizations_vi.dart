@@ -3473,6 +3473,30 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
+  String stripHandedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count cuộc trò chuyện phụ',
+      one: '1 cuộc trò chuyện phụ',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stripHandedWaiting(int count) {
+    return '$count đang chờ bạn';
+  }
+
+  @override
+  String stripHandedRunning(int count) {
+    return '$count đang làm việc';
+  }
+
+  @override
+  String get stripArchiveFinished => 'Lưu trữ mục đã kết thúc';
+
+  @override
   String get stripUndoAll => 'Hoàn tác tất cả';
 
   @override
@@ -4033,6 +4057,22 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String explorerCannotReadFolder(String error) {
     return 'Không thể đọc thư mục: $error';
+  }
+
+  @override
+  String get explorerSymbolicLink => 'Liên kết tượng trưng';
+
+  @override
+  String explorerSymbolicLinkTarget(String target) {
+    return 'Liên kết tượng trưng → $target';
+  }
+
+  @override
+  String get explorerBrokenSymbolicLink => 'Liên kết tượng trưng bị hỏng';
+
+  @override
+  String explorerBrokenSymbolicLinkTarget(String target) {
+    return 'Liên kết tượng trưng bị hỏng → $target';
   }
 
   @override
@@ -4699,42 +4739,43 @@ class AppLocalizationsVi extends AppLocalizations {
   String get commonRefresh => 'Làm mới';
 
   @override
-  String get scmRefreshCurrentRepository => 'Refresh Current Repository Status';
+  String get scmRefreshCurrentRepository =>
+      'Làm mới trạng thái kho lưu trữ hiện tại';
 
   @override
-  String get scmRescanProjectRepositories => 'Rescan Project Repositories';
+  String get scmRescanProjectRepositories => 'Quét lại kho lưu trữ dự án';
 
   @override
-  String get scmRescanningProjectRepositories =>
-      'Scanning project repositories…';
+  String get scmRescanningProjectRepositories => 'Đang quét kho lưu trữ dự án…';
 
   @override
   String get scmRescanProjectRepositoriesTooltip =>
-      'Find Git repositories in the open project folders and update the repository list.';
+      'Tìm các kho lưu trữ Git trong thư mục dự án đang mở và cập nhật danh sách kho lưu trữ.';
 
   @override
   String scmRescanRepositoriesFound(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: 'Found $count new repositories.',
-      one: 'Found 1 new repository.',
+      other: 'Đã tìm thấy $count kho lưu trữ mới.',
     );
     return '$_temp0';
   }
 
   @override
-  String get scmRescanRepositoriesUpToDate => 'Repository list is up to date.';
+  String get scmRescanRepositoriesUpToDate =>
+      'Danh sách kho lưu trữ đã được cập nhật.';
 
   @override
-  String get scmRescanRepositoriesUpdated => 'Repository list updated.';
+  String get scmRescanRepositoriesUpdated =>
+      'Đã cập nhật danh sách kho lưu trữ.';
 
   @override
-  String get scmRescanRepositoriesNone => 'No Git repositories found.';
+  String get scmRescanRepositoriesNone => 'Không tìm thấy kho lưu trữ Git nào.';
 
   @override
   String scmRescanRepositoriesFailed(String error) {
-    return 'Could not rescan project repositories: $error';
+    return 'Không thể quét lại kho lưu trữ dự án: $error';
   }
 
   @override
@@ -6765,6 +6806,13 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String get explorerCompactFoldersSettingDescription =>
       'Hiển thị thư mục dạng thu gọn, gộp các thư mục chỉ có một thư mục con thành một dòng (ví dụ: java/com/example). (explorer.compactFolders)';
+
+  @override
+  String get editorPreviewSetting => 'Tab xem trước';
+
+  @override
+  String get editorPreviewSettingDescription =>
+      'Mở tệp được bấm trong trình khám phá bằng tab xem trước, được thay bằng tệp mở tiếp theo cho đến khi ghim bằng nhấp đúp hoặc chỉnh sửa. (workbench.editor.enablePreview)';
 
   @override
   String get gitAutoFetchSetting => 'Tự động fetch Git';
@@ -18075,6 +18123,25 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get swarmStallDismiss => 'Bỏ qua';
+
+  @override
+  String get orchestratorCoordinatorBlockedQuota =>
+      'Điều phối viên đã dừng: hết hạn mức';
+
+  @override
+  String orchestratorCoordinatorBlockedQuotaWithReset(String time) {
+    return 'Điều phối viên đã dừng: hết hạn mức (đặt lại $time)';
+  }
+
+  @override
+  String get orchestratorCoordinatorBlockedAuth =>
+      'Điều phối viên đã dừng: cần đăng nhập lại';
+
+  @override
+  String get orchestratorCoordinatorSwitchModel => 'Đổi mô hình';
+
+  @override
+  String get orchestratorCoordinatorRetry => 'Thử lại';
 
   @override
   String get modelsDisplayNames => 'Tên hiển thị mô hình';

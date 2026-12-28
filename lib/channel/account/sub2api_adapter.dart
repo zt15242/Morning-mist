@@ -26,6 +26,8 @@ class Sub2ApiAdapter extends AccountAdapter {
   final Random _random;
   String? _access;
   DateTime _accessUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  Future<String>? _refreshing;
+  int _sessionEpoch = 0;
   final _rawKeys = <String, String>{};
 
   Uri _url(String path, [Map<String, String>? query]) =>
@@ -67,6 +69,11 @@ class Sub2ApiAdapter extends AccountAdapter {
     }
     if (data case {'refresh_token': final String refresh}
         when refresh.isNotEmpty) {
+      _resetSession();
+      if (data case {'access_token': final String token}
+          when token.isNotEmpty) {
+        _keepAccess(token, data);
+      }
       renewed(refresh);
       return null;
     }
@@ -84,20 +91,35 @@ class Sub2ApiAdapter extends AccountAdapter {
     return null;
   }
 
-  /// An access token good for a minute more, traded for if need be.
-  Future<String> _token({bool fresh = false}) async {
-    if (!fresh && _access != null) {
-      if (_accessUntil.isAfter(now().add(const Duration(minutes: 1)))) {
-        return _access!;
-      }
-    }
+  /// Account setup and background device sync share a rotating refresh token.
+  /// Only one request may exchange it, including when several calls get 401.
+  Future<String> _token({String? rejected}) async {
     final refresh = credential;
     if (refresh == null) throw const AccountSignedOut();
+    if (_refreshing case final pending?) return pending;
+    if (_access case final token?
+        when token != rejected &&
+            _accessUntil.isAfter(now().add(const Duration(minutes: 1)))) {
+      return token;
+    }
+    final pending = _refresh(refresh, _sessionEpoch);
+    _refreshing = pending;
+    try {
+      return await pending;
+    } finally {
+      if (identical(_refreshing, pending)) _refreshing = null;
+    }
+  }
+
+  Future<String> _refresh(String refresh, int epoch) async {
     final response = await send(
       'POST',
       _url('/auth/refresh'),
       json: {'refresh_token': refresh},
     );
+    if (epoch != _sessionEpoch || credential != refresh) {
+      throw const AccountSignedOut();
+    }
     if (response.status == 401 || response.status == 403) {
       forget();
       throw const AccountSignedOut();
@@ -107,15 +129,32 @@ class Sub2ApiAdapter extends AccountAdapter {
       {'access_token': final String token} when token.isNotEmpty => token,
       _ => throw const AccountError('no access token'),
     };
+    _keepAccess(token, data);
     if (data case {'refresh_token': final String next} when next.isNotEmpty) {
       renewed(next);
     }
+    return token;
+  }
+
+  void _keepAccess(String token, Object? data) {
     _access = token;
     _accessUntil = now().add(switch (data) {
       {'expires_in': final num seconds} => Duration(seconds: seconds.toInt()),
       _ => const Duration(minutes: 5),
     });
-    return token;
+  }
+
+  void _resetSession() {
+    _sessionEpoch++;
+    _access = null;
+    _refreshing = null;
+    _rawKeys.clear();
+  }
+
+  @override
+  void forget() {
+    _resetSession();
+    super.forget();
   }
 
   /// [response]'s `data`, if it succeeded.
@@ -139,17 +178,24 @@ class Sub2ApiAdapter extends AccountAdapter {
     Map<String, String> headers = const {},
     Object? json,
   }) async {
+    final epoch = _sessionEpoch;
+    String? rejected;
     for (var attempt = 0; ; attempt++) {
-      final token = await _token(fresh: attempt > 0);
+      final token = await _token(rejected: rejected);
+      if (epoch != _sessionEpoch) throw const AccountSignedOut();
       final response = await send(
         method,
         _url(path, query),
         headers: {...headers, 'Authorization': 'Bearer $token'},
         json: json,
       );
-      if (response.status == 401 && attempt == 0) continue;
+      if (epoch != _sessionEpoch) throw const AccountSignedOut();
+      if (response.status == 401 && attempt == 0) {
+        rejected = token;
+        continue;
+      }
       if (response.status == 401) {
-        forget();
+        if (_access == token) forget();
         throw const AccountSignedOut();
       }
       return _data(response);
@@ -170,8 +216,11 @@ class Sub2ApiAdapter extends AccountAdapter {
       throw ArgumentError.value(path, 'path', 'must be an absolute API path');
     }
     final route = Uri.parse(path);
+    final epoch = _sessionEpoch;
+    String? rejected;
     for (var attempt = 0; ; attempt++) {
-      final token = await _token(fresh: attempt > 0);
+      final token = await _token(rejected: rejected);
+      if (epoch != _sessionEpoch) throw const AccountSignedOut();
       final response = await send(
         method,
         site.url.replace(
@@ -185,7 +234,11 @@ class Sub2ApiAdapter extends AccountAdapter {
         },
         json: json,
       );
-      if (response.status == 401 && attempt == 0) continue;
+      if (epoch != _sessionEpoch) throw const AccountSignedOut();
+      if (response.status == 401 && attempt == 0) {
+        rejected = token;
+        continue;
+      }
       return response;
     }
   }
@@ -444,7 +497,6 @@ class Sub2ApiAdapter extends AccountAdapter {
         // Forgotten here all the same; it ends on the site in time.
       }
     }
-    _access = null;
     forget();
   }
 }

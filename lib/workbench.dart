@@ -419,6 +419,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   late final _sessionLinks = WorkspaceSessionLinks(
     _workspace,
     onOpen: _openLinkedAgent,
+    onDelete: _deleteThread,
   );
 
   /// A conversation named in another's steps or cards, opened as the
@@ -538,6 +539,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final backend? when backend.supported && !_ideWindow => ChatTerminals(
       backend,
       rootOf: () => (_agentThread ?? _workspace.current)?.project.path,
+      sessionOf: () => (_agentThread ?? _workspace.current)?.session,
+      sharedSessionsOf: _sharedTerminalSessions,
       // A remote project's on its host.
       backendFor: (location) => ProjectHost.of(location).terminals(backend),
       // A workspace's in its first folder (its own is only its settings).
@@ -551,6 +554,26 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     )..onLastClosed = _focusCurrentChat,
     _ => null,
   }?..addListener(_terminalsChanged);
+
+  /// The visible conversations sharing [root]'s terminal panel: the active
+  /// session alone when single-pane, or every split pane of [root].
+  Iterable<Object> _sharedTerminalSessions(String root) sync* {
+    if (_agentThread case final thread?) {
+      if (thread.project.path == root) yield thread.session;
+      return;
+    }
+    final panes = _workspace.grid.panes;
+    if (panes.isEmpty) {
+      if (_workspace.current case final current?
+          when current.project.path == root) {
+        yield current.session;
+      }
+      return;
+    }
+    for (final pane in panes) {
+      if (pane.project.path == root) yield pane.session;
+    }
+  }
 
   /// The title bars' toggles and the window's commands follow them.
   void _terminalsChanged() {
@@ -572,7 +595,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           onSave: () => _workspace.keepSidePanelView(_sidePanel.toJson()),
           settings: widget.settings?.files?.settings,
         )
-        ..pane = (() => _panesSidePanels ? _workspace.current?.session : null)
+        ..pane = (() => (_agentThread ?? _workspace.current)?.session)
+        ..singlePane = (() => !_panesSidePanels)
         ..addListener(_sidePanelChanged);
 
   /// Whether agents side by side each have a side panel of their own,
@@ -590,7 +614,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       Workbench.resolveBackdropArrangement(
         layout: _layout,
         sharedSidePanelVisible:
-            _sidePanelShown &&
+            _sidePanel.isShown &&
             !_sidePanelHidden &&
             !_sidePanelGaveWay &&
             !_replacingChat &&
@@ -598,6 +622,27 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             !_panesSidePanels,
         showsIde: _showsIde,
       );
+
+  void _holdSidebarGivingWay() {
+    _sidebarGivingWay = true;
+    _givingWayTimer?.cancel();
+    _givingWayTimer = Timer(_duration, () {
+      if (mounted) setState(() => _sidebarGivingWay = false);
+    });
+  }
+
+  /// Keeps the cached transition state aligned when the active session
+  /// changes without firing [_sidePanelChanged].
+  void _syncSidePanelState() {
+    final wasShown = _sidePanelShown;
+    final sidebarDocked =
+        _docked &&
+        !(!_narrow && _docked && wasShown && !_roomForSides && _sidePanelLast);
+    _sidePanelShown = _sidePanel.isShown;
+    _sidePanelAsks = _sidePanel.asks;
+    _sidePanelGaveWay = _sidePanel.gaveWay();
+    if (sidebarDocked && !_sidebarDocked) _holdSidebarGivingWay();
+  }
 
   /// The title bars' toggles follow it (not its width, as it is dragged).
   /// Asked for where it had given way, or with no room for it and the
@@ -627,13 +672,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       if (!shown && _sidesClash) _docked = false;
     }
     _sidePanelShown = _sidePanel.isShown;
-    if (sidebarDocked && !_sidebarDocked) {
-      _sidebarGivingWay = true;
-      _givingWayTimer?.cancel();
-      _givingWayTimer = Timer(_duration, () {
-        if (mounted) setState(() => _sidebarGivingWay = false);
-      });
-    }
+    if (sidebarDocked && !_sidebarDocked) _holdSidebarGivingWay();
     if (mounted) setState(() {});
   }
 
@@ -651,7 +690,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ? _sidePanel.shownIn(thread.session) &&
             !_sidePanelHidden &&
             !_sidePanel.gaveWay(thread.session)
-      : _sidePanelShown &&
+      : _sidePanel.shownIn(thread.session) &&
             !_sidePanelHidden &&
             !_sidePanel.gaveWay() &&
             (_agentThread != null || identical(thread, _workspace.current));
@@ -810,10 +849,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     ChannelGate.current?.addListener(_channelGateChanged);
     widget.settings?.files?.changes.addListener(_settingsFilesChanged);
     _settingsFilesChanged();
-    _sidePanelShown = _sidePanel.isShown;
-    _sidePanelAsks = _sidePanel.asks;
     _workspace.addListener(_restoreSidePanel);
     _restoreSidePanel();
+    _syncSidePanelState();
+    _workspace.addListener(_syncSidePanelState);
     _workspace.addListener(_syncWorkspaceFolders);
     _workspace.addListener(_reloadedElsewhere);
     _workspace.addListener(_syncChatNavigation);
@@ -960,6 +999,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       if (identical(was, thread.session)) continue;
       _chatSessions[thread] = thread.session;
       _sidePanel.carryOver(was, thread.session);
+      _terminals?.carryOver(was, thread.session);
       // A chat of the conversation before is not shown again: built anew.
       _chatKeys[thread] = GlobalKey();
       _ideChatKeys[thread] = GlobalKey();
@@ -1073,12 +1113,20 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         null => null,
       };
 
+  bool _sidePanelRestored = false;
+
   /// The side panel as the last run left it, once the workspace has read
   /// that (after this is built).
   void _restoreSidePanel() {
     if (_workspace.sidePanelView case final view?) {
-      _workspace.removeListener(_restoreSidePanel);
-      _sidePanel.restore(view);
+      if (!_sidePanelRestored) {
+        _sidePanelRestored = true;
+        _sidePanel.restore(view);
+      }
+      if ((_agentThread ?? _workspace.current) case final thread?) {
+        _sidePanel.applyRestoredShown(thread.session);
+        _workspace.removeListener(_restoreSidePanel);
+      }
     }
   }
 
@@ -1277,6 +1325,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ..dispose();
     _chatCode?.dispose();
     _workspace.removeListener(_restoreSidePanel);
+    _workspace.removeListener(_syncSidePanelState);
     _workspace.removeListener(_syncWorkspaceFolders);
     _workspace.removeListener(_reloadedElsewhere);
     _workspace.removeListener(_syncChatNavigation);
@@ -1519,7 +1568,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final terminals = _terminals;
     if (terminals == null) return;
     final root = thread.project.path;
-    if (!terminals.shownFor(root)) return terminals.show(root: root);
+    if (!terminals.shownFor(root)) {
+      return terminals.show(root: root, session: thread.session);
+    }
     if (terminals.hide(root: root)) _focusCurrentChat();
   }
 
@@ -2375,8 +2426,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             ),
             null => const <ChatKeyTarget>[],
           };
-    final window = _chatCommands();
-    final chatCommands = ChatKeys.commandsOf(chat);
+    Map<String, VoidCallback>? window;
+    Map<String, VoidCallback> resolveWindow() => window ??= _chatCommands();
+    Map<String, VoidCallback>? chatCommands;
+    Map<String, VoidCallback> resolveChatCommands() =>
+        chatCommands ??= ChatKeys.commandsOf(chat);
     final pending = _pendingChords;
     KeybindingResolution resolve(bool Function(String command) canRun) =>
         KeybindingService.instance.resolveEvent(
@@ -2394,22 +2448,22 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         ? resolve(
             (command) =>
                 command.startsWith('workbench.action.terminal.') &&
-                window.containsKey(command) &&
-                skipsShell(command),
+                skipsShell(command) &&
+                resolveWindow().containsKey(command),
           )
         : const NoKeybinding();
     if (result is NoKeybinding) {
       result = resolve(
         (command) =>
-            (window.containsKey(command) &&
-                (!inTerminal || skipsShell(command))) ||
-            chatCommands.containsKey(command),
+            ((!inTerminal || skipsShell(command)) &&
+                resolveWindow().containsKey(command)) ||
+            (chat.isNotEmpty && resolveChatCommands().containsKey(command)),
       );
     }
     _leaveChord();
     switch (result) {
       case KeybindingFound(:final command):
-        if (window[command] case final run?) {
+        if (resolveWindow()[command] case final run?) {
           ChatKeys.markHandled(event);
           run();
           return true;
@@ -2417,7 +2471,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         // The focused chat's own, after its open menu (see ChatKeys).
         if (focused.isNotEmpty && pending == null) return false;
         ChatKeys.markHandled(event);
-        chatCommands[command]!();
+        resolveChatCommands()[command]!();
         return true;
       case MoreChordsNeeded(:final chords):
         ChatKeys.markHandled(event);
@@ -5731,7 +5785,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                 ),
               ),
         cardButtonsAtStart: atStart,
-        windowTitleBar: false,
+        windowTitleBar: place.alone,
         titleBar: !(place.alone && _titleInHeader),
         focused: place.alone || identical(thread, _workspace.current),
         // On a card of its own, but in the IDE; of several side by side,
@@ -6311,11 +6365,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   // A method's, the same each build (see [CodeCitationScope.syntax]).
   TextMateSyntax _codeSyntax() => _chatSyntax;
 
-  Future<List<List<TextSpan>>?> _colorizeCode(String path, String code) async {
-    final syntax = _chatSyntax;
-    final language = await syntax.languageIdForPath(path);
-    return language == null ? null : syntax.colorize(language, code);
-  }
+  Future<List<List<TextSpan>>?> _colorizeCode(String path, String code) =>
+      _chatSyntax.colorizeForPath(path, code);
 
   Future<List<List<TextSpan>>?> _colorizeCodeBlock(
     String language,

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart' show AgentPaths, SessionStore;
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/widgets/kernel_switch_block.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
@@ -15,9 +16,11 @@ import 'package:baocode/kernel/kernel_registry.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/kernel/plugins/plugin_claude_transport.dart';
+import 'package:baocode/kernel/queued_messages.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/models/model_providers.dart' show ModelProviders;
 import 'package:baocode/remote/remote_plugin_setup_card.dart';
+import 'package:baocode/usage/usage_ledger.dart';
 import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -1332,6 +1335,201 @@ void main() {
       );
       expect(fake.disposed, isTrue);
     });
+
+    test('does not auto-dequeue follow-up prompts when the active turn fails with an error (#1780)', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-err-queue-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final store = SessionStore(sessionId: 'sess-err', cwd: temp.path);
+      final startedTurns = <String>[];
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(
+          cwd: temp.path,
+          pluginId: 'demo',
+          permissionMode: 'default',
+        ),
+        pluginId: 'demo',
+        label: 'Demo Agent',
+        store: store,
+        environment: {
+          'HOME': temp.path,
+          'CLAUDE_CONFIG_DIR': p.join(temp.path, '.claude'),
+        },
+        createKernel: (ctx) => _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) {
+            startedTurns.add(turn.id);
+            if (turn.id == 't-err') {
+              Future<void>.microtask(() {
+                k.push(
+                  ItemUpserted(
+                    k.nextSeq,
+                    'err:1',
+                    const NoticeItem(
+                      NoticeKind.error,
+                      'API Error: 429 Too Many Requests',
+                    ),
+                  ),
+                );
+                k.push(TurnEnded(k.nextSeq, turn.id, interrupted: true));
+              });
+            } else {
+              Future<void>.microtask(() {
+                k.push(
+                  ItemUpserted(
+                    k.nextSeq,
+                    'reply:${turn.id}',
+                    AssistantTextItem('done ${turn.id}'),
+                  ),
+                );
+                k.push(TurnEnded(k.nextSeq, turn.id));
+              });
+            }
+          },
+        ),
+      );
+      addTearDown(transport.close);
+
+      Future<Map<String, Object?>> sendControl(
+        String id,
+        String subtype, [
+        Map<String, Object?> extra = const {},
+      ]) {
+        final fut = transport.messages.firstWhere(
+          (m) =>
+              m['type'] == 'control_response' &&
+              (m['response'] as Map)['request_id'] == id,
+        );
+        transport.write({
+          'type': 'control_request',
+          'request_id': id,
+          'request': {'subtype': subtype, ...extra},
+        });
+        return fut;
+      }
+
+      await sendControl('c-init', 'initialize');
+      final errResult = transport.messages.firstWhere(
+        (m) => m['type'] == 'result',
+      );
+      transport.write({
+        'type': 'user',
+        'uuid': 't-err',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'first'},
+          ],
+        },
+      });
+      transport.write({
+        'type': 'user',
+        'uuid': 't-queued',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'follow-up'},
+          ],
+        },
+      });
+      final result = await errResult;
+      await pumpEventQueue();
+      expect(result['is_error'], isTrue);
+      // Queued follow-up must NOT auto-start after an error turn.
+      expect(startedTurns, ['t-err']);
+
+      // It remains cancellable via cancel_async_message so the kernel can hold it.
+      final cancelResp = await sendControl('c-cancel', 'cancel_async_message', {
+        'message_uuid': 't-queued',
+      });
+      expect(
+        ((cancelResp['response'] as Map)['response'] as Map)['cancelled'],
+        isTrue,
+      );
+    });
+
+    test('does not auto-dequeue on non-error abnormal interruption and drains stale queue before immediate retry in duringTurn mode (#1780)', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-int-queue-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final store = SessionStore(sessionId: 'sess-int', cwd: temp.path);
+      final startedTurns = <String>[];
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(
+          cwd: temp.path,
+          pluginId: 'demo',
+          permissionMode: 'default',
+        ),
+        pluginId: 'demo',
+        label: 'Demo Agent',
+        store: store,
+        environment: {
+          'HOME': temp.path,
+          'CLAUDE_CONFIG_DIR': p.join(temp.path, '.claude'),
+        },
+        createKernel: (ctx) => _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) {
+            startedTurns.add(turn.id);
+            if (turn.text == 'abort') {
+              // Abnormal interruption with error == null and !turn.cancelled.
+              Future<void>.microtask(() {
+                k.push(TurnEnded(k.nextSeq, turn.id, interrupted: true));
+              });
+            } else {
+              Future<void>.microtask(() {
+                k.push(
+                  ItemUpserted(
+                    k.nextSeq,
+                    'reply:${turn.id}',
+                    AssistantTextItem('done ${turn.text}'),
+                  ),
+                );
+                k.push(TurnEnded(k.nextSeq, turn.id));
+              });
+            }
+          },
+        ),
+      );
+      addTearDown(transport.close);
+
+      QueuedMessages.current = () => QueuedMessages.duringTurn;
+      addTearDown(() => QueuedMessages.current = () => QueuedMessages.fallback);
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (ctx) =>
+            ClaudeCodeKernel(descriptor, ctx, start: (_) async => transport),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: KernelContext(cwd: temp.path),
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      final t1 = session.send(const ComposerMessage(text: 'abort'))!;
+      final q1 = session.send(const ComposerMessage(text: 'queued 1'))!;
+      final q2 = session.send(const ComposerMessage(text: 'queued 2'))!;
+      // Wait for t1 to finish abnormally; q1 and q2 must NOT auto-start.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(startedTurns, [t1]);
+      expect(
+        [for (final (id, item) in session.queued) (id, item.text, item.held)],
+        [(q1, 'queued 1', true), (q2, 'queued 2', true)],
+      );
+
+      // Immediate retry must run cleanly without stale q1/q2 cutting in line.
+      final retry = session.send(const ComposerMessage(text: 'retry'))!;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(startedTurns, [t1, retry]);
+      expect(
+        [for (final (id, item) in session.queued) (id, item.text, item.held)],
+        [(q1, 'queued 1', true), (q2, 'queued 2', true)],
+      );
+    });
   });
 
   group('ClaudeCodeKernel plugin routing & KernelSwitchEndpoint', () {
@@ -2358,7 +2556,11 @@ void main() {
 
         kernel.prepare();
         await pumpEventQueue();
-        expect(launches.single.permissionMode, 'bypassPermissions', reason: cwd);
+        expect(
+          launches.single.permissionMode,
+          'bypassPermissions',
+          reason: cwd,
+        );
 
         kernel.mode.select('plan');
         await pumpEventQueue();
@@ -3914,141 +4116,880 @@ void main() {
       ]);
     });
 
-    test(
-      'lazy store open resolves sync markers without eager full parse and '
-      'hydrates cleanly on first user turn and rewind',
-      () async {
-        final temp = await Directory.systemTemp.createTemp('pct-lazy-store-');
-        addTearDown(() => temp.delete(recursive: true));
-        final configDir = p.join(temp.path, 'claude-config');
-        final projectDir = p.join(temp.path, 'proj');
-        Directory(projectDir).createSync(recursive: true);
+    test('lazy store open resolves sync markers without eager full parse and '
+        'hydrates cleanly on first user turn and rewind', () async {
+      final temp = await Directory.systemTemp.createTemp('pct-lazy-store-');
+      addTearDown(() => temp.delete(recursive: true));
+      final configDir = p.join(temp.path, 'claude-config');
+      final projectDir = p.join(temp.path, 'proj');
+      Directory(projectDir).createSync(recursive: true);
 
-        const sid = 'sess-lazy-1';
-        final paths = AgentPaths.from({'CLAUDE_CONFIG_DIR': configDir});
-        final sessionFile = paths.sessionFile(projectDir, sid);
-        final seeded = SessionStore(
-          sessionId: sid,
+      const sid = 'sess-lazy-1';
+      final paths = AgentPaths.from({'CLAUDE_CONFIG_DIR': configDir});
+      final sessionFile = paths.sessionFile(projectDir, sid);
+      final seeded = SessionStore(
+        sessionId: sid,
+        cwd: projectDir,
+        file: sessionFile,
+      );
+      final u1 = seeded.append({
+        'type': 'user',
+        'uuid': 'u-1',
+        'message': {'role': 'user', 'content': 'Original prompt'},
+      });
+      final a1 = seeded.append({
+        'type': 'assistant',
+        'uuid': 'a-1',
+        'parentUuid': u1['uuid'],
+        'message': {
+          'id': 'm-1',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': 'Original answer'},
+          ],
+        },
+      });
+      seeded.note({
+        'type': 'kernel-session',
+        'kernelId': 'antigravity',
+        'remoteSessionId': 'remote-agy-42',
+        'syncedUuid': a1['uuid'],
+      });
+
+      String? resumedRemoteId;
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(
           cwd: projectDir,
-          file: sessionFile,
-        );
-        final u1 = seeded.append({
-          'type': 'user',
-          'uuid': 'u-1',
-          'message': {'role': 'user', 'content': 'Original prompt'},
-        });
-        final a1 = seeded.append({
-          'type': 'assistant',
-          'uuid': 'a-1',
-          'parentUuid': u1['uuid'],
-          'message': {
-            'id': 'm-1',
-            'role': 'assistant',
-            'content': [
-              {'type': 'text', 'text': 'Original answer'},
-            ],
-          },
-        });
-        seeded.note({
-          'type': 'kernel-session',
-          'kernelId': 'antigravity',
-          'remoteSessionId': 'remote-agy-42',
-          'syncedUuid': a1['uuid'],
-        });
-
-        String? resumedRemoteId;
-        final transport = await PluginClaudeTransport.start(
-          ClaudeLaunch(
-            cwd: projectDir,
-            resume: sid,
-            pluginId: 'antigravity',
-            model: 'gemini-4-neon',
-          ),
+          resume: sid,
           pluginId: 'antigravity',
-          label: 'Antigravity',
-          environment: {'CLAUDE_CONFIG_DIR': configDir},
-          createKernel: (ctx) {
-            resumedRemoteId = ctx.resume?.id;
-            return _FakePluginKernel(
-              ctx,
-              onSend: (k, turn) {
-                k.push(
-                  ItemUpserted(
-                    k.nextSeq,
-                    'm-2',
-                    const AssistantTextItem('Second answer'),
-                  ),
-                );
-                k.push(TurnEnded(k.nextSeq, turn.id));
+          model: 'gemini-4-neon',
+        ),
+        pluginId: 'antigravity',
+        label: 'Antigravity',
+        environment: {'CLAUDE_CONFIG_DIR': configDir},
+        createKernel: (ctx) {
+          resumedRemoteId = ctx.resume?.id;
+          return _FakePluginKernel(
+            ctx,
+            onSend: (k, turn) {
+              k.push(
+                ItemUpserted(
+                  k.nextSeq,
+                  'm-2',
+                  const AssistantTextItem('Second answer'),
+                ),
+              );
+              k.push(TurnEnded(k.nextSeq, turn.id));
+            },
+          );
+        },
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
+
+      final controlResponses = <Map<String, Object?>>[];
+      final sub = transport.messages.listen((m) {
+        if (m['type'] == 'control_response') controlResponses.add(m);
+      });
+      addTearDown(sub.cancel);
+
+      // Initialize succeeds using only the fast sync marker lookup.
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'req-init',
+        'request': {'subtype': 'initialize'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(resumedRemoteId, 'remote-agy-42');
+
+      // Sending a user turn lazily hydrates the store chain and appends with
+      // the right parentUuid ('a-1').
+      final resultDone = transport.messages.firstWhere(
+        (m) => m['type'] == 'result',
+      );
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-2',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'Follow up'},
+          ],
+        },
+      });
+      await resultDone;
+
+      // Verify persisted JSONL links u-2 -> a-1 (proving store hydrated prior chain).
+      final afterTurn = SessionStore.resume(
+        sessionId: sid,
+        cwd: projectDir,
+        file: sessionFile,
+        persist: false,
+      );
+      final u2Entry = afterTurn.chain.firstWhere((e) => e['uuid'] == 'u-2');
+      expect(u2Entry['parentUuid'], 'a-1');
+
+      // Rewind to u-2 works against the hydrated chain.
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'req-rewind',
+        'request': {
+          'subtype': 'rewind_conversation',
+          'target_message_uuid': 'u-2',
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      final rewindResp = controlResponses.firstWhere(
+        (m) => (m['response'] as Map?)?['request_id'] == 'req-rewind',
+      );
+      expect(
+        ((rewindResp['response']! as Map)['response']! as Map)['rewound'],
+        isTrue,
+      );
+    });
+  });
+
+  group('issue #1836 turn isolation & OutputReported forwarding', () {
+    test('deferred TurnEnded(A) after cancel does not end turn B, preserves '
+        'queued C, and keeps UsageLedger accounting for B', () async {
+      final temp = await Directory.systemTemp.createTemp('pct-1836-turn-id-');
+      addTearDown(() => temp.delete(recursive: true));
+
+      final prevLedger = UsageLedger.current;
+      final prevManager = KernelPluginManager.current;
+      final prevQueuedMode = QueuedMessages.current;
+      final ledger = UsageLedger(MemoryUsageStorage());
+      final manager = _FakePluginManager(installed: [_record('demo')]);
+      UsageLedger.current = ledger;
+      KernelPluginManager.current = manager;
+      QueuedMessages.current = () => QueuedMessages.afterTurn;
+      addTearDown(() {
+        UsageLedger.current = prevLedger;
+        KernelPluginManager.current = prevManager;
+        QueuedMessages.current = prevQueuedMode;
+        ledger.dispose();
+        manager.dispose();
+      });
+
+      late _FakePluginKernel plugin;
+      late PluginClaudeTransport transport;
+      late ClaudeCodeKernel outerKernel;
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (ctx) => outerKernel = ClaudeCodeKernel(
+          descriptor,
+          ctx,
+          providers: ModelProviders.memory(),
+          start: (launch) async {
+            transport = await PluginClaudeTransport.start(
+              launch,
+              pluginId: 'demo',
+              label: 'Demo Plugin',
+              store: SessionStore(sessionId: 'sess-1836-1', cwd: temp.path),
+              createKernel: (kctx) => plugin = _FakePluginKernel(kctx),
+            );
+            return transport;
+          },
+        ),
+      );
+
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: KernelContext(
+          cwd: temp.path,
+          settings: const {'model': '@plugin:demo/default'},
+        ),
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      final endedTurns = <TurnEnded>[];
+      final eventsSub = outerKernel.events.listen((event) {
+        if (event is TurnEnded) endedTurns.add(event);
+      });
+      addTearDown(eventsSub.cancel);
+
+      Future<void> pump() =>
+          Future<void>.delayed(const Duration(milliseconds: 40));
+
+      final turnA = session.send(const ComposerMessage(text: 'A'))!;
+      await pump();
+      expect(plugin.sentTurns.map((t) => t.id), [turnA]);
+      expect(session.isStreaming, isTrue);
+
+      // Cancel A while plugin defers TurnEnded(A), then immediately send B and queue C.
+      session.stop();
+      await pump();
+      expect(plugin.cancelled, isTrue);
+      expect(endedTurns.map((e) => e.turnId), [turnA]);
+      expect(session.isStreaming, isFalse);
+
+      // Late real-time noise on cancelled turn A must not leak into outer stream.
+      final leakedBeforeB = <Map<String, Object?>>[];
+      final transportSub = transport.messages.listen((m) {
+        if (m['type'] == 'system' && m['subtype'] == 'status') {
+          leakedBeforeB.add(m);
+        }
+        if (m['type'] == 'stream_event') leakedBeforeB.add(m);
+      });
+      addTearDown(transportSub.cancel);
+
+      final turnB = session.send(const ComposerMessage(text: 'B'))!;
+      expect(session.isStreaming, isTrue);
+      await pump();
+      final turnC = session.send(const ComposerMessage(text: 'C'))!;
+      await pump();
+      expect(
+        [for (final (id, item) in session.queued) (id, item.text, item.held)],
+        [(turnC, 'C', false)],
+      );
+
+      // Emit late events for cancelled A before finally emitting TurnEnded(A).
+      plugin.push(TurnStarted(plugin.nextSeq, turnA));
+      plugin.push(
+        ActivityReported(
+          plugin.nextSeq,
+          KernelActivity(KernelActivityKind.waiting, DateTime.now()),
+        ),
+      );
+      plugin.push(TextDelta(plugin.nextSeq, 'a-text', 0, 'late A'));
+      plugin.push(
+        ItemCompleted(
+          plugin.nextSeq,
+          'a-text',
+          item: const AssistantTextItem('late A'),
+        ),
+      );
+      await pump();
+      expect(leakedBeforeB, isEmpty);
+
+      // Now A finally finishes; B must keep streaming and C must stay queued.
+      plugin.push(
+        TurnEnded(
+          plugin.nextSeq,
+          turnA,
+          interrupted: true,
+          usage: const TurnUsage(inputTokens: 10, outputTokens: 5),
+        ),
+      );
+      await pump();
+      expect(plugin.sentTurns.map((t) => t.id), [turnA, turnB]);
+      expect(session.isStreaming, isTrue);
+      expect(endedTurns.where((e) => e.turnId == turnB), isEmpty);
+      expect(
+        [for (final (id, item) in session.queued) (id, item.text, item.held)],
+        [(turnC, 'C', false)],
+      );
+
+      // Now B finishes cleanly; ledger must record B's usage (not swallowed by A).
+      plugin.push(
+        ItemUpserted(
+          plugin.nextSeq,
+          'b-text',
+          const AssistantTextItem('reply B'),
+          streaming: true,
+        ),
+      );
+      plugin.push(
+        ItemCompleted(
+          plugin.nextSeq,
+          'b-text',
+          item: const AssistantTextItem('reply B'),
+        ),
+      );
+      plugin.push(
+        TurnEnded(
+          plugin.nextSeq,
+          turnB,
+          worked: const Duration(milliseconds: 200),
+          usage: const TurnUsage(inputTokens: 120, outputTokens: 45),
+        ),
+      );
+      await pump();
+
+      final bEnded = endedTurns.where((e) => e.turnId == turnB).toList();
+      expect(bEnded, hasLength(1));
+      expect(bEnded.single.interrupted, isFalse);
+
+      // C automatically started after B ended cleanly.
+      expect(plugin.sentTurns.map((t) => t.id), [turnA, turnB, turnC]);
+      expect(session.queued, isEmpty);
+      expect(session.isStreaming, isTrue);
+
+      final calls = await ledger.ofSession('sess-1836-1');
+      expect(
+        calls.any((c) => c.input == 120 && c.output == 45),
+        isTrue,
+        reason: 'expected UsageLedger to record turn B (120/45), got $calls',
+      );
+
+      // Finish C cleanly so session returns to idle.
+      plugin.push(TurnEnded(plugin.nextSeq, turnC));
+      await pump();
+      expect(session.isStreaming, isFalse);
+    });
+
+    test('forwards OutputReported immediately without zeroing from text close, '
+        'replaces within turn, preserves tokensPerSecond, and resets next turn', () async {
+      final temp = await Directory.systemTemp.createTemp('pct-1836-output-');
+      addTearDown(() => temp.delete(recursive: true));
+
+      late _FakePluginKernel plugin;
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (ctx) => ClaudeCodeKernel(
+          descriptor,
+          ctx,
+          providers: ModelProviders.memory(),
+          start: (launch) => PluginClaudeTransport.start(
+            launch,
+            pluginId: 'demo',
+            label: 'Demo Plugin',
+            store: SessionStore(sessionId: 'sess-1836-2', cwd: temp.path),
+            createKernel: (kctx) => plugin = _FakePluginKernel(kctx),
+          ),
+        ),
+      );
+
+      final kernel = descriptor.create(
+        KernelContext(
+          cwd: temp.path,
+          settings: const {'model': '@plugin:demo/default'},
+        ),
+      );
+      addTearDown(kernel.dispose);
+
+      final outputs = <TurnOutput>[];
+      final endedTurns = <TurnEnded>[];
+      final sub = kernel.events.listen((event) {
+        if (event is OutputReported) outputs.add(event.output);
+        if (event is TurnEnded) endedTurns.add(event);
+      });
+      addTearDown(sub.cancel);
+
+      Future<void> pump() =>
+          Future<void>.delayed(const Duration(milliseconds: 40));
+
+      kernel.send(const KernelTurn(id: 't1', text: 'hello'));
+      await pump();
+
+      // Emit authoritative OutputReported before TurnEnded.
+      plugin.push(
+        OutputReported(
+          plugin.nextSeq,
+          const TurnOutput(tokens: 23, estimatedTokensPerSecond: 14.5),
+        ),
+      );
+      await pump();
+      expect(outputs, isNotEmpty);
+      expect(outputs.last.tokens, 23);
+      expect(outputs.last.tokensPerSecond, isNull);
+      expect(outputs.last.estimatedTokensPerSecond, 14.5);
+
+      // Interleaving TextDelta + ItemCompleted must NOT overwrite/zero reported output.
+      final countAfterFirstReport = outputs.length;
+      plugin.push(
+        ItemUpserted(
+          plugin.nextSeq,
+          'm1',
+          const AssistantTextItem(''),
+          streaming: true,
+        ),
+      );
+      plugin.push(TextDelta(plugin.nextSeq, 'm1', 0, 'hi there'));
+      plugin.push(
+        ItemCompleted(
+          plugin.nextSeq,
+          'm1',
+          item: const AssistantTextItem('hi there'),
+        ),
+      );
+      await pump();
+      expect(outputs.length, countAfterFirstReport);
+      expect(outputs.last.tokens, 23);
+      expect(outputs.last.estimatedTokensPerSecond, 14.5);
+
+      // Subsequent OutputReported in same turn replaces (does not accumulate).
+      plugin.push(
+        OutputReported(
+          plugin.nextSeq,
+          const TurnOutput(tokens: 48, tokensPerSecond: 31.2),
+        ),
+      );
+      await pump();
+      expect(outputs.last.tokens, 48);
+      expect(outputs.last.tokensPerSecond, 31.2);
+      expect(outputs.last.estimatedTokensPerSecond, isNull);
+
+      plugin.push(
+        TurnEnded(
+          plugin.nextSeq,
+          't1',
+          usage: const TurnUsage(
+            inputTokens: 10,
+            outputTokens: 48,
+            tokensPerSecond: 31.2,
+          ),
+        ),
+      );
+      await pump();
+      final t1Ended = endedTurns.singleWhere((e) => e.turnId == 't1');
+      expect(t1Ended.usage?.tokensPerSecond, 31.2);
+
+      // Next turn resets _reportedOutput so stale 48 / 31.2 does not leak.
+      outputs.clear();
+      kernel.send(const KernelTurn(id: 't2', text: 'again'));
+      await pump();
+      plugin.push(
+        ItemUpserted(
+          plugin.nextSeq,
+          'm2',
+          const AssistantTextItem(''),
+          streaming: true,
+        ),
+      );
+      plugin.push(TextDelta(plugin.nextSeq, 'm2', 0, 'a' * 30));
+      plugin.push(
+        ItemCompleted(plugin.nextSeq, 'm2', item: AssistantTextItem('a' * 30)),
+      );
+      await pump();
+      expect(outputs, isNotEmpty);
+      expect(outputs.last.tokens, 10);
+      expect(outputs.last.tokensPerSecond, isNull);
+
+      plugin.push(TurnEnded(plugin.nextSeq, 't2'));
+      await pump();
+    });
+
+    test('without OutputReported, _closeOpen omits output_tokens: 0 and keeps '
+        'local token estimate intact', () async {
+      final temp = await Directory.systemTemp.createTemp('pct-1836-no-output-');
+      addTearDown(() => temp.delete(recursive: true));
+
+      late _FakePluginKernel plugin;
+      final transport = await PluginClaudeTransport.start(
+        const ClaudeLaunch(cwd: '/tmp'),
+        pluginId: 'demo',
+        label: 'Demo Plugin',
+        store: SessionStore(sessionId: 'sess-1836-3', cwd: temp.path),
+        createKernel: (kctx) => plugin = _FakePluginKernel(kctx),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
+
+      final rawMessages = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(rawMessages.add);
+      addTearDown(sub.cancel);
+
+      final resultDone = transport.messages.firstWhere(
+        (m) => m['type'] == 'result',
+      );
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-no-out',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'hi'},
+          ],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      plugin.push(
+        ItemUpserted(
+          plugin.nextSeq,
+          'm1',
+          const AssistantTextItem(''),
+          streaming: true,
+        ),
+      );
+      plugin.push(TextDelta(plugin.nextSeq, 'm1', 0, 'a' * 60));
+      plugin.push(
+        ItemCompleted(plugin.nextSeq, 'm1', item: AssistantTextItem('a' * 60)),
+      );
+      plugin.push(TurnEnded(plugin.nextSeq, 'u-no-out'));
+      final result = await resultDone;
+      expect(result['turn_id'], 'u-no-out');
+
+      final messageDeltas = [
+        for (final msg in rawMessages)
+          if (msg['type'] == 'stream_event' &&
+              (msg['event'] as Map?)?['type'] == 'message_delta')
+            msg['event']! as Map<String, Object?>,
+      ];
+      expect(messageDeltas, hasLength(1));
+      expect(messageDeltas.single.containsKey('usage'), isFalse);
+
+      // Feed the emitted stream directly into ClaudeTranslator and confirm
+      // local estimate stays at 20 tokens (60 ASCII chars / 3) rather than 0.
+      final translated = <KernelEvent>[];
+      var seq = 0;
+      final translator = ClaudeTranslator(
+        emit: translated.add,
+        nextSeq: () => ++seq,
+      )..begin();
+      for (final msg in rawMessages) {
+        translator.translate(msg);
+      }
+      final reported = translated.whereType<OutputReported>().toList();
+      expect(reported, isNotEmpty);
+      expect(reported.last.output.tokens, 20);
+    });
+
+    test('cancelling A when turn.error is set still advances _next() to run '
+        'queued B cleanly', () async {
+      final temp = await Directory.systemTemp.createTemp(
+        'pct-1836-err-cancel-',
+      );
+      addTearDown(() => temp.delete(recursive: true));
+
+      final plugins = <_FakePluginKernel>[];
+      late PluginClaudeTransport transport;
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (ctx) => ClaudeCodeKernel(
+          descriptor,
+          ctx,
+          providers: ModelProviders.memory(),
+          start: (launch) async {
+            transport = await PluginClaudeTransport.start(
+              launch,
+              pluginId: 'demo',
+              label: 'Demo Plugin',
+              store: SessionStore(sessionId: 'sess-1836-err', cwd: temp.path),
+              createKernel: (kctx) {
+                final k = _FakePluginKernel(kctx);
+                plugins.add(k);
+                return k;
               },
             );
+            return transport;
           },
-        );
-        addTearDown(() async {
-          transport.close();
-          await transport.exited;
-        });
+        ),
+      );
 
-        final controlResponses = <Map<String, Object?>>[];
-        final sub = transport.messages.listen((m) {
-          if (m['type'] == 'control_response') controlResponses.add(m);
-        });
-        addTearDown(sub.cancel);
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: KernelContext(
+          cwd: temp.path,
+          settings: const {'model': '@plugin:demo/default'},
+        ),
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
 
-        // Initialize succeeds using only the fast sync marker lookup.
-        transport.write({
-          'type': 'control_request',
-          'request_id': 'req-init',
-          'request': {'subtype': 'initialize'},
-        });
-        await Future<void>.delayed(const Duration(milliseconds: 30));
-        expect(resumedRemoteId, 'remote-agy-42');
+      Future<void> pump() =>
+          Future<void>.delayed(const Duration(milliseconds: 40));
 
-        // Sending a user turn lazily hydrates the store chain and appends with
-        // the right parentUuid ('a-1').
-        final resultDone = transport.messages.firstWhere(
-          (m) => m['type'] == 'result',
-        );
-        transport.write({
-          'type': 'user',
-          'uuid': 'u-2',
-          'message': {
-            'role': 'user',
-            'content': [
-              {'type': 'text', 'text': 'Follow up'},
-            ],
+      final turnA = session.send(const ComposerMessage(text: 'A'))!;
+      await pump();
+      expect(plugins, hasLength(1));
+      expect(plugins.first.sentTurns.map((t) => t.id), [turnA]);
+
+      // Plugin fails during A before user cancels A and immediately sends B.
+      plugins.first.push(
+        ItemUpserted(
+          plugins.first.nextSeq,
+          'err-a',
+          const NoticeItem(NoticeKind.error, 'plugin crashed'),
+        ),
+      );
+      plugins.first.setHealth(
+        const KernelHealth(KernelHealthStatus.failed, message: 'crashed'),
+      );
+      await pump();
+
+      session.stop();
+      await pump();
+
+      final turnB = session.send(const ComposerMessage(text: 'B'))!;
+      expect(session.isStreaming, isTrue);
+      await pump();
+
+      // A finishes with error/interrupted; transport must dispose failed plugin
+      // and still call _next() to dispatch B on a fresh plugin instance.
+      plugins.first.push(
+        TurnEnded(plugins.first.nextSeq, turnA, interrupted: true),
+      );
+      await pump();
+
+      expect(plugins.length, greaterThanOrEqualTo(2));
+      expect(plugins.last.sentTurns.map((t) => t.id), [turnB]);
+      expect(session.isStreaming, isTrue);
+
+      plugins.last.push(TurnEnded(plugins.last.nextSeq, turnB));
+      await pump();
+      expect(session.isStreaming, isFalse);
+    });
+
+    test('cancelling A with an open tool call suppresses leaked tool_result '
+        'events toward B while persisting settled state', () async {
+      final temp = await Directory.systemTemp.createTemp('pct-1836-tool-leak-');
+      addTearDown(() => temp.delete(recursive: true));
+
+      final store = SessionStore(sessionId: 'sess-1836-tool', cwd: temp.path);
+      late _FakePluginKernel plugin;
+      final transport = await PluginClaudeTransport.start(
+        const ClaudeLaunch(cwd: '/tmp'),
+        pluginId: 'demo',
+        label: 'Demo Plugin',
+        store: store,
+        createKernel: (kctx) => plugin = _FakePluginKernel(kctx),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
+
+      final emittedAfterCancel = <Map<String, Object?>>[];
+      var capturing = false;
+      final sub = transport.messages.listen((m) {
+        if (capturing) emittedAfterCancel.add(m);
+      });
+      addTearDown(sub.cancel);
+
+      Future<void> pump() =>
+          Future<void>.delayed(const Duration(milliseconds: 30));
+
+      transport.write({
+        'type': 'user',
+        'uuid': 'turn-a',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'A'},
+          ],
+        },
+      });
+      await pump();
+
+      // Open a tool call in A without completing it.
+      plugin.push(
+        ItemUpserted(
+          plugin.nextSeq,
+          'tool-a',
+          const ToolCallItem(
+            tool: 'Read',
+            kind: ToolKind.read,
+            target: '/tmp/a.txt',
+            path: '/tmp/a.txt',
+            status: ToolStatus.running,
+          ),
+          streaming: true,
+        ),
+      );
+      await pump();
+
+      // Cancel A and queue B before A emits TurnEnded.
+      capturing = true;
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'req-int',
+        'request': {'subtype': 'interrupt'},
+      });
+      transport.write({
+        'type': 'user',
+        'uuid': 'turn-b',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'B'},
+          ],
+        },
+      });
+      await pump();
+
+      plugin.push(TurnEnded(plugin.nextSeq, 'turn-a', interrupted: true));
+      await pump();
+
+      // No settled tool_result for A should have been emitted to outer stream.
+      final leakedToolResults = emittedAfterCancel.where((m) {
+        if (m['type'] != 'user') return false;
+        final content = (m['message'] as Map?)?['content'];
+        return content is List &&
+            content.any((b) => b is Map && b['type'] == 'tool_result');
+      });
+      expect(leakedToolResults, isEmpty);
+
+      // SessionStore still persisted the settled interrupted tool_result.
+      final storedToolResults = store.chain.where((entry) {
+        if (entry['type'] != 'user') return false;
+        final content = (entry['message'] as Map?)?['content'];
+        return content is List &&
+            content.any((b) => b is Map && b['type'] == 'tool_result');
+      });
+      expect(storedToolResults, hasLength(1));
+
+      // B was dispatched and finishes normally.
+      expect(plugin.sentTurns.map((t) => t.id), ['turn-a', 'turn-b']);
+      plugin.push(TurnEnded(plugin.nextSeq, 'turn-b'));
+      await pump();
+    });
+
+    test('cancelling A suppresses synthesized remote MCP tool_use/tool_result '
+        'timers and late finishes while persisting to SessionStore', () async {
+      final temp = await Directory.systemTemp.createTemp('pct-1836-rmcp-leak-');
+      addTearDown(() => temp.delete(recursive: true));
+
+      final store = SessionStore(sessionId: 'sess-1836-rmcp', cwd: temp.path);
+      late RemoteWorkspaceHostCallbacks hostCb;
+      late _FakePluginKernel plugin;
+      final transport = await PluginClaudeTransport.start(
+        const ClaudeLaunch(cwd: '/tmp'),
+        pluginId: 'demo',
+        label: 'Demo Plugin',
+        store: store,
+        remoteWorkspace: RemoteWorkspaceConfig(
+          host: 'devbox',
+          remoteCwd: '/srv/repo',
+          attachMcp: (cb) {
+            hostCb = cb;
+            return (_) async => null;
           },
-        });
-        await resultDone;
+        ),
+        createKernel: (kctx) => plugin = _FakePluginKernel(kctx),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
 
-        // Verify persisted JSONL links u-2 -> a-1 (proving store hydrated prior chain).
-        final afterTurn = SessionStore.resume(
-          sessionId: sid,
-          cwd: projectDir,
-          file: sessionFile,
-          persist: false,
-        );
-        final u2Entry = afterTurn.chain.firstWhere((e) => e['uuid'] == 'u-2');
-        expect(u2Entry['parentUuid'], 'a-1');
+      final emittedAfterCancel = <Map<String, Object?>>[];
+      var capturing = false;
+      final sub = transport.messages.listen((m) {
+        if (capturing) emittedAfterCancel.add(m);
+      });
+      addTearDown(sub.cancel);
 
-        // Rewind to u-2 works against the hydrated chain.
-        transport.write({
-          'type': 'control_request',
-          'request_id': 'req-rewind',
-          'request': {
-            'subtype': 'rewind_conversation',
-            'target_message_uuid': 'u-2',
-          },
-        });
-        await Future<void>.delayed(const Duration(milliseconds: 30));
-        final rewindResp = controlResponses.firstWhere(
-          (m) => (m['response'] as Map?)?['request_id'] == 'req-rewind',
-        );
-        expect(
-          ((rewindResp['response']! as Map)['response']! as Map)['rewound'],
-          isTrue,
-        );
-      },
-    );
+      transport.write({
+        'type': 'user',
+        'uuid': 'turn-a',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'A'},
+          ],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // Start remote call 1 (will synthesize via _remoteStartSynthDelay).
+      hostCb.onCallStarted(
+        const RemoteMcpCallStart(
+          callId: 'rmcp-1',
+          toolName: 'Read',
+          claudeToolName: 'Read',
+          input: {'file_path': '/srv/repo/a.txt'},
+        ),
+      );
+
+      // Cancel A and queue B before TurnEnded(A) arrives.
+      capturing = true;
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'req-int',
+        'request': {'subtype': 'interrupt'},
+      });
+      transport.write({
+        'type': 'user',
+        'uuid': 'turn-b',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'B'},
+          ],
+        },
+      });
+
+      // Wait for _remoteStartSynthDelay (250ms) to synthesize rmcp-1 while A is cancelled.
+      await Future<void>.delayed(const Duration(milliseconds: 320));
+      // Finish rmcp-1 (hits _finishSynthesizedRemoteEntry while A is cancelled).
+      hostCb.onCallFinished(
+        const RemoteMcpCallResult(
+          callId: 'rmcp-1',
+          toolName: 'Read',
+          claudeToolName: 'Read',
+          input: {'file_path': '/srv/repo/a.txt'},
+          content: [
+            {'type': 'text', 'text': 'file A'},
+          ],
+          output: 'file A',
+          isError: false,
+        ),
+      );
+      // Finish unsynthesized rmcp-2 (hits _remoteFinishSynthDelay while A is cancelled).
+      hostCb.onCallFinished(
+        const RemoteMcpCallResult(
+          callId: 'rmcp-2',
+          toolName: 'Read',
+          claudeToolName: 'Read',
+          input: {'file_path': '/srv/repo/b.txt'},
+          content: [
+            {'type': 'text', 'text': 'file B'},
+          ],
+          output: 'file B',
+          isError: false,
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      // Outer stream must not receive any leaked tool_use or tool_result.
+      final leakedToolUse = emittedAfterCancel.where((m) {
+        if (m['type'] != 'assistant') return false;
+        final content = (m['message'] as Map?)?['content'];
+        return content is List &&
+            content.any((b) => b is Map && b['type'] == 'tool_use');
+      });
+      final leakedToolResult = emittedAfterCancel.where((m) {
+        if (m['type'] != 'user') return false;
+        final content = (m['message'] as Map?)?['content'];
+        return content is List &&
+            content.any((b) => b is Map && b['type'] == 'tool_result');
+      });
+      expect(leakedToolUse, isEmpty);
+      expect(leakedToolResult, isEmpty);
+
+      // SessionStore still persisted both synthesized tool_use and tool_result entries.
+      final storedToolUse = store.chain.where((entry) {
+        if (entry['type'] != 'assistant') return false;
+        final content = (entry['message'] as Map?)?['content'];
+        return content is List &&
+            content.any((b) => b is Map && b['type'] == 'tool_use');
+      });
+      final storedToolResult = store.chain.where((entry) {
+        if (entry['type'] != 'user') return false;
+        final content = (entry['message'] as Map?)?['content'];
+        return content is List &&
+            content.any((b) => b is Map && b['type'] == 'tool_result');
+      });
+      expect(storedToolUse, hasLength(2));
+      expect(storedToolResult, hasLength(2));
+
+      // Finish A and verify B runs and ends cleanly.
+      plugin.push(TurnEnded(plugin.nextSeq, 'turn-a', interrupted: true));
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(plugin.sentTurns.map((t) => t.id), ['turn-a', 'turn-b']);
+      plugin.push(TurnEnded(plugin.nextSeq, 'turn-b'));
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+    });
   });
 }
