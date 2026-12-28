@@ -107,6 +107,7 @@ class _FakeChannel implements PluginTransportChannel {
 
 class _FakeRemoteBridge implements RemotePluginBridge {
   final List<(String host, String pluginId)> opened = [];
+  final List<(String method, Map<String, Object?> params)> rpcCalls = [];
 
   @override
   Future<RemotePluginLaunch> openChannel(
@@ -115,7 +116,26 @@ class _FakeRemoteBridge implements RemotePluginBridge {
     void Function(String stage, double? progress)? onProgress,
   }) async {
     opened.add((host, pluginId));
-    final channel = _FakeChannel((_, _) => const {});
+    final channel = _FakeChannel((method, params) {
+      rpcCalls.add((method, params));
+      return switch (method) {
+        'plugin/restoreSwarm' => {
+          'snapshot': {'swarmId': 'sw-remote', 'title': 'Remote'},
+        },
+        'plugin/readSwarmTranscript' => {
+          'steps': [
+            {'index': 1, 'kind': 'thought', 'summary': 'Remote step'},
+          ],
+        },
+        'plugin/auxiliaryPrompt' => {'text': 'Remote answer'},
+        'plugin/models' => {
+          'models': [
+            {'id': 'gemini-3-pro', 'label': 'Gemini 3 Pro'},
+          ],
+        },
+        _ => const {},
+      };
+    });
     return RemotePluginLaunch(
       channel: channel,
       hostInfo: const PluginHostInfo(
@@ -392,114 +412,120 @@ void main() {
   });
 
   group('Antigravity plugin cutover integration', () {
-    test('ClaudeCodeKernel remaps legacy @agy/<model>, records AgyUsageMeter '
-        'turns & subagent usage, and exposes local plugin quota for an SSH workspace', () async {
-      final previousPlugins = KernelPluginManager.current;
-      final previousLedger = UsageLedger.current;
-      final recorded = <UsageCall>[];
-      final tempUsage = Directory.systemTemp.createTempSync('agy-usage-test-');
-      addTearDown(() => tempUsage.deleteSync(recursive: true));
-      final ledger = _RecordingUsageLedger(recorded);
-      UsageLedger.current = ledger;
-      addTearDown(() => UsageLedger.current = previousLedger);
+    test(
+      'ClaudeCodeKernel remaps legacy @agy/<model>, records AgyUsageMeter '
+      'turns & subagent usage, and exposes local plugin quota on remote cwd',
+      () async {
+        final previousPlugins = KernelPluginManager.current;
+        final previousLedger = UsageLedger.current;
+        final recorded = <UsageCall>[];
+        final tempUsage = Directory.systemTemp.createTempSync(
+          'agy-usage-test-',
+        );
+        addTearDown(() => tempUsage.deleteSync(recursive: true));
+        final ledger = _RecordingUsageLedger(recorded);
+        UsageLedger.current = ledger;
+        addTearDown(() => UsageLedger.current = previousLedger);
 
-      final quotaRequests = <(String id, bool force, String? host)>[];
-      final plugins = FakeAntigravityPluginManager(
-        onRefreshQuota: (id, {required force, host}) async {
-          quotaRequests.add((id, force, host));
-          return PluginQuotaSnapshot(
-            account: 'alice.smith@example.com',
-            groups: [
-              PluginQuotaGroup(
-                name: const LocalizedText.plain('Gemini Models'),
-                buckets: [
-                  const PluginQuotaBucket(
-                    id: 'g5h',
-                    window: '5h',
-                    name: LocalizedText.plain('5-hour'),
-                    remainingFraction: 0.25,
-                  ),
-                ],
-              ),
-            ],
-          );
-        },
-      );
-      KernelPluginManager.current = plugins;
-      addTearDown(() {
-        KernelPluginManager.current = previousPlugins;
-        plugins.dispose();
-      });
+        final quotaRequests = <(String id, bool force, String? host)>[];
+        final plugins = FakeAntigravityPluginManager(
+          onRefreshQuota: (id, {required force, host}) async {
+            quotaRequests.add((id, force, host));
+            return PluginQuotaSnapshot(
+              account: 'alice.smith@example.com',
+              groups: [
+                PluginQuotaGroup(
+                  name: const LocalizedText.plain('Gemini Models'),
+                  buckets: [
+                    const PluginQuotaBucket(
+                      id: 'g5h',
+                      window: '5h',
+                      name: LocalizedText.plain('5-hour'),
+                      remainingFraction: 0.25,
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        );
+        KernelPluginManager.current = plugins;
+        addTearDown(() {
+          KernelPluginManager.current = previousPlugins;
+          plugins.dispose();
+        });
 
-      final raw = <String, Object?>{
-        ModelProviders.providersKey: [
-          {'id': 'agy', 'name': 'Antigravity', 'protocol': 'antigravity-cli'},
-        ],
-      };
-      final providers = ModelProviders(
-        read: (k) => raw[k],
-        write: (k, v) async => raw[k] = v,
-      );
-      addTearDown(providers.dispose);
+        final raw = <String, Object?>{
+          ModelProviders.providersKey: [
+            {'id': 'agy', 'name': 'Antigravity', 'protocol': 'antigravity-cli'},
+          ],
+        };
+        final providers = ModelProviders(
+          read: (k) => raw[k],
+          write: (k, v) async => raw[k] = v,
+        );
+        addTearDown(providers.dispose);
 
-      final launches = <ClaudeLaunch>[];
-      final cli = FakeCli();
-      final kernel = ClaudeCodeKernel(
-        MockKernels.claudeCode,
-        const KernelContext(
-          cwd: 'ssh://dev/home/me/app',
-          settings: {'model': '@agy/gemini-3-pro'},
-        ),
-        providers: providers,
-        start: (launch) async {
-          launches.add(launch);
-          return cli;
-        },
-      );
-      addTearDown(kernel.dispose);
-      final transcript = Transcript();
-      kernel.events.listen(transcript.apply);
+        final launches = <ClaudeLaunch>[];
+        final cli = FakeCli();
+        final kernel = ClaudeCodeKernel(
+          MockKernels.claudeCode,
+          const KernelContext(
+            cwd: 'ssh://dev/home/me/app',
+            settings: {'model': '@agy/gemini-3-pro'},
+          ),
+          providers: providers,
+          start: (launch) async {
+            launches.add(launch);
+            return cli;
+          },
+        );
+        addTearDown(kernel.dispose);
+        final transcript = Transcript();
+        kernel.events.listen(transcript.apply);
 
-      expect(kernel.model.selected, '@plugin:antigravity/gemini-3-pro');
+        expect(kernel.model.selected, '@plugin:antigravity/gemini-3-pro');
 
-      await kernel.refreshUsage(force: true);
-      await pumpEventQueue();
-      expect(quotaRequests, [('antigravity', true, null)]);
-      expect(kernel.usageAccount, 'al***th@example.com');
-      expect(kernel.accountLimits, hasLength(1));
-      expect(kernel.accountLimits.single.utilization, closeTo(0.75, 0.001));
+        await kernel.refreshUsage(force: true);
+        await pumpEventQueue();
+        // Since plugins run locally over remote MCP, quota is shared (host: null).
+        expect(quotaRequests, [('antigravity', true, null)]);
+        expect(kernel.usageAccount, 'al***th@example.com');
+        expect(kernel.accountLimits, hasLength(1));
+        expect(kernel.accountLimits.single.utilization, closeTo(0.75, 0.001));
 
-      // Sending a turn records subagent + turn usage via AgyUsageMeter.
-      kernel.send(const KernelTurn(id: 'u1', text: 'hello'));
-      await pumpEventQueue();
-      expect(launches.single.pluginId, 'antigravity');
-      cli.push({
-        'type': 'system',
-        'subtype': 'agy_subagent_usage',
-        'conv_id': 'c1',
-        'step_index': 1,
-        'model': 'gemini-3-pro',
-        'input_tokens': 100,
-        'output_tokens': 25,
-      });
-      cli.push({
-        'type': 'result',
-        'subtype': 'success',
-        'is_error': false,
-        'usage': {'input_tokens': 500, 'output_tokens': 120},
-      });
-      await pumpEventQueue();
+        // Sending a turn records subagent + turn usage via AgyUsageMeter.
+        kernel.send(const KernelTurn(id: 'u1', text: 'hello'));
+        await pumpEventQueue();
+        expect(launches.single.pluginId, 'antigravity');
+        cli.push({
+          'type': 'system',
+          'subtype': 'agy_subagent_usage',
+          'conv_id': 'c1',
+          'step_index': 1,
+          'model': 'gemini-3-pro',
+          'input_tokens': 100,
+          'output_tokens': 25,
+        });
+        cli.push({
+          'type': 'result',
+          'subtype': 'success',
+          'is_error': false,
+          'usage': {'input_tokens': 500, 'output_tokens': 120},
+        });
+        await pumpEventQueue();
 
-      expect(recorded.map((c) => c.protocol).toList(), ['agy', 'agy']);
-      expect(recorded.first.requestClass, UsageClass.subagent);
-      expect(recorded.first.input, 100);
-      expect(recorded.last.provider, 'antigravity');
-      expect(recorded.last.input, 500);
-      expect(recorded.last.output, 120);
-    });
+        expect(recorded.map((c) => c.protocol).toList(), ['agy', 'agy']);
+        expect(recorded.first.requestClass, UsageClass.subagent);
+        expect(recorded.first.input, 100);
+        expect(recorded.last.provider, 'antigravity');
+        expect(recorded.last.input, 500);
+        expect(recorded.last.output, 120);
+      },
+    );
 
-    test('local plugin failures leave remote setup idle on ControlError, '
-        'ClaudeUnavailable detail, result error, and process exit', () async {
+    test('remote plugin failures leave RemotePluginSetups idle because '
+        'plugins run locally over remote MCP', () async {
       final previousPlugins = KernelPluginManager.current;
       KernelPluginManager.current = FakeAntigravityPluginManager();
       addTearDown(() => KernelPluginManager.current = previousPlugins);
@@ -677,8 +703,8 @@ void main() {
       expect(File(p.join(proj.path, 's-linked.jsonl')).existsSync(), isFalse);
     });
 
-    test('IoKernelPluginManager runs SSH workspace RPCs in the local plugin '
-        'without passing a remote path as a local cwd', () async {
+    test('IoKernelPluginManager does not route remote cwd RPCs through '
+        'remoteBridge because plugins run locally', () async {
       final temp = Directory.systemTemp.createTempSync('kpm-remote-route-');
       addTearDown(() => temp.deleteSync(recursive: true));
       final kernelsDir = p.join(temp.path, 'kernels');
@@ -720,37 +746,36 @@ void main() {
       );
 
       final bridge = _FakeRemoteBridge();
-      final rpcCalls = <(String, Map<String, Object?>)>[];
-      final channel = _FakeChannel((method, params) {
-        rpcCalls.add((method, params));
-        return switch (method) {
-          'plugin/restoreSwarm' => {
-            'snapshot': {'swarmId': 'sw-local', 'title': 'Local'},
-          },
-          'plugin/readSwarmTranscript' => {
-            'steps': [
-              {'index': 1, 'kind': 'thought', 'summary': 'Local step'},
-            ],
-          },
-          'plugin/auxiliaryPrompt' => {'text': 'Local answer'},
-          'plugin/models' => {
-            'models': [
-              {'id': 'gemini-3-pro', 'label': 'Gemini 3 Pro'},
-            ],
-          },
-          _ => const {},
-        };
-      });
-
+      final localRpcCalls = <(String method, Map<String, Object?> params)>[];
       final manager = IoKernelPluginManager(
         secrets: MemorySecretStore(),
         kernelsDir: kernelsDir,
         logsDir: p.join(temp.path, 'logs'),
         dataDir: temp.path,
         runtimeAssets: _NoopRuntimeAssets(),
-        channelFactoryFor: (_) =>
-            (_) async => channel,
         environment: () async => const {},
+        // Keep the test offline/hermetic on CI where Bun is not installed.
+        channelFactoryFor: (_) =>
+            (_) async => _FakeChannel((method, params) {
+              localRpcCalls.add((method, params));
+              return switch (method) {
+                'plugin/restoreSwarm' => {
+                  'snapshot': {'swarmId': 'sw-local', 'title': 'Local'},
+                },
+                'plugin/readSwarmTranscript' => {
+                  'steps': [
+                    {'index': 1, 'kind': 'thought', 'summary': 'Local step'},
+                  ],
+                },
+                'plugin/auxiliaryPrompt' => {'text': 'Local answer'},
+                'plugin/models' => {
+                  'models': [
+                    {'id': 'gemini-3-pro', 'label': 'Gemini 3 Pro'},
+                  ],
+                },
+                _ => const {},
+              };
+            }),
       )..remoteBridge = bridge;
       addTearDown(() async {
         await manager.disposeAll();
@@ -792,7 +817,8 @@ void main() {
       await manager.refreshPluginModels('antigravity', cwd: remoteCwd);
 
       expect(bridge.opened, isEmpty);
-      expect(rpcCalls.map((c) => c.$1).toList(), [
+      expect(bridge.rpcCalls, isEmpty);
+      expect(localRpcCalls.map((c) => c.$1).toList(), [
         'plugin/restoreSwarm',
         'plugin/readSwarmTranscript',
         'plugin/forgetSession',
@@ -800,7 +826,7 @@ void main() {
         'plugin/warm',
         'plugin/models',
       ]);
-      for (final call in rpcCalls.take(5)) {
+      for (final call in localRpcCalls.take(5)) {
         expect(call.$2['cwd'], isNull, reason: call.$1);
       }
       expect(manager.cachedModelsOf('antigravity').map((m) => m.id).toList(), [

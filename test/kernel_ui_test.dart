@@ -35,6 +35,7 @@ import 'package:baocode/chat/composer/composer_images.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
+import 'package:baocode/kernel/queued_messages.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/sidebar/sidebar.dart';
@@ -299,7 +300,7 @@ void main() {
       find.descendant(of: panel, matching: find.byIcon(Codicons.edit)).first,
     );
     await tester.pump(const Duration(milliseconds: 100));
-    expect(cli.requests('cancel_async_message'), hasLength(1));
+    expect(cli.requests('cancel_async_message'), isEmpty);
     final composer = tester.widget<MarkdownEditor>(
       find.byType(MarkdownEditor).last,
     );
@@ -416,8 +417,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(order(), ['and lint', 'then the tests']);
-      // The one given the CLI taken back, all sent again in the new order.
-      expect(cli.requests('cancel_async_message'), hasLength(1));
+      // In afterTurn mode, queued items stay in the kernel until the turn
+      // finishes cleanly, so reordering requires no CLI cancel or interrupt.
+      expect(cli.requests('cancel_async_message'), isEmpty);
       expect(cli.requests('interrupt'), isEmpty);
     });
   }
@@ -575,6 +577,8 @@ void main() {
   testWidgets(
     'resending queued items keeps held slots anchored and preserves metadata',
     (tester) async {
+      QueuedMessages.current = () => QueuedMessages.duringTurn;
+      addTearDown(() => QueuedMessages.current = () => QueuedMessages.fallback);
       final (:session, :cli) = await pumpScripted(
         tester,
         cli: FakeCli(
@@ -629,7 +633,13 @@ void main() {
       expect(resumedC, isNotNull);
       await tester.pump(const Duration(milliseconds: 100));
 
-      final sentC = cli.users.last;
+      final sentC = cli.users.lastWhere((u) {
+        final text = ((u['message'] as Map)['content'] as List)
+            .whereType<Map>()
+            .map((part) => part['text'] as String? ?? '')
+            .join('\n');
+        return text.contains('live C');
+      });
       final contentC = ((sentC['message'] as Map)['content'] as List)
           .whereType<Map>()
           .map((part) => part['text'] as String? ?? '')
@@ -656,7 +666,6 @@ void main() {
         ..send(const ComposerMessage(text: 'held B'));
       await tester.pump(const Duration(milliseconds: 100));
 
-      final idA = session.queued[0].$1;
       final idB = session.queued[1].$1;
       expect(await session.setQueuedHeld(idB, held: true), idB);
       await tester.pump(const Duration(milliseconds: 100));
@@ -669,12 +678,10 @@ void main() {
       session.sendQueuedNow(idB);
       await tester.pump(const Duration(milliseconds: 100));
 
-      // active A must be cancelled from the CLI, the running turn interrupted,
-      // and held B sent ahead of active A instead of waiting behind it.
-      expect(
-        cli.requests('cancel_async_message').map((r) => r['message_uuid']),
-        contains(idA),
-      );
+      // The running turn is interrupted and held B is sent ahead of active A
+      // instead of waiting behind it; active A was never prematurely pushed
+      // to the CLI in afterTurn mode.
+      expect(cli.requests('cancel_async_message'), isEmpty);
       expect(cli.requests('interrupt').length, interruptsBefore + 1);
       expect(
         [for (final (_, item) in session.queued) (item.text, item.held)],
@@ -699,6 +706,8 @@ void main() {
     'partial cancel failure during resend keeps session.queued aligned with '
     'kernel order',
     (tester) async {
+      QueuedMessages.current = () => QueuedMessages.duringTurn;
+      addTearDown(() => QueuedMessages.current = () => QueuedMessages.fallback);
       final (:session, :cli) = await pumpScripted(
         tester,
         cli: FakeCli(
@@ -1147,6 +1156,8 @@ void main() {
       ),
       findsOneWidget,
     );
+    // Let UsageLedger's debounce timer flush before tearing down.
+    await tester.pump(const Duration(milliseconds: 300));
   });
 
   testWidgets(
@@ -2016,7 +2027,7 @@ void main() {
 
   testWidgets('the model menu lists models only; context and effort are '
       'picked at their side', (tester) async {
-    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final session = await pumpSession(tester, MockKernels.claudeCode);
@@ -2072,9 +2083,9 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await settle();
-    // Its own window is 200K: no more to pick, nor to show.
-    expect(picker('Sonnet 5 · Low'), findsOneWidget);
-    expect(session.context?.window, 200000);
+    // Claude Code's own models all keep the active context window (1M, #1270).
+    expect(picker('Sonnet 5 · 1M · Low'), findsOneWidget);
+    expect(session.context?.window, 1000000);
   });
 
   testWidgets('a model\'s settings open to the left when the right has no '
@@ -2116,7 +2127,7 @@ void main() {
 
   testWidgets('one settings menu moves between models: crossing a model on '
       'the way to it keeps it, resting there switches', (tester) async {
-    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await pumpSession(tester, MockKernels.claudeCode);

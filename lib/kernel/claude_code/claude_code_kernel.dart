@@ -335,6 +335,7 @@ class ClaudeCodeKernel
   final ProviderEnvironment _providerEnvironment;
   final Duration interruptTimeout;
   Timer? _cancelWatchdog;
+  String? _cancelWatchdogTurnId;
 
   static Future<String?> _usageOn() async => null;
 
@@ -435,6 +436,7 @@ class ClaudeCodeKernel
 
   String? _turn;
   bool _turnUnprompted = false;
+  bool _turnError = false;
   String? _turnContinuesId;
   String? _lastPromptTurnId;
   Duration? _lastPromptWorked;
@@ -831,6 +833,12 @@ class ClaudeCodeKernel
   /// at start, so another is taken up by a restart (see [_applyWindow]).
   int? _launchedWindow;
 
+  /// The SDK MCP tool names offered to [_cwd] when the process was started:
+  /// agents cache `tools/list` at launch, so drift restarts while idle.
+  Set<String>? _launchedSdkTools;
+
+  static const _maxSdkToolsLaunchRetries = 2;
+
   /// What the process was started with, its flag settings' permission
   /// rules sent again with the [ExtensionSwitches] as they change.
   ClaudeLaunch? _launched;
@@ -979,7 +987,7 @@ class ClaudeCodeKernel
     );
   }
 
-  Future<void> _launch() async {
+  Future<void> _launch({int sdkToolsRetries = 0}) async {
     await _history;
     // One process at a time on a session: the last one, if restarted.
     await _stopped;
@@ -1062,7 +1070,11 @@ class ClaudeCodeKernel
       // Counted again by the CLI it starts: until then, the window it has.
       _contextReported = false;
       _appliedSwitches = ExtensionSwitches.current();
-      final sdkServers = ClaudeSdkTools.serversFor(_cwd);
+      final launchedSdkTools = _launchedSdkTools =
+          ClaudeSdkTools.offeredToolNamesFor(_cwd);
+      final sdkServers = launchedSdkTools.isNotEmpty
+          ? const [ClaudeSdkTools.server]
+          : const <String>[];
       _launchEnv = env;
       final launchDirs = <String>[
         ...?workspace?.folders,
@@ -1223,11 +1235,22 @@ class ClaudeCodeKernel
         _cliMode = _mode;
         await control.request('set_permission_mode', {'mode': _mode});
       }
-      // Another model picked as it started (back in view, say), which it
-      // was not told: nothing was said to it yet, so it starts again on it.
-      if (_launchTarget != target) {
+      // Another model picked or SDK MCP tools changed as it started (back in
+      // view, or entering Orchestrator mode during prepare): nothing was said
+      // to it yet, so it starts again on the new setup.
+      final sdkToolsChanged = !setEquals(
+        ClaudeSdkTools.offeredToolNamesFor(_cwd),
+        launchedSdkTools,
+      );
+      final sdkToolsDrifted =
+          sdkToolsRetries < _maxSdkToolsLaunchRetries && sdkToolsChanged;
+      if (_launchTarget != target || sdkToolsDrifted) {
         _teardown();
-        return await _launch();
+        return await _launch(
+          sdkToolsRetries: sdkToolsDrifted
+              ? sdkToolsRetries + 1
+              : sdkToolsRetries,
+        );
       }
       _setHealth(KernelHealth.ready);
       // Switched since it was started.
@@ -1312,6 +1335,7 @@ class ClaudeCodeKernel
   void _clearCancelWatchdog() {
     _cancelWatchdog?.cancel();
     _cancelWatchdog = null;
+    _cancelWatchdogTurnId = null;
   }
 
   void _teardown() {
@@ -1331,22 +1355,35 @@ class ClaudeCodeKernel
       transport.close();
     }
     _transport = null;
+    _launchedSdkTools = null;
     _sendsNow = false;
     _interruptSparesBackground = false;
     _cliWorking = false;
     _releaseWanted = false;
   }
 
-  /// Runs [write] once ready and after the writes before it; a failure to
-  /// start ends the turn.
-  void _whenReady(void Function(ClaudeCodeTransport transport) write) {
+  /// Writes still waiting for the CLI. A provider switch can resubmit an id.
+  final Map<String, Object> _pendingWrites = {};
+
+  void _whenReady(String turn, void Function(ClaudeCodeTransport) write) {
+    final token = Object();
+    _pendingWrites[turn] = token;
+    bool current() =>
+        !_disposed &&
+        _pendingWrites[turn] == token &&
+        (_turn == turn || _queued.contains(turn));
     _writes = _writes
-        .then((_) => _ensureStarted())
+        .then((_) async {
+          if (current()) await _ensureStarted();
+        })
         .then((_) {
+          if (!current()) return;
           if (_transport case final transport?) write(transport);
         })
         .catchError((Object error) {
-          if (_turn case final turn?) {
+          if (!current()) return;
+          if (_transport == null) _holdPendingQueue();
+          if (_turn == turn) {
             if (_transport == null &&
                 _turnKernels.isNotEmpty &&
                 _turnKernels.last.promptId == turn) {
@@ -1361,7 +1398,103 @@ class ClaudeCodeKernel
             );
             _endTurn(interrupted: true);
           }
+        })
+        .whenComplete(() {
+          if (_pendingWrites[turn] == token) _pendingWrites.remove(turn);
         });
+  }
+
+  /// Moves queued prompts into the composer's held state after a failed
+  /// startup, explicit stop, or abnormal turn end (429/rate-limit, API error,
+  /// execution failure, or unexpected exit) so they do not cut ahead of
+  /// letting the user inspect or retry the interrupted turn (#1780, #1801).
+  void _holdQueuedAfterError() {
+    final inFlight = <String>[];
+    for (final id in _queued.toList()) {
+      if (_pendingWrites.containsKey(id) || _held.containsKey(id)) {
+        _pendingWrites.remove(id);
+        _held.remove(id);
+        _queued.remove(id);
+        emit(
+          ItemRemoved(
+            nextSeq,
+            id,
+            hold: switch (_sent[id]) {
+              final turn? => _sentItem(turn),
+              null => null,
+            },
+          ),
+        );
+      } else if (!_holdingOnError.containsKey(id)) {
+        inFlight.add(id);
+      }
+    }
+    if (inFlight.isEmpty || !_running) return;
+    final control = _control;
+    if (control == null) return;
+    final cancellations = <Future<bool>>[];
+    for (final id in inFlight) {
+      final done = Completer<bool>();
+      _holdingOnError[id] = done.future;
+      cancellations.add(done.future);
+      // Dispatch all cancel_async_message requests upfront so an immediate
+      // retry cannot enqueue behind stale prompts in the backend queue.
+      unawaited(
+        control
+            .request('cancel_async_message', {'message_uuid': id})
+            .then<bool>(
+              (response) => response['cancelled'] == true,
+              onError: (Object _) => false,
+            )
+            .then((cancelled) {
+              var held = cancelled;
+              if (!_disposed && _queued.contains(id)) {
+                if (cancelled || !_running) {
+                  _queued.remove(id);
+                  _held.remove(id);
+                  emit(
+                    ItemRemoved(
+                      nextSeq,
+                      id,
+                      hold: switch (_sent[id]) {
+                        final turn? => _sentItem(turn),
+                        null => null,
+                      },
+                    ),
+                  );
+                  held = true;
+                }
+              }
+              _holdingOnError.remove(id);
+              if (!done.isCompleted) done.complete(held);
+            }),
+      );
+    }
+    // Serialize subsequent writes (e.g. immediate Retry) behind these
+    // cancellations so stale backend queue entries are drained first.
+    _writes = _writes.then((_) => Future.wait(cancellations).then((_) {}));
+  }
+
+  /// A failed launch will never report command_lifecycle for unsent prompts.
+  /// Return them to the composer before later writes can start another CLI.
+  void _holdPendingQueue() {
+    for (final id in _queued.toList()) {
+      if (_pendingWrites.containsKey(id) || _held.containsKey(id)) {
+        _pendingWrites.remove(id);
+        _held.remove(id);
+        _queued.remove(id);
+        emit(
+          ItemRemoved(
+            nextSeq,
+            id,
+            hold: switch (_sent[id]) {
+              final turn? => _sentItem(turn),
+              null => null,
+            },
+          ),
+        );
+      }
+    }
   }
 
   Future<Map<String, Object?>> _request(
@@ -1393,6 +1526,7 @@ class ClaudeCodeKernel
   @override
   void restart() {
     _teardown();
+    _translator.endTasks();
     _setHealth(KernelHealth.idle);
     prepare();
   }
@@ -1426,11 +1560,11 @@ class ClaudeCodeKernel
     _setHealth(KernelHealth.idle);
   }
 
-  /// Stops the process if another [_window], provider, or tool setup was picked
-  /// since it started, for the next message to start it again on the same
-  /// session: the CLI compacts where it was told at start, whatever it is
-  /// told after. Done only as a message is sent while idle, so a pick leaves
-  /// the conversation be.
+  /// Stops the process if another [_window], provider, SDK MCP tool set, or
+  /// setup was picked since it started, for the next message to start it again
+  /// on the same session: the CLI compacts where it was told at start and
+  /// caches SDK MCP `tools/list`, whatever changes after. Done only as a
+  /// message is sent while idle, so a pick leaves the conversation be.
   ///
   /// That even with tasks at work in the background (a server it started),
   /// which end with the process, or the CLI still saying it is at work past
@@ -1455,7 +1589,13 @@ class ClaudeCodeKernel
         !listEquals(cuaArgs(_launched?.stdioMcpServers), cuaArgs(servers)) ||
         (servers.containsKey(ComputerUseEngine.openskydive.server) &&
             (_custom == null ? null : _model) != _launchedModel);
-    if (!otherModel && !computerUseChanged && _autocompact == _launchedWindow) {
+    final otherSdkTools =
+        _launchedSdkTools != null &&
+        !setEquals(ClaudeSdkTools.offeredToolNamesFor(_cwd), _launchedSdkTools);
+    if (!otherModel &&
+        !otherSdkTools &&
+        !computerUseChanged &&
+        _autocompact == _launchedWindow) {
       return;
     }
     _teardown();
@@ -1544,7 +1684,7 @@ class ClaudeCodeKernel
       // with it (as the switch's confirmation says it restarts); the
       // messages queued go again after, on the new one.
       final queued = [..._queued];
-      cancel();
+      _cancelTurn();
       _queued.clear();
       _held.clear();
       _teardown();
@@ -1558,33 +1698,49 @@ class ClaudeCodeKernel
     _submit(turn);
   }
 
+  /// Starts [turn] immediately as the active turn on the current session.
+  void _startTurn(KernelTurn turn, {required bool ask}) {
+    // A context picked since it started: taken up now, while idle.
+    _applyWindow();
+    final nextKernel = _activeKernelId;
+    final prevKernel = _turnKernels.lastOrNull?.kernelId ?? _initialKernel;
+    if (prevKernel != null &&
+        !ClaudeTranslator.sameKernel(prevKernel, nextKernel)) {
+      emit(
+        ItemUpserted(
+          nextSeq,
+          ClaudeTranslator.kernelSwitchItemId(turn.id),
+          KernelSwitchItem(fromKernel: prevKernel, toKernel: nextKernel),
+        ),
+      );
+    }
+    _turnKernels.add((promptId: turn.id, kernelId: nextKernel));
+    _beginTurn(turn.id);
+    emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn, queued: false)));
+    _write(turn, ask: ask);
+  }
+
   /// Starts a turn with [turn], or queues it behind the one running.
   void _submit(KernelTurn turn) {
     final busy = _turn != null;
-    final hold = busy && _holds;
-    if (busy) {
-      _queued.add(turn.id);
-    } else {
-      // A context picked since it started: taken up now, while idle.
-      _applyWindow();
-      final nextKernel = _activeKernelId;
-      final prevKernel = _turnKernels.lastOrNull?.kernelId ?? _initialKernel;
-      if (prevKernel != null &&
-          !ClaudeTranslator.sameKernel(prevKernel, nextKernel)) {
-        emit(
-          ItemUpserted(
-            nextSeq,
-            ClaudeTranslator.kernelSwitchItemId(turn.id),
-            KernelSwitchItem(fromKernel: prevKernel, toKernel: nextKernel),
-          ),
-        );
-      }
-      _turnKernels.add((promptId: turn.id, kernelId: nextKernel));
-      _beginTurn(turn.id);
-    }
-    emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn, queued: busy)));
     // Taken now, as the message was sent.
     final ask = _work == 'ask';
+    if (!busy) {
+      _startTurn(turn, ask: ask);
+      return;
+    }
+    final hold = _shouldHold(now: turn.now);
+    if (turn.now && !hold && _queued.isNotEmpty) {
+      final order = [turn.id, ..._queued];
+      _queued
+        ..clear()
+        ..addAll(order);
+      emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn, queued: true)));
+      emit(QueueReordered(nextSeq, order));
+    } else {
+      _queued.add(turn.id);
+      emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn, queued: true)));
+    }
     if (hold) {
       _held[turn.id] = ask;
     } else {
@@ -1593,8 +1749,10 @@ class ClaudeCodeKernel
   }
 
   /// Queued messages not given to the CLI yet, with whether each was sent
-  /// to be answered only ([_askNote]). The CLI takes up all it queued as one
-  /// turn: one of them waits there at a time (see [_holds]), the rest here.
+  /// to be answered only ([_askNote]). In [QueuedMessages.afterTurn] mode,
+  /// queued prompts stay here until the running turn finishes cleanly so an
+  /// error/429 interruption never lets the backend auto-start them ahead of
+  /// retry (#1780).
   final Map<String, bool> _held = {};
 
   /// Reference count of queued ids currently being cancelled inside
@@ -1606,39 +1764,74 @@ class ClaudeCodeKernel
   /// Ids whose [ItemRemoved] event was deferred while in [_resending].
   final Set<String> _deferredRemovals = {};
 
+  /// In-flight queued ids being cancelled to move into composer hold after an
+  /// abnormal/error turn end or explicit stop, mapped to their pending cancel
+  /// future so concurrent [cancelQueued] calls await rather than duplicate it.
+  final Map<String, Future<bool>> _holdingOnError = {};
+
   void _emitRemovedOrDefer(String turnId) {
-    if (_resending.containsKey(turnId)) {
+    if (_holdingOnError.containsKey(turnId)) {
+      emit(
+        ItemRemoved(
+          nextSeq,
+          turnId,
+          hold: switch (_sent[turnId]) {
+            final turn? => _sentItem(turn),
+            null => null,
+          },
+        ),
+      );
+    } else if (_resending.containsKey(turnId)) {
       _deferredRemovals.add(turnId);
     } else {
       emit(ItemRemoved(nextSeq, turnId));
     }
   }
 
-  /// Whether a message queued now waits in [_held]: while another waits in
-  /// the CLI, unless messages join the turn running (then all wait there,
-  /// but for one sent now, to be taken up alone).
-  bool get _holds {
+  /// Whether a message queued now waits in [_held]: in
+  /// [QueuedMessages.afterTurn] mode, prompts stay here while a turn runs
+  /// (unless sent [now] with nothing already waiting in the CLI); in
+  /// [QueuedMessages.duringTurn] mode, all wait in the CLI unless one sent
+  /// [now] is waiting to be taken up alone.
+  bool _shouldHold({bool now = false}) {
     final waiting = _queued.where((id) => !_held.containsKey(id));
-    return waiting.any((id) => _sent[id]?.now ?? false) ||
-        (waiting.isNotEmpty && _queuedMessages == QueuedMessages.afterTurn);
+    if (waiting.any((id) => _sent[id]?.now ?? false)) return true;
+    if (_queuedMessages == QueuedMessages.afterTurn) {
+      return now ? waiting.isNotEmpty : (_turn != null || waiting.isNotEmpty);
+    }
+    return false;
   }
 
-  /// Gives the CLI the messages held for it, as far as [_holds] lets it: one
-  /// waiting there was taken up, or taken back.
+  /// Gives the CLI the messages held for it while a turn is running, as far as
+  /// [_shouldHold] lets it (e.g. in [QueuedMessages.duringTurn] mode).
   void _release() {
-    if (_rewindingCount > 0) return;
-    while (_held.isNotEmpty && !_holds) {
+    if (_turn == null || _rewindingCount > 0) return;
+    while (_held.isNotEmpty && !_shouldHold()) {
       final MapEntry(key: id, value: ask) = _held.entries.first;
       _held.remove(id);
       if (_sent[id] case final turn?) _write(turn, ask: ask);
     }
   }
 
+  /// Starts the next locally held queued message once the previous turn
+  /// completes cleanly.
+  void _startNextQueued() {
+    if (_disposed || _turn != null || _rewindingCount > 0 || _queued.isEmpty) {
+      return;
+    }
+    final nextId = _queued.first;
+    final ask = _held.remove(nextId);
+    if (ask == null) return;
+    _queued.remove(nextId);
+    if (_sent[nextId] case final turn?) {
+      _startTurn(turn, ask: ask);
+    }
+  }
+
   void _write(KernelTurn turn, {required bool ask}) {
-    // The message may wait for the CLI to start.
-    final askEnded = _inAsk && !ask;
-    _inAsk = ask;
-    _whenReady((transport) {
+    _whenReady(turn.id, (transport) {
+      final askEnded = _inAsk && !ask;
+      _inAsk = ask;
       // Queued to go now, with tasks in the background: the CLI's interrupt
       // ends those too, so the CLI stops the turn for it itself, once the
       // call under way is done.
@@ -1691,7 +1884,9 @@ class ClaudeCodeKernel
       });
       // Queued behind the turn running: stopped once it is sent, so it is
       // taken up next, as when the user stops the turn.
-      if (turn.now && _queued.contains(turn.id) && !spareBackground) cancel();
+      if (turn.now && _queued.contains(turn.id) && !spareBackground) {
+        _cancelTurn();
+      }
     });
   }
 
@@ -1716,6 +1911,7 @@ class ClaudeCodeKernel
   }) {
     _turn = id;
     _turnUnprompted = unprompted;
+    _turnError = false;
     _turnContinuesId = continuesTurnId;
     _pendingTaskNotification = false;
     if (!unprompted) {
@@ -1756,6 +1952,7 @@ class ClaudeCodeKernel
     final continuesTurnId = _turnContinuesId;
     _turn = null;
     _turnUnprompted = false;
+    _turnError = false;
     _turnContinuesId = null;
     _pendingTaskNotification = false;
     if (interrupted) _cancelSdkCalls();
@@ -1853,24 +2050,33 @@ class ClaudeCodeKernel
     );
   }
 
-  @override
-  void cancel() {
+  void _cancelTurn() {
     final turn = _turn;
     if (turn == null) return;
     _stoppedTurns.add(turn);
     _endTurn(interrupted: true);
-    _interruptAndRecover();
+    _interruptAndRecover(turnId: turn);
+  }
+
+  @override
+  void cancel() {
+    if (_turn == null) return;
+    _cancelTurn();
+    // Explicit user stop: move any remaining queued prompts into composer hold
+    // so they are neither auto-run nor stranded while idle (#1780).
+    if (_queued.isNotEmpty) _holdQueuedAfterError();
   }
 
   /// Sends `interrupt` with a bounded timeout and tears down the underlying
   /// process if it fails to acknowledge or remains stuck in `running` state
   /// past [_interruptTimeout], re-dispatching any follow-up turn onto a fresh
   /// process.
-  void _interruptAndRecover() {
+  void _interruptAndRecover({String? turnId}) {
     final transport = _transport;
     final control = _control;
     if (!_running || transport == null || control == null) return;
     _clearCancelWatchdog();
+    _cancelWatchdogTurnId = turnId;
     unawaited(
       control
           .request('interrupt', const {}, interruptTimeout)
@@ -1878,14 +2084,16 @@ class ClaudeCodeKernel
             (_) {
               if (_disposed ||
                   !identical(_transport, transport) ||
-                  !_cliWorking) {
+                  !_cliWorking ||
+                  (turnId != null && _cancelWatchdogTurnId != turnId)) {
                 return;
               }
-              _clearCancelWatchdog();
+              _cancelWatchdog?.cancel();
               _cancelWatchdog = Timer(interruptTimeout, () {
                 if (_disposed ||
                     !identical(_transport, transport) ||
-                    !_cliWorking) {
+                    !_cliWorking ||
+                    (turnId != null && _cancelWatchdogTurnId != turnId)) {
                   return;
                 }
                 _recoverFromStuckInterrupt(transport);
@@ -1922,8 +2130,10 @@ class ClaudeCodeKernel
       if (_sent[activeTurn] case final turn?) {
         _write(turn, ask: _inAsk);
       }
+      _release();
+    } else if (inFlightQueued.isNotEmpty) {
+      _startNextQueued();
     }
-    _release();
   }
 
   /// Completes as the turn's calls of the app's own tools are given up
@@ -1937,11 +2147,18 @@ class ClaudeCodeKernel
   }
 
   @override
+  bool get holdsQueuedOnError => true;
+
+  @override
   Future<bool> cancelQueued(String turnId) async {
+    if (_holdingOnError[turnId] case final pending?) {
+      return pending;
+    }
     if (!_queued.contains(turnId)) return false;
-    if (_held.remove(turnId) != null) {
+    if (_held.remove(turnId) != null || _pendingWrites.remove(turnId) != null) {
       _queued.remove(turnId);
       _emitRemovedOrDefer(turnId);
+      _release();
       return true;
     }
     if (!_running) return false;
@@ -1966,15 +2183,52 @@ class ClaudeCodeKernel
     if (!_running) {
       // The queue is shown before the process finishes starting. Keep the
       // request behind its pending writes, then check the queue again.
-      _whenReady((_) {
+      _writes = _writes.then((_) {
         if (_running) sendQueuedNow(turnId);
       });
+      return;
+    }
+    if (_turn == null) {
+      if (_held.remove(turnId) case final ask?) {
+        _queued.remove(turnId);
+        if (_sent[turnId] case final turn?) {
+          _startTurn(turn, ask: ask);
+        }
+      }
+      return;
+    }
+    if (!_held.containsKey(turnId) &&
+        (_sent[turnId]?.now ?? false) &&
+        _pendingWrites.containsKey(turnId)) {
       return;
     }
     final others = [
       for (final id in _queued)
         if (id != turnId) id,
     ];
+    if (_queued.every(_held.containsKey)) {
+      if (_queued.first != turnId) {
+        final order = [turnId, ...others];
+        _queued
+          ..clear()
+          ..addAll(order);
+        emit(QueueReordered(nextSeq, order));
+      }
+      final ask = _held.remove(turnId)!;
+      if (_sent[turnId] case final turn?) {
+        final nowTurn = KernelTurn(
+          id: turn.id,
+          text: turn.text,
+          mentions: turn.mentions,
+          images: turn.images,
+          notes: turn.notes,
+          now: true,
+        );
+        _sent[turnId] = nowTurn;
+        _write(nowTurn, ask: ask);
+      }
+      return;
+    }
     // The only one in the CLI, the others held: next anyway, only the turn
     // running is in the way. Not with tasks in the background, which an
     // interrupt ends too: it is sent again to be taken up next (see
@@ -1982,7 +2236,7 @@ class ClaudeCodeKernel
     if (!_translator.workingInBackground &&
         !_held.containsKey(turnId) &&
         others.every(_held.containsKey)) {
-      cancel();
+      _cancelTurn();
       return;
     }
     // Given the CLI, none before it there: the CLI makes way for it itself,
@@ -2019,7 +2273,7 @@ class ClaudeCodeKernel
     if (!_running) {
       // The queue is shown before the process finishes starting. Keep the
       // request behind its pending writes, then check the queue again.
-      _whenReady((_) {
+      _writes = _writes.then((_) {
         if (_running) moveQueued(turnId, index);
       });
       return;
@@ -2755,9 +3009,17 @@ class ClaudeCodeKernel
 
   // --- Output -------------------------------------------------------------------------
 
+  bool _isStaleResult(Map<String, Object?> message) {
+    if (message['type'] != 'result') return false;
+    final turnId = message['turn_id'];
+    return turnId is String && turnId.isNotEmpty && turnId != _turn;
+  }
+
   void _receive(Map<String, Object?> message) {
     if (_control?.receive(message) ?? false) return;
-    _usage?.receive(message);
+    if (!(_isStaleResult(message) && _turn != null)) {
+      _usage?.receive(message);
+    }
     if (message['type'] == 'stream_event') {
       final told = _toldContext;
       _toldContext = _usage?.mainContextTokens ?? _toldContext;
@@ -2916,6 +3178,8 @@ class ClaudeCodeKernel
             contextRequest: _usage?.mainContextRequest,
           );
         }
+      case 'system' when message['subtype'] == 'output_reported':
+        _outputReported(message);
       case 'assistant':
         final told = _toldContext;
         if (_countRequest(message)) _reportStats();
@@ -2926,6 +3190,11 @@ class ClaudeCodeKernel
         if (message['error'] == 'rate_limit') {
           _limitSaid(message['message']);
           _accountsLimited();
+        }
+        if (message['error'] case final String error when error.isNotEmpty) {
+          _turnError = true;
+        } else if (message['parent_tool_use_id'] == null) {
+          _turnError = false;
         }
         _translator.translate(message);
       case 'result':
@@ -3221,6 +3490,8 @@ class ClaudeCodeKernel
     switch (message['state']) {
       case 'started':
         _clearCancelWatchdog();
+        _held.remove(id);
+        _holdingOnError.remove(id);
         if (_queued.remove(id)) {
           emit(
             ItemUpserted(nextSeq, id, switch (_sent[id]) {
@@ -3236,13 +3507,22 @@ class ClaudeCodeKernel
         }
         _release();
       case 'cancelled':
+        final holdingOnError = _holdingOnError.containsKey(id);
+        _held.remove(id);
         if (_queued.remove(id)) _emitRemovedOrDefer(id);
-        _release();
+        if (!holdingOnError) _release();
     }
   }
 
   void _result(Map<String, Object?> message) {
-    _clearCancelWatchdog();
+    final stale = _isStaleResult(message);
+    final resultTurnId = message['turn_id'];
+    final matchesWatchdog =
+        !stale ||
+        (resultTurnId is String &&
+            resultTurnId.isNotEmpty &&
+            resultTurnId == _cancelWatchdogTurnId);
+    if (matchesWatchdog) _clearCancelWatchdog();
     // The session's cost so far: the turn's is what it grew by (all of it
     // when it fell, the CLI having started over). On the first result of a
     // resumed session without an explicit turn_cost_usd, treat total_cost_usd
@@ -3256,6 +3536,12 @@ class ClaudeCodeKernel
         turnCost = _cost! >= before ? _cost! - before : _cost;
       }
       _reportStats();
+    }
+    if (stale) {
+      if (_turn == null) {
+        unawaited(_refreshContext(completed: _custom == null || _onPlugin));
+      }
+      return;
     }
     if (_onPlugin) {
       if (message['turn_cost_usd'] case final num cost
@@ -3299,8 +3585,14 @@ class ClaudeCodeKernel
         );
       }
     }
+    final activeTurn = _turn;
+    final isError = message['is_error'] == true || _turnError;
+    final subtype = message['subtype'];
+    final abnormalSubtype = subtype is String && subtype != 'success';
+    final missingStatus = subtype == null && message['is_error'] != false;
+    final interrupted = isError || abnormalSubtype || missingStatus;
     _endTurn(
-      interrupted: message['subtype'] != 'success',
+      interrupted: interrupted,
       worked: switch (message['duration_ms']) {
         final num ms => Duration(milliseconds: ms.round()),
         _ => null,
@@ -3315,6 +3607,13 @@ class ClaudeCodeKernel
         _ => TurnUsage(costUsd: turnCost),
       },
     );
+    if (activeTurn != null) {
+      if (interrupted) {
+        _holdQueuedAfterError();
+      } else if (!pluginSignInNeeded) {
+        _startNextQueued();
+      }
+    }
     if (pluginSignInNeeded) {
       // Drop the unauthenticated transport so the next turn after signing in
       // starts a fresh process that picks up the new credentials.
@@ -3322,6 +3621,32 @@ class ClaudeCodeKernel
     } else {
       unawaited(_refreshContext(completed: _custom == null || _onPlugin));
     }
+  }
+
+  void _outputReported(Map<String, Object?> message) {
+    final turn = _turn;
+    if (turn == null) return;
+    final turnId = message['turn_id'];
+    if (turnId is String && turnId.isNotEmpty && turnId != turn) return;
+    final raw = message['output'];
+    if (raw is! Map) return;
+    final tokens = claudeInt(raw['tokens']);
+    if (tokens == null || tokens < 0) return;
+    final tokensPerSecond = switch (raw['tokens_per_second']) {
+      final num n when n.isFinite && n > 0 => n.toDouble(),
+      _ => null,
+    };
+    final estimated = switch (raw['estimated_tokens_per_second']) {
+      final num n when n.isFinite && n > 0 => n.toDouble(),
+      _ => null,
+    };
+    _translator.reportOutput(
+      TurnOutput(
+        tokens: tokens,
+        tokensPerSecond: tokensPerSecond,
+        estimatedTokensPerSecond: estimated,
+      ),
+    );
   }
 
   TurnUsage _turnUsageFromResult(
@@ -3341,10 +3666,15 @@ class ClaudeCodeKernel
         n,
       _ => null,
     };
+    final tokensPerSecond = switch (usage['tokens_per_second']) {
+      final num n when n.isFinite && n > 0 => n.toDouble(),
+      _ => null,
+    };
     return TurnUsage(
       inputTokens: totalOnly != null ? null : input,
       outputTokens: totalOnly != null ? null : output,
       totalTokens: totalOnly,
+      tokensPerSecond: tokensPerSecond,
       costUsd: costUsd,
     );
   }
@@ -4031,6 +4361,7 @@ class ClaudeCodeKernel
       _tooOldExit = (executable, stderr);
       return;
     }
+    final hadTurn = _turn != null;
     if (_turn != null) {
       emit(
         ItemUpserted(
@@ -4044,11 +4375,30 @@ class ClaudeCodeKernel
       );
       _endTurn(interrupted: true);
     }
-    for (final id in _queued) {
-      emit(ItemRemoved(nextSeq, id));
+    if (!wasReady || hadTurn || code != 0) {
+      for (final id in _queued.toList()) {
+        _pendingWrites.remove(id);
+        _held.remove(id);
+        _queued.remove(id);
+        emit(
+          ItemRemoved(
+            nextSeq,
+            id,
+            hold: switch (_sent[id]) {
+              final turn? => _sentItem(turn),
+              null => null,
+            },
+          ),
+        );
+      }
+    } else {
+      for (final id in _queued) {
+        emit(ItemRemoved(nextSeq, id));
+      }
+      _queued.clear();
+      _held.clear();
     }
-    _queued.clear();
-    _held.clear();
+    _holdingOnError.clear();
     _translator.endTasks();
     if (_disposed) return;
     if (code == 0 && wasReady) {
@@ -5222,20 +5572,22 @@ class ClaudeCodeKernel
       if (provider.protocolOf(info).proxied)
         for (final effort in info.effortLevels)
           requestedModel(provider, info, effort: effort),
-      if (provider.protocolOf(info)
-          case ProviderProtocol.openaiResponses || ProviderProtocol.codex) ...[
+      if (provider.supportsFast(info)) ...[
         requestedModel(provider, info, fast: true),
-        requestedModel(provider, info, fast: true, ultra: true),
-        for (final effort in info.effortLevels) ...[
-          requestedModel(provider, info, effort: effort, fast: true),
-          requestedModel(
-            provider,
-            info,
-            effort: effort,
-            fast: true,
-            ultra: true,
-          ),
-        ],
+        if (provider.supportsUltrafast(info))
+          requestedModel(provider, info, fast: true, ultra: true),
+        if (provider.protocolOf(info).proxied)
+          for (final effort in info.effortLevels) ...[
+            requestedModel(provider, info, effort: effort, fast: true),
+            if (provider.supportsUltrafast(info))
+              requestedModel(
+                provider,
+                info,
+                effort: effort,
+                fast: true,
+                ultra: true,
+              ),
+          ],
       ],
     ],
   }.toList();
@@ -5401,7 +5753,14 @@ class ClaudeCodeKernel
       if (!_builtinAvailable) return null;
       return switch (_currentModel?.value) {
         final value? => _baseOf(value),
-        null => _models.isEmpty ? 'default' : null,
+        null =>
+          _models.isEmpty
+              ? switch (_model) {
+                  final m? when m.isNotEmpty && parseModelRef(m) == null =>
+                    _baseOf(m),
+                  _ => 'default',
+                }
+              : null,
       };
     },
     select: _selectModel,
@@ -5971,11 +6330,9 @@ class ClaudeCodeKernel
         return _pluginFastOptions(ref.pluginId, ref.modelId);
       }
       return switch (_providers.resolve(model)) {
-        (final provider, final info)
-            when provider.protocolOf(info) ==
-                    ProviderProtocol.openaiResponses ||
-                provider.protocolOf(info) == ProviderProtocol.codex =>
-          const [KernelOption('fast', 'Fast', Icons.bolt_rounded, '')],
+        (final provider, final info) when provider.supportsFast(info) => const [
+          KernelOption('fast', 'Fast', Icons.bolt_rounded, ''),
+        ],
         _ => const [],
       };
     },
@@ -6056,16 +6413,18 @@ class ClaudeCodeKernel
   @override
   late final ModelSetting ultra = _ModelSetting(
     toggle: true,
-    optionsFor: (model) => fast.optionsFor(model).isEmpty
-        ? const []
-        : const [
-            KernelOption(
-              'ultra',
-              'Ultra',
-              Icons.electric_bolt_rounded,
-              'Use Ultrafast when Fast is also on',
-            ),
-          ],
+    optionsFor: (model) => switch (_providers.resolve(model)) {
+      (final provider, final info) when provider.supportsUltrafast(info) =>
+        const [
+          KernelOption(
+            'ultra',
+            'Ultra',
+            Icons.electric_bolt_rounded,
+            'Use Ultrafast when Fast is also on',
+          ),
+        ],
+      _ => const [],
+    },
     selected: () => _pickedUltra[_model] == true ? 'ultra' : 'standard',
     selectedFor: (model) => _pickedUltra[model] == true ? 'ultra' : 'standard',
     select: (model, id) {

@@ -17,6 +17,14 @@ const String orchestratorInternalSessionMarker =
 /// Canonical display name of the main coordinator on the shared board.
 const String orchestratorCoordinatorName = '指挥官';
 
+/// Reserved sender name used for framework-generated board notices (such as
+/// automatic worker turn-error wakeups).
+const String orchestratorSystemName = 'system';
+
+/// Whether [raw] matches the reserved framework sender name case-insensitively.
+bool isOrchestratorSystemName(String raw) =>
+    raw.trim().toLowerCase() == orchestratorSystemName;
+
 /// Normalizes an agent/kernel display label to its canonical kernel/plugin id.
 String canonicalOrchestratorAgentId(String raw) {
   final value = raw.trim().toLowerCase();
@@ -209,11 +217,15 @@ class OrchestratorEvent {
     List<String> mentions = const [],
     this.isAll = false,
     this.isDone = false,
+    List<String>? broadcastTargets,
     this.reason,
     this.summary,
   }) : ts = ts.toUtc(),
        filesOwned = List.unmodifiable(filesOwned),
-       mentions = List.unmodifiable(mentions);
+       mentions = List.unmodifiable(mentions),
+       broadcastTargets = broadcastTargets == null
+           ? null
+           : List.unmodifiable(broadcastTargets);
 
   final int seq;
   final DateTime ts;
@@ -233,6 +245,14 @@ class OrchestratorEvent {
   final List<String> mentions;
   final bool isAll;
   final bool isDone;
+
+  /// Persisted member names targeted by an `isAll` broadcast at post time.
+  ///
+  /// `null` indicates a non-broadcast event or a legacy log entry predating
+  /// deterministic broadcast targeting (which must never reopen `taskDone` on
+  /// replay). An empty list `[]` explicitly records a suppressed/rejected
+  /// broadcast that woke zero workers.
+  final List<String>? broadcastTargets;
   final String? reason;
   final String? summary;
 
@@ -255,6 +275,7 @@ class OrchestratorEvent {
     if (mentions.isNotEmpty) 'mentions': mentions,
     if (isAll) 'isAll': true,
     if (isDone) 'isDone': true,
+    if (broadcastTargets != null) 'broadcastTargets': broadcastTargets,
     if (reason != null) 'reason': reason,
     if (summary != null) 'summary': summary,
   };
@@ -279,6 +300,9 @@ class OrchestratorEvent {
           if (item is String && item.trim().isNotEmpty) item.trim(),
     ];
 
+    List<String>? optStringList(Object? raw) =>
+        raw is List ? stringList(raw) : null;
+
     String? optStr(Object? raw) => raw is String ? raw : null;
 
     return OrchestratorEvent(
@@ -300,6 +324,7 @@ class OrchestratorEvent {
       mentions: stringList(json['mentions']),
       isAll: json['isAll'] == true,
       isDone: json['isDone'] == true,
+      broadcastTargets: optStringList(json['broadcastTargets']),
       reason: optStr(json['reason']),
       summary: optStr(json['summary']),
     );
@@ -340,11 +365,12 @@ class OrchestratorEvent {
       listEquals(other.mentions, mentions) &&
       other.isAll == isAll &&
       other.isDone == isDone &&
+      listEquals(other.broadcastTargets, broadcastTargets) &&
       other.reason == reason &&
       other.summary == summary;
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
     seq,
     ts,
     type,
@@ -363,9 +389,10 @@ class OrchestratorEvent {
     Object.hashAll(mentions),
     isAll,
     isDone,
+    broadcastTargets == null ? null : Object.hashAll(broadcastTargets!),
     reason,
     summary,
-  );
+  ]);
 }
 
 /// Projected message row shown in the UI board feed and `board_read`.
@@ -381,8 +408,12 @@ class OrchestratorBoardMessage {
     this.isDone = false,
     this.isBrief = false,
     this.isClose = false,
+    List<String>? broadcastTargets,
   }) : ts = ts.toUtc(),
-       mentions = List.unmodifiable(mentions);
+       mentions = List.unmodifiable(mentions),
+       broadcastTargets = broadcastTargets == null
+           ? null
+           : List.unmodifiable(broadcastTargets);
 
   final int seq;
   final DateTime ts;
@@ -393,6 +424,7 @@ class OrchestratorBoardMessage {
   final bool isDone;
   final bool isBrief;
   final bool isClose;
+  final List<String>? broadcastTargets;
 
   @override
   bool operator ==(Object other) =>
@@ -405,7 +437,8 @@ class OrchestratorBoardMessage {
       other.isAll == isAll &&
       other.isDone == isDone &&
       other.isBrief == isBrief &&
-      other.isClose == isClose;
+      other.isClose == isClose &&
+      listEquals(other.broadcastTargets, broadcastTargets);
 
   @override
   int get hashCode => Object.hash(
@@ -418,6 +451,7 @@ class OrchestratorBoardMessage {
     isDone,
     isBrief,
     isClose,
+    broadcastTargets == null ? null : Object.hashAll(broadcastTargets!),
   );
 }
 
@@ -644,6 +678,44 @@ class OrchestratorStallAlert {
   int get hashCode => Object.hash(seq, reason, targetName, createdAt);
 }
 
+/// Why the main coordinator session stopped and cannot continue automatically.
+enum OrchestratorCoordinatorBlockKind { quota, auth }
+
+/// Structured state describing a coordinator turn that ended due to a quota /
+/// rate-limit error or authentication / login failure.
+@immutable
+class OrchestratorCoordinatorBlock {
+  OrchestratorCoordinatorBlock({
+    required this.kind,
+    required this.reason,
+    DateTime? resetsAt,
+    this.modelId,
+    required DateTime detectedAt,
+  }) : resetsAt = resetsAt?.toUtc(),
+       detectedAt = detectedAt.toUtc();
+
+  final OrchestratorCoordinatorBlockKind kind;
+  final String reason;
+  final DateTime? resetsAt;
+  final String? modelId;
+  final DateTime detectedAt;
+
+  bool get isQuota => kind == OrchestratorCoordinatorBlockKind.quota;
+  bool get isAuth => kind == OrchestratorCoordinatorBlockKind.auth;
+
+  @override
+  bool operator ==(Object other) =>
+      other is OrchestratorCoordinatorBlock &&
+      other.kind == kind &&
+      other.reason == reason &&
+      other.resetsAt == resetsAt &&
+      other.modelId == modelId &&
+      other.detectedAt == detectedAt;
+
+  @override
+  int get hashCode => Object.hash(kind, reason, resetsAt, modelId, detectedAt);
+}
+
 /// Purely derived snapshot of the entire orchestration board computed by
 /// [foldOrchestratorBoard].
 @immutable
@@ -657,6 +729,7 @@ class OrchestratorSnapshot {
     List<OrchestratorBoardMessage> messages = const [],
     List<OrchestratorEdge> edges = const [],
     this.stallAlert,
+    this.coordinatorBlock,
   }) : members = List.unmodifiable(members),
        messages = List.unmodifiable(messages),
        edges = List.unmodifiable(edges);
@@ -671,6 +744,7 @@ class OrchestratorSnapshot {
   final List<OrchestratorBoardMessage> messages;
   final List<OrchestratorEdge> edges;
   final OrchestratorStallAlert? stallAlert;
+  final OrchestratorCoordinatorBlock? coordinatorBlock;
 
   int get runningCount =>
       members.where((m) => m.status == OrchestratorLiveStatus.working).length;
@@ -713,7 +787,8 @@ class OrchestratorSnapshot {
       listEquals(other.members, members) &&
       listEquals(other.messages, messages) &&
       listEquals(other.edges, edges) &&
-      other.stallAlert == stallAlert;
+      other.stallAlert == stallAlert &&
+      other.coordinatorBlock == coordinatorBlock;
 
   @override
   int get hashCode => Object.hash(
@@ -725,6 +800,122 @@ class OrchestratorSnapshot {
     Object.hashAll(messages),
     Object.hashAll(edges),
     stallAlert,
+    coordinatorBlock,
+  );
+}
+
+/// Maximum number of live (open, non-`paused`, non-`killed`) teammates an
+/// `isAll` broadcast may wake directly — including recently `[done]` teammates
+/// still open in memory so small teams keep natural all-hands sync.
+///
+/// Boards with more than [orchestratorAllBroadcastCap] live candidates first
+/// narrow to active (`!taskDone`) teammates; if active targets still exceed
+/// this cap, the broadcast fan-out is rejected so the caller addresses specific
+/// `@name` targets instead.
+const int orchestratorAllBroadcastCap = 8;
+
+/// Delivery plan for an `isAll` broadcast across [members] (already projected
+/// with live `status` and `taskDone`).
+///
+/// Always excludes [from], `killed`, `paused`, and `stopped` members. Live and
+/// active candidate counts are evaluated **before** removing
+/// [explicitMentions] so combining `@all` with `@name` on a large board cannot
+/// bypass [orchestratorAllBroadcastCap].
+({
+  List<String> targetNames,
+  List<String> skippedDone,
+  List<String> skippedStopped,
+  List<String> skippedOverCap,
+  int liveCandidateCount,
+  int activeCandidateCount,
+  bool narrowedToActive,
+  bool rejectedOverCap,
+})
+planOrchestratorBroadcast({
+  required Iterable<OrchestratorMemberView> members,
+  required String from,
+  required bool isDone,
+  Set<String> explicitMentions = const {},
+}) {
+  if (isDone) {
+    return (
+      targetNames: const [],
+      skippedDone: const [],
+      skippedStopped: const [],
+      skippedOverCap: const [],
+      liveCandidateCount: 0,
+      activeCandidateCount: 0,
+      narrowedToActive: false,
+      rejectedOverCap: false,
+    );
+  }
+  final explicitLower = {for (final n in explicitMentions) n.toLowerCase()};
+  final live = <OrchestratorMemberView>[];
+  final skippedStopped = <String>[];
+  for (final m in members) {
+    if (m.name == from) continue;
+    if (m.status == OrchestratorLiveStatus.killed || m.paused) continue;
+    if (m.status == OrchestratorLiveStatus.stopped) {
+      if (!explicitLower.contains(m.name.toLowerCase())) {
+        skippedStopped.add(m.name);
+      }
+      continue;
+    }
+    live.add(m);
+  }
+  if (live.length <= orchestratorAllBroadcastCap) {
+    return (
+      targetNames: [
+        for (final m in live)
+          if (!explicitLower.contains(m.name.toLowerCase())) m.name,
+      ],
+      skippedDone: const [],
+      skippedStopped: skippedStopped,
+      skippedOverCap: const [],
+      liveCandidateCount: live.length,
+      activeCandidateCount: live.where((m) => !m.taskDone).length,
+      narrowedToActive: false,
+      rejectedOverCap: false,
+    );
+  }
+  final active = <OrchestratorMemberView>[];
+  final skippedDone = <String>[];
+  for (final m in live) {
+    if (m.taskDone) {
+      if (!explicitLower.contains(m.name.toLowerCase())) {
+        skippedDone.add(m.name);
+      }
+    } else {
+      active.add(m);
+    }
+  }
+  if (active.length > orchestratorAllBroadcastCap) {
+    return (
+      targetNames: const [],
+      skippedDone: skippedDone,
+      skippedStopped: skippedStopped,
+      skippedOverCap: [
+        for (final m in active)
+          if (!explicitLower.contains(m.name.toLowerCase())) m.name,
+      ],
+      liveCandidateCount: live.length,
+      activeCandidateCount: active.length,
+      narrowedToActive: false,
+      rejectedOverCap: true,
+    );
+  }
+  return (
+    targetNames: [
+      for (final m in active)
+        if (!explicitLower.contains(m.name.toLowerCase())) m.name,
+    ],
+    skippedDone: skippedDone,
+    skippedStopped: skippedStopped,
+    skippedOverCap: const [],
+    liveCandidateCount: live.length,
+    activeCandidateCount: active.length,
+    narrowedToActive: skippedDone.isNotEmpty,
+    rejectedOverCap: false,
   );
 }
 
@@ -732,20 +923,26 @@ class OrchestratorSnapshot {
 /// `msg.seq > readSeq`.
 ///
 /// Excludes [participant]'s own messages, board close events, coordinator's
-/// board-closing `[done]` summary (without `@mentions`/`@all`), private spawn
-/// briefs belonging to unrelated peers, and posts targeted exclusively at
-/// already-killed members.
+/// board-closing `[done]` summary (without explicit `@mentions`), private
+/// spawn briefs belonging to unrelated peers, posts targeted exclusively at
+/// already-killed members, and non-targeted broadcasts that did not actually
+/// target [participant] (using persisted `broadcastTargets` when available).
 bool isOrchestratorMessageUnreadFor(
   OrchestratorBoardMessage msg,
   String participant, {
   Set<String> killedMembers = const {},
+  bool recipientTaskDone = false,
+  bool recipientStopped = false,
 }) {
   if (msg.from == participant) return false;
   if (msg.isClose) return false;
+  if (isOrchestratorSystemName(msg.from) &&
+      participant != orchestratorCoordinatorName) {
+    return false;
+  }
   if (msg.from == orchestratorCoordinatorName &&
       msg.isDone &&
-      msg.mentions.isEmpty &&
-      !msg.isAll) {
+      msg.mentions.isEmpty) {
     return false;
   }
   if (msg.isBrief) {
@@ -753,6 +950,20 @@ bool isOrchestratorMessageUnreadFor(
     return msg.mentions.any(
       (target) => target.toLowerCase() == participant.toLowerCase(),
     );
+  }
+  final explicitlyMentioned = msg.mentions.any(
+    (target) => target.toLowerCase() == participant.toLowerCase(),
+  );
+  if (msg.isAll && !explicitlyMentioned) {
+    if (participant != orchestratorCoordinatorName) {
+      if (msg.isDone) return false;
+      if (msg.broadcastTargets != null) {
+        return msg.broadcastTargets!.any(
+          (target) => target.toLowerCase() == participant.toLowerCase(),
+        );
+      }
+      if (recipientTaskDone || recipientStopped) return false;
+    }
   }
   if (!msg.isAll &&
       msg.mentions.isNotEmpty &&
@@ -771,11 +982,12 @@ bool isOrchestratorMessageUnreadFor(
 /// `@指挥官`/`@coordinator`, `@all`, and leading `[done]` completion markers.
 ///
 /// Fenced code blocks (```` ```...``` ```` / `~~~...~~~`) and inline backtick
-/// code spans (`` `...` ``) are stripped before extracting mentions so prose or
-/// code examples containing `` `@all` `` never accidentally trigger broadcasts.
+/// code spans (`` `...` ``) are stripped before extracting mentions, and
+/// slash-delimited tokens (e.g. `@all/@worker`, `foo/@all`) are ignored so
+/// prose or code examples never accidentally trigger broadcasts.
 abstract final class OrchestratorMentions {
   static final RegExp _mentionPattern = RegExp(
-    r'(?:^|(?<![A-Za-z0-9_.]))@([\p{L}\p{N}_-]+)',
+    r'(?:^|(?<![A-Za-z0-9_./／]))@([\p{L}\p{N}_-]+)(?![\p{L}\p{N}_\-/／])',
     unicode: true,
   );
 
@@ -809,7 +1021,8 @@ abstract final class OrchestratorMentions {
       if (activeFenceChar != null) {
         final trimmedLeft = _stripUpToThreeLeadingSpaces(line);
         var run = 0;
-        while (run < trimmedLeft.length && trimmedLeft[run] == activeFenceChar) {
+        while (run < trimmedLeft.length &&
+            trimmedLeft[run] == activeFenceChar) {
           run++;
         }
         final rest = trimmedLeft.substring(run);
@@ -846,13 +1059,14 @@ abstract final class OrchestratorMentions {
     var i = 0;
     final len = noFences.length;
     while (i < len) {
-      if (noFences.codeUnitAt(i) != 0x60 /* ` */) {
+      if (noFences.codeUnitAt(i) != 0x60 /* ` */ ) {
         out.writeCharCode(noFences.codeUnitAt(i));
         i++;
         continue;
       }
       var tickCount = 0;
-      while (i + tickCount < len && noFences.codeUnitAt(i + tickCount) == 0x60) {
+      while (i + tickCount < len &&
+          noFences.codeUnitAt(i + tickCount) == 0x60) {
         tickCount++;
       }
       // Search for a matching closing run of exact length `tickCount`.
@@ -1061,6 +1275,7 @@ OrchestratorSnapshot foldOrchestratorBoard(
   Map<String, int> lastReadSeq = const {},
   Map<String, String> liveSessionIds = const {},
   OrchestratorStallAlert? stallAlert,
+  OrchestratorCoordinatorBlock? coordinatorBlock,
 }) {
   var title = '';
   var head = 0;
@@ -1105,9 +1320,7 @@ OrchestratorSnapshot foldOrchestratorBoard(
           // Never silently drop a live active member if a duplicate spawn
           // event ever lands in the log: preserve the active member and
           // disambiguate the colliding entry.
-          final taken = {
-            for (final k in membersByName.keys) k.toLowerCase(),
-          };
+          final taken = {for (final k in membersByName.keys) k.toLowerCase()};
           var suffix = 2;
           while (taken.contains('${rawName.toLowerCase()}-$suffix')) {
             suffix++;
@@ -1137,7 +1350,9 @@ OrchestratorSnapshot foldOrchestratorBoard(
           brief: event.brief?.trim() ?? '',
           spawnSeq: event.seq,
         );
-        if (existing != null && existing.killed && existing.name != resolvedName) {
+        if (existing != null &&
+            existing.killed &&
+            existing.name != resolvedName) {
           final idx = memberOrder.indexOf(existing.name);
           if (idx >= 0) {
             memberOrder[idx] = resolvedName;
@@ -1173,7 +1388,7 @@ OrchestratorSnapshot foldOrchestratorBoard(
         if (!event.isDone) {
           closed = false;
         }
-        final sender = findMember(from);
+        final sender = isOrchestratorSystemName(from) ? null : findMember(from);
         if (sender != null) {
           sender.postsCount += 1;
           sender.lastPostSeq = event.seq;
@@ -1182,28 +1397,13 @@ OrchestratorSnapshot foldOrchestratorBoard(
             sender.taskDone = true;
           }
         }
-        // Any non-close post that wakes a previously [done] member (via direct
-        // @mention or @all broadcast) resets `taskDone = false` for every
-        // wake-eligible (non-killed, non-paused, non-sender) target so
-        // `holdsWriteLock` and stall watchdog's `unfinishedUnpaused` stay in
-        // lockstep with `OrchestratorRuntime.postMessage` wake eligibility.
-        final isCoordinatorClose =
-            from == orchestratorCoordinatorName &&
-            event.isDone &&
-            event.mentions.isEmpty &&
-            !event.isAll;
-        if (!isCoordinatorClose) {
-          if (event.isAll) {
-            for (final target in membersByName.values) {
-              if (!target.killed &&
-                  !target.paused &&
-                  target.name != from &&
-                  target.taskDone) {
-                target.taskDone = false;
-              }
-            }
-          }
-          for (final targetName in event.mentions) {
+        // Broadcast (`isAll`) resets `taskDone = false` strictly from the
+        // persisted `event.broadcastTargets` list recorded at post time so
+        // replay is 100% deterministic offline and never depends on live
+        // probes. Legacy logs (`broadcastTargets == null`) and `[done]` posts
+        // never reopen `taskDone`.
+        if (event.isAll && !event.isDone && event.broadcastTargets != null) {
+          for (final targetName in event.broadcastTargets!) {
             final target = findMember(targetName);
             if (target != null &&
                 !target.killed &&
@@ -1212,6 +1412,18 @@ OrchestratorSnapshot foldOrchestratorBoard(
                 target.taskDone) {
               target.taskDone = false;
             }
+          }
+        }
+        // Explicit direct `@mention` always wakes its target and resets
+        // `taskDone = false`.
+        for (final targetName in event.mentions) {
+          final target = findMember(targetName);
+          if (target != null &&
+              !target.killed &&
+              !target.paused &&
+              target.name != from &&
+              target.taskDone) {
+            target.taskDone = false;
           }
         }
         messages.add(
@@ -1223,6 +1435,7 @@ OrchestratorSnapshot foldOrchestratorBoard(
             mentions: event.mentions,
             isAll: event.isAll,
             isDone: event.isDone,
+            broadcastTargets: event.broadcastTargets,
           ),
         );
 
@@ -1276,8 +1489,7 @@ OrchestratorSnapshot foldOrchestratorBoard(
       case OrchestratorEventType.resume:
         final rawTarget = (event.name ?? event.sessionId ?? '').trim();
         final lowerTarget = rawTarget.toLowerCase();
-        final hasSteering =
-            event.text != null && event.text!.trim().isNotEmpty;
+        final hasSteering = event.text != null && event.text!.trim().isNotEmpty;
         if (rawTarget.isEmpty || lowerTarget == 'all') {
           coordinatorPaused = false;
           for (final m in membersByName.values) {
@@ -1338,13 +1550,11 @@ OrchestratorSnapshot foldOrchestratorBoard(
   }
 
   // Derive directed communication edges from projected messages.
-  final allParticipants = <String>[
-    orchestratorCoordinatorName,
-    ...memberOrder,
-  ];
+  final allParticipants = <String>[orchestratorCoordinatorName, ...memberOrder];
   final edgeMap = <(String, String), ({int direct, int viaAll})>{};
 
   for (final msg in messages) {
+    if (isOrchestratorSystemName(msg.from)) continue;
     final directTargets = <String>{};
     for (final to in msg.mentions) {
       if (to == msg.from) continue;
@@ -1353,8 +1563,16 @@ OrchestratorSnapshot foldOrchestratorBoard(
       final cur = edgeMap[key] ?? (direct: 0, viaAll: 0);
       edgeMap[key] = (direct: cur.direct + 1, viaAll: cur.viaAll);
     }
-    if (msg.isAll) {
-      for (final participant in allParticipants) {
+    if (msg.isAll && !msg.isDone) {
+      final viaAllTargets = <String>[
+        if (msg.broadcastTargets != null) ...[
+          if (msg.from != orchestratorCoordinatorName)
+            orchestratorCoordinatorName,
+          ...msg.broadcastTargets!,
+        ] else
+          ...allParticipants,
+      ];
+      for (final participant in viaAllTargets) {
         if (participant == msg.from || directTargets.contains(participant)) {
           continue;
         }
@@ -1365,18 +1583,19 @@ OrchestratorSnapshot foldOrchestratorBoard(
     }
   }
 
-  final edges = [
-    for (final MapEntry(key: (from, to), value: counts) in edgeMap.entries)
-      OrchestratorEdge(
-        from: from,
-        to: to,
-        directCount: counts.direct,
-        viaAllCount: counts.viaAll,
-      ),
-  ]..sort((a, b) {
-      final byFrom = a.from.compareTo(b.from);
-      return byFrom != 0 ? byFrom : a.to.compareTo(b.to);
-    });
+  final edges =
+      [
+        for (final MapEntry(key: (from, to), value: counts) in edgeMap.entries)
+          OrchestratorEdge(
+            from: from,
+            to: to,
+            directCount: counts.direct,
+            viaAllCount: counts.viaAll,
+          ),
+      ]..sort((a, b) {
+        final byFrom = a.from.compareTo(b.from);
+        return byFrom != 0 ? byFrom : a.to.compareTo(b.to);
+      });
 
   // Project live member views by combining folded event state + live probes.
   final killedMemberNames = {
@@ -1404,12 +1623,15 @@ OrchestratorSnapshot foldOrchestratorBoard(
     final effectiveReadSeq = math.max(lastReadSeq[name] ?? 0, m.spawnSeq);
     var unread = 0;
     if (!m.killed) {
+      final isStopped = status == OrchestratorLiveStatus.stopped;
       for (final msg in messages) {
         if (msg.seq > effectiveReadSeq &&
             isOrchestratorMessageUnreadFor(
               msg,
               name,
               killedMembers: killedMemberNames,
+              recipientTaskDone: m.taskDone,
+              recipientStopped: isStopped,
             )) {
           unread++;
         }
@@ -1456,6 +1678,7 @@ OrchestratorSnapshot foldOrchestratorBoard(
     messages: messages,
     edges: edges,
     stallAlert: stallAlert,
+    coordinatorBlock: coordinatorBlock,
   );
 }
 
@@ -1479,8 +1702,7 @@ class MemoryOrchestratorBoardStorage implements OrchestratorBoardStorage {
   String? pathForKey(String key) => null;
 
   @override
-  Future<bool> exists(String key) async =>
-      _boards[key]?.isNotEmpty ?? false;
+  Future<bool> exists(String key) async => _boards[key]?.isNotEmpty ?? false;
 
   @override
   Future<List<String>> readLines(String key) async =>
@@ -1538,7 +1760,9 @@ class OrchestratorBoardStore {
   Future<T> _serialize<T>(String key, Future<T> Function() action) {
     final previous = _keyQueues[key] ?? Future<void>.value();
     final completer = Completer<void>();
-    final next = previous.catchError((_) {}).whenComplete(() => completer.future);
+    final next = previous
+        .catchError((_) {})
+        .whenComplete(() => completer.future);
     _keyQueues[key] = next;
 
     return previous.catchError((_) {}).then((_) async {

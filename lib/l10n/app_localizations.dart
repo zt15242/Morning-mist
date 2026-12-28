@@ -5938,6 +5938,30 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 background task running} other{{count} background tasks running}}'**
   String stripTasksRunning(int count);
 
+  /// Collapsible header for the sub-conversations strip above the composer.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 sub-conversation} other{{count} sub-conversations}}'**
+  String stripHandedCount(int count);
+
+  /// Count of sub-conversations waiting on the user, shown on the right of the collapsible header.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} waiting'**
+  String stripHandedWaiting(int count);
+
+  /// Count of running sub-conversations, shown on the right of the collapsible header.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} working'**
+  String stripHandedRunning(int count);
+
+  /// Context menu item on the sub-conversations strip: archives all completed or failed sub-conversations.
+  ///
+  /// In en, this message translates to:
+  /// **'Archive Finished'**
+  String get stripArchiveFinished;
+
   /// No description provided for @stripUndoAll.
   ///
   /// In en, this message translates to:
@@ -6792,6 +6816,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Cannot read folder: {error}'**
   String explorerCannotReadFolder(String error);
+
+  /// No description provided for @explorerSymbolicLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Symbolic link'**
+  String get explorerSymbolicLink;
+
+  /// No description provided for @explorerSymbolicLinkTarget.
+  ///
+  /// In en, this message translates to:
+  /// **'Symbolic link → {target}'**
+  String explorerSymbolicLinkTarget(String target);
+
+  /// No description provided for @explorerBrokenSymbolicLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Broken symbolic link'**
+  String get explorerBrokenSymbolicLink;
+
+  /// No description provided for @explorerBrokenSymbolicLinkTarget.
+  ///
+  /// In en, this message translates to:
+  /// **'Broken symbolic link → {target}'**
+  String explorerBrokenSymbolicLinkTarget(String target);
 
   /// No description provided for @explorerNameRequired.
   ///
@@ -10861,6 +10909,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)'**
   String get explorerCompactFoldersSettingDescription;
+
+  /// No description provided for @editorPreviewSetting.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview editors'**
+  String get editorPreviewSetting;
+
+  /// No description provided for @editorPreviewSettingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Open files clicked in the explorer as preview tabs, replaced by the next one until pinned by a double click or an edit. (workbench.editor.enablePreview)'**
+  String get editorPreviewSettingDescription;
 
   /// No description provided for @gitAutoFetchSetting.
   ///
@@ -29335,6 +29395,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Dismiss'**
   String get swarmStallDismiss;
+
+  /// No description provided for @orchestratorCoordinatorBlockedQuota.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator stopped: quota reached'**
+  String get orchestratorCoordinatorBlockedQuota;
+
+  /// No description provided for @orchestratorCoordinatorBlockedQuotaWithReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator stopped: quota reached (resets {time})'**
+  String orchestratorCoordinatorBlockedQuotaWithReset(String time);
+
+  /// No description provided for @orchestratorCoordinatorBlockedAuth.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator stopped: sign-in required'**
+  String get orchestratorCoordinatorBlockedAuth;
+
+  /// No description provided for @orchestratorCoordinatorSwitchModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch model'**
+  String get orchestratorCoordinatorSwitchModel;
+
+  /// No description provided for @orchestratorCoordinatorRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get orchestratorCoordinatorRetry;
 
   /// No description provided for @modelsDisplayNames.
   ///

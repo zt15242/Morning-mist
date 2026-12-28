@@ -699,6 +699,118 @@ void main() {
     kernel.dispose();
   });
 
+  test('Magpie Messages shows Fast only for priority models, stays '
+      'per-session, and keeps native effort', () async {
+    const magpie = ModelProvider(
+      id: 'magpie',
+      name: 'magpie',
+      baseUrl: 'http://127.0.0.1:3425',
+      follows: 'magpie',
+      models: [
+        ProviderModel(
+          id: 'codex/gpt-6.2-astra',
+          efforts: ['low', 'high'],
+          fast: true,
+        ),
+        ProviderModel(id: 'codex/gpt-6.2-sol', fast: true),
+        ProviderModel(id: 'claude/claude-opus-5-5', efforts: ['low', 'high']),
+      ],
+    );
+    const nonMagpie = ModelProvider(
+      id: 'an',
+      name: 'Other Anthropic',
+      baseUrl: 'https://api.example.com',
+      models: [ProviderModel(id: 'codex/gpt-6.2-astra', fast: true)],
+    );
+    await providers.save(magpie);
+    await providers.save(nonMagpie);
+
+    final (:kernel, :launches, :clis, environments: _) = start(providers, {
+      'model': '@magpie/codex/gpt-6.2-astra',
+      'effort': 'high',
+    });
+    kernel.prepare();
+    await pumpEventQueue();
+    final fast = (kernel as SelectsFast).fast;
+    expect(fast.optionsFor('@magpie/codex/gpt-6.2-astra').single.label, 'Fast');
+    expect(fast.optionsFor('@magpie/codex/gpt-6.2-sol'), hasLength(1));
+    expect(fast.optionsFor('@magpie/claude/claude-opus-5-5'), isEmpty);
+    expect(fast.optionsFor('@an/codex/gpt-6.2-astra'), isEmpty);
+    expect(fast.selected, 'standard');
+    expect(launches.single.model, 'codex/gpt-6.2-astra');
+    expect(launches.single.effort, 'high');
+
+    final picker = launches.single.settings['modelPicker'] as Map;
+    final options = [
+      for (final row in picker['options']! as List) (row as Map)['model'],
+    ];
+    expect(
+      options,
+      containsAll(['codex/gpt-6.2-astra(;fast)', 'codex/gpt-6.2-sol(;fast)']),
+    );
+    expect(options, isNot(contains('codex/gpt-6.2-astra(high;fast)')));
+    expect(options, isNot(contains('claude/claude-opus-5-5(;fast)')));
+
+    fast.select('@magpie/codex/gpt-6.2-astra', 'fast');
+    await pumpEventQueue();
+    expect(fast.selected, 'fast');
+    expect(
+      clis.single.requests('set_model').last['model'],
+      'codex/gpt-6.2-astra(;fast)',
+    );
+
+    // Native Anthropic effort stays separate from the Fast suffix.
+    final setModelCount = clis.single.requests('set_model').length;
+    (kernel as SelectsEffort).effort.select(
+      '@magpie/codex/gpt-6.2-astra',
+      'low',
+    );
+    await pumpEventQueue();
+    expect(clis.single.requests('set_model'), hasLength(setModelCount));
+    expect(
+      (clis.single.requests('apply_flag_settings').last['settings']
+          as Map)['effortLevel'],
+      'low',
+    );
+
+    // Another concurrent session stays independent (defaults to standard).
+    final other = start(providers, {
+      'model': '@magpie/codex/gpt-6.2-astra',
+      'effort': 'high',
+    });
+    other.kernel.prepare();
+    await pumpEventQueue();
+    expect((other.kernel as SelectsFast).fast.selected, 'standard');
+    expect(other.launches.single.model, 'codex/gpt-6.2-astra');
+    other.kernel.dispose();
+
+    // Switching to a non-priority Magpie model and back preserves per-model
+    // Fast state without adding (;fast) to the non-priority model.
+    kernel.model.select('@magpie/claude/claude-opus-5-5');
+    await pumpEventQueue();
+    expect(
+      clis.single.requests('set_model').last['model'],
+      'claude/claude-opus-5-5',
+    );
+    kernel.model.select('@magpie/codex/gpt-6.2-astra');
+    await pumpEventQueue();
+    expect(fast.selected, 'fast');
+    expect(
+      clis.single.requests('set_model').last['model'],
+      'codex/gpt-6.2-astra(;fast)',
+    );
+
+    // Turning Fast off restores the bare model ID.
+    fast.select('@magpie/codex/gpt-6.2-astra', 'fast');
+    await pumpEventQueue();
+    expect(fast.selected, 'standard');
+    expect(
+      clis.single.requests('set_model').last['model'],
+      'codex/gpt-6.2-astra',
+    );
+    kernel.dispose();
+  });
+
   test(
     'another provider, before anything was said, starts again on it',
     () async {
@@ -983,7 +1095,7 @@ void main() {
     await pumpEventQueue();
     kernel.send(const KernelTurn(id: 'u2', text: 'and this'));
     await pumpEventQueue();
-    expect(first.users.map((u) => u['uuid']), ['u1', 'u2']);
+    expect(first.users.map((u) => u['uuid']), ['u1']);
 
     kernel.model.select('@other/m');
     await pumpEventQueue();
@@ -991,10 +1103,13 @@ void main() {
     await pumpEventQueue();
     expect(ended, ['u1']);
     expect(first.closed, isTrue);
-    expect(first.users.map((u) => u['uuid']), ['u1', 'u2']);
+    expect(first.users.map((u) => u['uuid']), ['u1']);
     expect(launches, hasLength(2));
     expect(launches.last.resume, 's1');
     expect(launches.last.model, 'm');
+    expect(clis.last.users.map((u) => u['uuid']), ['u2']);
+    clis.last.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+    await pumpEventQueue();
     expect(clis.last.users.map((u) => u['uuid']), ['u2', 'u3']);
     kernel.dispose();
   });
@@ -1009,6 +1124,15 @@ void main() {
     clis.last.push({'type': 'system', 'subtype': 'init', 'session_id': 's1'});
     await pumpEventQueue();
     kernel.send(const KernelTurn(id: 'u2', text: 'and this'));
+    await pumpEventQueue();
+    expect(launches, hasLength(1));
+    expect(clis.single.closed, isFalse);
+    expect(clis.single.users.map((u) => u['uuid']), ['u1']);
+    clis.single.push({
+      'type': 'result',
+      'subtype': 'success',
+      'is_error': false,
+    });
     await pumpEventQueue();
     expect(launches, hasLength(1));
     expect(clis.single.closed, isFalse);

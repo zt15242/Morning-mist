@@ -3437,6 +3437,30 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String stripHandedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count sub-conversations',
+      one: '1 sub-conversation',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stripHandedWaiting(int count) {
+    return '$count waiting';
+  }
+
+  @override
+  String stripHandedRunning(int count) {
+    return '$count working';
+  }
+
+  @override
+  String get stripArchiveFinished => 'Archive Finished';
+
+  @override
   String get stripUndoAll => 'Undo all';
 
   @override
@@ -4013,6 +4037,22 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String explorerCannotReadFolder(String error) {
     return 'Cannot read folder: $error';
+  }
+
+  @override
+  String get explorerSymbolicLink => 'Symbolic link';
+
+  @override
+  String explorerSymbolicLinkTarget(String target) {
+    return 'Symbolic link → $target';
+  }
+
+  @override
+  String get explorerBrokenSymbolicLink => 'Broken symbolic link';
+
+  @override
+  String explorerBrokenSymbolicLinkTarget(String target) {
+    return 'Broken symbolic link → $target';
   }
 
   @override
@@ -6749,6 +6789,13 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get explorerCompactFoldersSettingDescription =>
       'Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)';
+
+  @override
+  String get editorPreviewSetting => 'Preview editors';
+
+  @override
+  String get editorPreviewSettingDescription =>
+      'Open files clicked in the explorer as preview tabs, replaced by the next one until pinned by a double click or an edit. (workbench.editor.enablePreview)';
 
   @override
   String get gitAutoFetchSetting => 'Git auto-fetch';
@@ -18038,6 +18085,25 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get swarmStallDismiss => 'Dismiss';
+
+  @override
+  String get orchestratorCoordinatorBlockedQuota =>
+      'Coordinator stopped: quota reached';
+
+  @override
+  String orchestratorCoordinatorBlockedQuotaWithReset(String time) {
+    return 'Coordinator stopped: quota reached (resets $time)';
+  }
+
+  @override
+  String get orchestratorCoordinatorBlockedAuth =>
+      'Coordinator stopped: sign-in required';
+
+  @override
+  String get orchestratorCoordinatorSwitchModel => 'Switch model';
+
+  @override
+  String get orchestratorCoordinatorRetry => 'Retry';
 
   @override
   String get modelsDisplayNames => 'Model Display Names';

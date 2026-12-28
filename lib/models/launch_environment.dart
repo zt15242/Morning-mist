@@ -130,7 +130,8 @@ const ultrafastModelSuffix = ';ultrafast';
 /// for one spoken to through the proxy ([ModelProvider.protocolOf]), the
 /// effort after it in parentheses (`gpt-5(high)`, `gpt-5(none)` for no
 /// reasoning), which the proxy takes off and asks the upstream for. Fast
-/// appends a speed suffix inside those parentheses.
+/// appends a speed suffix inside those parentheses (including Magpie Messages
+/// models that advertise the `priority` tier).
 String requestedModel(
   ModelProvider provider,
   ProviderModel model, {
@@ -139,15 +140,17 @@ String requestedModel(
   bool ultra = false,
 }) {
   final protocol = provider.protocolOf(model);
-  final useFast =
-      fast &&
-      (protocol == ProviderProtocol.openaiResponses ||
-          protocol == ProviderProtocol.codex);
-  if (!protocol.proxied || (effort == null && !useFast)) {
+  final useFast = fast && provider.supportsFast(model);
+  final suffixEffort = protocol.proxied ? effort : null;
+  if (suffixEffort == null && !useFast) {
     return model.id;
   }
-  final speed = useFast ? (ultra ? ultrafastModelSuffix : fastModelSuffix) : '';
-  return '${model.id}(${effort ?? ''}$speed)';
+  final speed = !useFast
+      ? ''
+      : ultra && provider.supportsUltrafast(model)
+      ? ultrafastModelSuffix
+      : fastModelSuffix;
+  return '${model.id}(${suffixEffort ?? ''}$speed)';
 }
 
 /// What a provider's session lets through an `availableModels` of the
