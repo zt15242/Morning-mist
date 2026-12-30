@@ -163,6 +163,7 @@ abstract final class OrchestratorAgentCatalog {
     if (manager != null) {
       final probes = manager.cliProbes;
       for (final record in manager.enabledPlugins) {
+        if (record.manifest.chatPanel) continue;
         final probe = probes[record.id];
         final bucket = bucketFor(
           record.id,

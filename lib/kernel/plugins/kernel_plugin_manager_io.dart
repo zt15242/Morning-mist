@@ -826,7 +826,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     String? remoteHost,
   }) {
     final record = _find(pluginId);
-    if (record == null) return null;
+    if (record == null || record.manifest.chatPanel) return null;
     final dir = _installer.installDirFor(record);
     final resolvedProcess =
         process ??
@@ -2616,6 +2616,7 @@ class IoKernelPluginManager extends KernelPluginManager {
             _secrets.delete(KernelPluginManager.kvSecretKeyOf(record.id, key)),
         onPromptInput: (request) =>
             promptInputHandler?.call(request) ?? Future.value(null),
+        readPromptFormHandler: () => promptFormHandler,
         onActionProgress: (progress) =>
             _recordActionProgress(record.id, null, progress),
         onQuotaUpdated: (snapshot) =>
@@ -2665,6 +2666,7 @@ class IoKernelPluginManager extends KernelPluginManager {
             _secrets.delete(KernelPluginManager.kvSecretKeyOf(record.id, key)),
         onPromptInput: (request) =>
             promptInputHandler?.call(request) ?? Future.value(null),
+        readPromptFormHandler: () => promptFormHandler,
         onDownloadAsset: (request) => bridge.downloadAsset(host, request),
         onForwardLoopback: (port) => bridge.forwardLoopback(host, port),
         onCloseLoopback: bridge.closeLoopback,

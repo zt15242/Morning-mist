@@ -938,6 +938,131 @@ void main() {
     );
   });
 
+  group('PluginProcess promptForm', () {
+    for (final available in [true, false]) {
+      test(
+        'advertises and serves forms only with a handler ($available)',
+        () async {
+          late _MockChannel channel;
+          Map<String, Object?>? initParams;
+          final requests = <PluginPromptFormRequest>[];
+          var inputCalls = 0;
+          final process = PluginProcess(
+            pluginId: 'prompt-form',
+            pluginDir: temp.path,
+            entryPath: 'src/index.ts',
+            pluginDataDir: p.join(temp.path, 'data'),
+            logsDir: p.join(temp.path, 'logs'),
+            channelFactory: (_) async {
+              channel = _MockChannel(
+                onFrame: (ch, msg) {
+                  if (msg case {'id': final id?, 'method': 'initialize'}) {
+                    initParams = msg['params'] as Map<String, Object?>;
+                    ch.sendResult(id, {'protocolVersion': 2});
+                  } else if (msg case {'id': final id?, 'method': 'shutdown'}) {
+                    ch.sendResult(id, {'ok': true});
+                  }
+                },
+              );
+              return channel;
+            },
+            readPromptFormHandler: () => available
+                ? (request) async {
+                    requests.add(request);
+                    return requests.length == 1
+                        ? {'mode': 'api', 'account': 'dev', 'token': 'typed'}
+                        : null;
+                  }
+                : null,
+            onPromptInput: (request) async {
+              inputCalls++;
+              return 'typed:${request.title.fallback}';
+            },
+          );
+          addTearDown(process.stop);
+
+          await process.ensureStarted();
+          expect(
+            initParams?['hostCapabilities'],
+            available ? {'promptForm': true} : null,
+          );
+
+          const form = {
+            'title': 'Connect',
+            'message': 'Enter details',
+            'submitLabel': 'Save',
+            'fields': [
+              {
+                'key': 'mode',
+                'label': 'Mode',
+                'type': 'select',
+                'defaultValue': 'api',
+                'options': [
+                  {'value': 'api', 'label': 'API'},
+                  {'value': 'other', 'label': 'Other'},
+                ],
+              },
+              {'key': 'account', 'label': 'Account', 'defaultValue': 'dev'},
+              {
+                'key': 'token',
+                'label': 'Token',
+                'placeholder': 'Enter token',
+                'required': true,
+                'secret': true,
+                'showWhen': [
+                  {
+                    'key': 'mode',
+                    'anyOf': ['api'],
+                  },
+                  {
+                    'key': 'account',
+                    'anyOf': ['dev', 'staging'],
+                  },
+                ],
+              },
+            ],
+          };
+          final response = await channel.callHost('host/promptForm', form);
+          if (available) {
+            expect(response['result'], {
+              'values': {'mode': 'api', 'account': 'dev', 'token': 'typed'},
+            });
+            final request = requests.single;
+            expect(request.title.fallback, 'Connect');
+            expect(request.message?.fallback, 'Enter details');
+            expect(request.submitLabel?.fallback, 'Save');
+            final mode = request.fields.first;
+            expect(mode.type, PluginPromptFormFieldType.select);
+            expect(mode.defaultValue, 'api');
+            expect(mode.options.map((o) => (o.value, o.label.fallback)), [
+              ('api', 'API'),
+              ('other', 'Other'),
+            ]);
+            final token = request.fields.last;
+            expect(token.type, PluginPromptFormFieldType.text);
+            expect(token.placeholder?.fallback, 'Enter token');
+            expect(token.required, isTrue);
+            expect(token.secret, isTrue);
+            expect(token.showWhen.map((c) => c.key), ['mode', 'account']);
+            expect(token.showWhen.last.anyOf, ['dev', 'staging']);
+
+            final cancelled = await channel.callHost('host/promptForm', form);
+            expect(cancelled['result'], {'values': null});
+          } else {
+            expect(response['error'], isNotNull);
+            expect(requests, isEmpty);
+          }
+          expect(inputCalls, 0);
+          final input = await channel.callHost('host/promptInput', {
+            'title': 'Code',
+          });
+          expect(input['result'], {'value': 'typed:Code'});
+          expect(inputCalls, 1);
+        },
+      );
+    }
+  });
+
   group('PluginClaudeTransport v2', () {
     test('MCP HTTP pass-through, ForeignBrief, legacy agy marker, and claude-stream', () async {
       final sessionFile = p.join(temp.path, 'sess.jsonl');

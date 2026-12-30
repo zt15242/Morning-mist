@@ -5215,7 +5215,8 @@ class ClaudeCodeKernel
 
   /// Whether [plugin] is offered for this session (all enabled local plugins
   /// work on both local and remote SSH/WSL projects via the remote MCP bridge).
-  bool _pluginOffered(InstalledPluginRecord plugin) => true;
+  bool _pluginOffered(InstalledPluginRecord plugin) =>
+      !plugin.manifest.chatPanel;
 
   ({InstalledPluginRecord record, String modelId})? _resolvePlugin(
     String? ref,

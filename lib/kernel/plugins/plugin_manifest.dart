@@ -541,6 +541,7 @@ class KernelPluginManifest {
     this.mcpServers = const {},
     this.actions = const [],
     this.accounts,
+    this.chatPanel = false,
   });
 
   static const supportedApiVersion = 2;
@@ -602,6 +603,9 @@ class KernelPluginManifest {
   /// Optional declarative multi-account / load-balancing configuration under
   /// `baocode.accounts`.
   final PluginAccountsManifest? accounts;
+
+  /// A utility plugin that contributes a status view beside the chat.
+  final bool chatPanel;
 
   LocalizedText get localizedLabel =>
       _localizedLabel ?? LocalizedText.plain(label);
@@ -880,6 +884,7 @@ class KernelPluginManifest {
       mcpServers: mcpServers,
       actions: actions.isEmpty ? const [] : List.unmodifiable(actions),
       accounts: accounts,
+      chatPanel: baocode['chatPanel'] == true,
     );
   }
 
@@ -966,6 +971,7 @@ class KernelPluginManifest {
       mcpServers: mcpServers,
       actions: actions.isEmpty ? const [] : List.unmodifiable(actions),
       accounts: PluginAccountsManifest.tryFromJson(json['accounts']),
+      chatPanel: json['chatPanel'] == true,
     );
   }
 
@@ -978,6 +984,7 @@ class KernelPluginManifest {
     'label': localizedLabel.toJson(),
     'description': localizedDescription.toJson(),
     'entry': entry,
+    if (chatPanel) 'chatPanel': true,
     if (icon case final icon?) 'icon': icon.toJson(),
     'capabilities': [for (final cap in capabilities) cap.name],
     if (platforms.isNotEmpty) 'platforms': platforms,

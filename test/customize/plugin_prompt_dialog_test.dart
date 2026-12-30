@@ -4,6 +4,7 @@ import 'package:baocode/ide/ide_input.dart';
 import 'package:baocode/kernel/kernel_types.dart'
     show KernelHealth, KernelHealthStatus, KernelOption;
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
+import 'package:baocode/settings/pages/settings_dropdown.dart';
 import 'package:baocode/l10n/app_localizations.dart';
 import 'package:baocode/models/plugin_quota_windows.dart';
 import 'package:baocode/remote/remote_plugin_host.dart';
@@ -148,6 +149,158 @@ class _FakeSetupManager extends KernelPluginManager {
 }
 
 void main() {
+  group('showPluginPromptFormDialog', () {
+    testWidgets('reevaluates AND conditions and omits hidden values', (
+      tester,
+    ) async {
+      final context = await _pumpHost(tester);
+      final result = showPluginPromptFormDialog(
+        context,
+        const PluginPromptFormRequest(
+          title: LocalizedText.plain('Connect a service'),
+          message: LocalizedText.plain('Set up a connection.'),
+          submitLabel: LocalizedText.plain('Connect'),
+          fields: [
+            PluginPromptFormField(
+              key: 'mode',
+              label: LocalizedText.plain('Mode'),
+              type: PluginPromptFormFieldType.select,
+              defaultValue: 'managed',
+              options: [
+                PluginPromptFormOption(
+                  value: 'managed',
+                  label: LocalizedText.plain('Managed service'),
+                ),
+                PluginPromptFormOption(
+                  value: 'custom',
+                  label: LocalizedText.plain('Custom service'),
+                ),
+              ],
+            ),
+            PluginPromptFormField(
+              key: 'region',
+              label: LocalizedText.plain('Region'),
+              defaultValue: 'local',
+              placeholder: LocalizedText.plain('Type your region'),
+            ),
+            PluginPromptFormField(
+              key: 'token',
+              label: LocalizedText.plain('Access token'),
+              placeholder: LocalizedText.plain('Paste your access token'),
+              required: true,
+              secret: true,
+              showWhen: [
+                PluginPromptFormCondition(key: 'mode', anyOf: ['custom']),
+                PluginPromptFormCondition(key: 'region', anyOf: ['us', 'eu']),
+              ],
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final submit = find.widgetWithText(IdeButton, 'Connect');
+      final tokenLabel = find.text('Access token *');
+      final region = find.byType(EditableText).first;
+      expect(find.text('Connect a service'), findsOneWidget);
+      expect(find.text('Set up a connection.'), findsOneWidget);
+      expect(find.text('Managed service'), findsOneWidget);
+      expect(tester.widget<EditableText>(region).controller.text, 'local');
+      expect(tokenLabel, findsNothing);
+      expect(tester.widget<IdeButton>(submit).onPressed, isNotNull);
+
+      await tester.tap(find.byType(SettingsDropdown));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Custom service'));
+      await tester.pumpAndSettle();
+      expect(tokenLabel, findsNothing);
+
+      await tester.enterText(region, 'eu');
+      await tester.pumpAndSettle();
+      expect(tokenLabel, findsOneWidget);
+      expect(find.text('Paste your access token'), findsOneWidget);
+      final token = find.byType(EditableText).last;
+      expect(tester.widget<EditableText>(token).obscureText, isTrue);
+      expect(tester.widget<IdeButton>(submit).onPressed, isNull);
+      await tester.enterText(token, '   ');
+      await tester.pumpAndSettle();
+      expect(tester.widget<IdeButton>(submit).onPressed, isNull);
+      await tester.enterText(token, 'test-token');
+      await tester.pumpAndSettle();
+      expect(tester.widget<IdeButton>(submit).onPressed, isNotNull);
+
+      await tester.enterText(region, 'local');
+      await tester.pumpAndSettle();
+      expect(tokenLabel, findsNothing);
+      await tester.tap(submit);
+      await tester.pumpAndSettle();
+      expect(await result, {'mode': 'custom', 'region': 'local'});
+    });
+
+    testWidgets('requires an explicit selection when there is no default', (
+      tester,
+    ) async {
+      final context = await _pumpHost(tester);
+      final result = showPluginPromptFormDialog(
+        context,
+        const PluginPromptFormRequest(
+          title: LocalizedText.plain('Pick an account'),
+          fields: [
+            PluginPromptFormField(
+              key: 'account',
+              label: LocalizedText.plain('Account'),
+              type: PluginPromptFormFieldType.select,
+              placeholder: LocalizedText.plain('Select an account'),
+              required: true,
+              options: [
+                PluginPromptFormOption(
+                  value: 'account-1',
+                  label: LocalizedText.plain('Work account'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final submit = find.widgetWithText(IdeButton, 'Confirm');
+      expect(find.text('Select an account'), findsOneWidget);
+      expect(tester.widget<IdeButton>(submit).onPressed, isNull);
+      await tester.tap(find.byType(SettingsDropdown));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Work account'));
+      await tester.pumpAndSettle();
+      expect(find.text('Work account'), findsOneWidget);
+      await tester.tap(submit);
+      await tester.pumpAndSettle();
+      expect(await result, {'account': 'account-1'});
+    });
+
+    testWidgets('returns null when cancelled or dismissed', (tester) async {
+      final context = await _pumpHost(tester);
+      const request = PluginPromptFormRequest(
+        title: LocalizedText.plain('Connect a service'),
+        fields: [
+          PluginPromptFormField(
+            key: 'name',
+            label: LocalizedText.plain('Name'),
+            defaultValue: 'Example',
+          ),
+        ],
+      );
+      final cancelled = showPluginPromptFormDialog(context, request);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(IdeButton, 'Cancel'));
+      await tester.pumpAndSettle();
+      expect(await cancelled, isNull);
+
+      final dismissed = showPluginPromptFormDialog(context, request);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(await dismissed, isNull);
+    });
+  });
+
   group('showPluginPromptDialog', () {
     testWidgets('resolves localized copy, defaultValue, and submits on Enter', (
       tester,

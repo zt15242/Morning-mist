@@ -47,7 +47,8 @@ import 'customize/customization_store.dart';
 import 'customize/customizations.dart';
 import 'customize/customize_opener.dart';
 import 'customize/customize_view.dart';
-import 'customize/plugin_prompt_dialog.dart' show showPluginPromptDialog;
+import 'customize/plugin_prompt_dialog.dart'
+    show showPluginPromptDialog, showPluginPromptFormDialog;
 import 'customize/plugins_view.dart';
 import 'extensions/theme_extensions.dart';
 import 'extensions/workbench/workspace_extensions.dart';
@@ -74,7 +75,7 @@ import 'ide/file_service.dart'
         readFileBytes;
 import 'kernel/claude_code/claude_settings_guard.dart';
 import 'kernel/plugins/kernel_plugin_manager.dart'
-    show KernelPluginManager, PluginPromptRequest;
+    show KernelPluginManager, PluginPromptFormRequest, PluginPromptRequest;
 import 'ide/ide_agent_edits.dart';
 import 'ide/ide_chat_history.dart';
 import 'ide/ide_chat_title.dart';
@@ -1286,25 +1287,37 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   void _syncPluginPromptHandler() {
     final next = KernelPluginManager.current;
     if (identical(_pluginPromptManager, next)) return;
-    if (_pluginPromptManager case final previous?
-        when previous.promptInputHandler == _askPluginPrompt) {
-      previous.promptInputHandler = null;
-    }
+    _clearPluginPromptHandlers();
     _pluginPromptManager = next;
-    if (mounted) next?.promptInputHandler = _askPluginPrompt;
+    if (mounted && next != null) {
+      next.promptInputHandler = _askPluginPrompt;
+      next.promptFormHandler = _askPluginPromptForm;
+    }
+  }
+
+  void _clearPluginPromptHandlers() {
+    final manager = _pluginPromptManager;
+    if (manager == null) return;
+    if (manager.promptInputHandler == _askPluginPrompt) {
+      manager.promptInputHandler = null;
+    }
+    if (manager.promptFormHandler == _askPluginPromptForm) {
+      manager.promptFormHandler = null;
+    }
   }
 
   Future<String?> _askPluginPrompt(PluginPromptRequest request) async =>
       mounted ? showPluginPromptDialog(context, request) : null;
 
+  Future<Map<String, String>?> _askPluginPromptForm(
+    PluginPromptFormRequest request,
+  ) async => mounted ? showPluginPromptFormDialog(context, request) : null;
+
   @override
   void dispose() {
     _mail?.dispose();
     KernelPluginManager.currentChanges.removeListener(_syncPluginPromptHandler);
-    if (_pluginPromptManager case final manager?
-        when manager.promptInputHandler == _askPluginPrompt) {
-      manager.promptInputHandler = null;
-    }
+    _clearPluginPromptHandlers();
     _pluginPromptManager = null;
     _sessionLinks.dispose();
     ChannelGate.current?.removeListener(_channelGateChanged);
@@ -4733,12 +4746,21 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   Widget _sidePanelRailOf(AgentThread thread) {
     final multi = _workspace.multiRootAt(thread.project.path);
+    void focusThread() {
+      if (_agentThread == null && !identical(thread, _workspace.current)) {
+        _workspace.select(thread);
+      }
+    }
+
     return SidePanelRail(
+      panel: _sidePanel,
       onSelect: (section) {
-        if (_agentThread == null && !identical(thread, _workspace.current)) {
-          _workspace.select(thread);
-        }
-        _showSidePanelSection(section);
+        focusThread();
+        _sidePanel.showSection(thread.session, section);
+      },
+      onSelectPlugin: (id) {
+        focusThread();
+        _sidePanel.showPlugin(thread.session, id);
       },
       session: thread.session,
       gits: switch (_shownRepositories(
@@ -4845,6 +4867,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           ideClaudeCommitMessage(prompt, cancel: cancel, location: location),
       notifications: _notifications,
       workspaceName: multi?.name,
+      workspaceAnchor: multi != null && !multi.inProject ? multi.path : null,
       roots: multi?.folders ?? const [],
       repositories: _shownRepositories(
         thread,
@@ -4869,6 +4892,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           : (folder) => _workspace.removeFolder(location, folder),
       titleBarInset: titleBarInset,
       leading: leading,
+      onManagePlugins: widget.customizations == null ? null : _showPlugins,
       windowTitleBar: windowTitleBar,
     );
   }
@@ -6071,6 +6095,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       SidePanelSection.terminal ||
       SidePanelSection.usage ||
       SidePanelSection.ports ||
+      SidePanelSection.plugins ||
       SidePanelSection.plan => null,
     };
   }

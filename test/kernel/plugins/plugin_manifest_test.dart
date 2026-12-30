@@ -82,6 +82,29 @@ void main() {
       expect(restored.configSchema.last.enumValues, const ['fast', 'accurate']);
     });
 
+    test('chat panel tabs require explicit opt-in and survive JSON cache', () {
+      final omitted = KernelPluginManifest.parse(validPkg());
+      expect(omitted.chatPanel, isFalse);
+      final cachedDefault = omitted.toJson();
+      expect(cachedDefault, isNot(contains('chatPanel')));
+      expect(KernelPluginManifest.fromJson(cachedDefault).chatPanel, isFalse);
+
+      for (final value in [false, 'true']) {
+        final manifest = KernelPluginManifest.parse(
+          validPkg(baocodeOverrides: {'chatPanel': value}),
+        );
+        expect(manifest.chatPanel, isFalse);
+      }
+
+      final enabled = KernelPluginManifest.parse(
+        validPkg(baocodeOverrides: {'apiVersion': 2, 'chatPanel': true}),
+      );
+      final cached = enabled.toJson();
+      expect(enabled.chatPanel, isTrue);
+      expect(cached['chatPanel'], isTrue);
+      expect(KernelPluginManifest.fromJson(cached).chatPanel, isTrue);
+    });
+
     test('resolves entrypoints in documented precedence order', () {
       // 1. exports['.'] string
       final m1 = KernelPluginManifest.parse(

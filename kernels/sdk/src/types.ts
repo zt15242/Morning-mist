@@ -1072,6 +1072,28 @@ export interface PromptInputOptions {
   confirmLabel?: LocalizedText;
 }
 
+export interface PromptFormField {
+  key: string;
+  label: LocalizedText;
+  /** Defaults to text. Select fields require options. */
+  type?: "text" | "select";
+  defaultValue?: string;
+  placeholder?: LocalizedText;
+  required?: boolean;
+  /** Obscure text input. */
+  secret?: boolean;
+  options?: Array<{ value: string; label: LocalizedText }>;
+  /** All conditions must match for this field to be visible. */
+  showWhen?: Array<{ key: string; anyOf: string[] }>;
+}
+
+export interface PromptFormOptions {
+  title: LocalizedText;
+  message?: LocalizedText;
+  submitLabel?: LocalizedText;
+  fields: PromptFormField[];
+}
+
 export interface DownloadAssetOptions {
   url: string;
   destPath: string;
@@ -1119,6 +1141,7 @@ export interface InitializeParams {
   secrets: Record<string, string>;
   proxyEnv: Record<string, string>;
   hostInfo?: PluginHostInfo;
+  hostCapabilities?: { promptForm?: boolean };
 }
 
 // --- Host, Catalog, Session, Definition --------------------------------------
@@ -1160,6 +1183,8 @@ export interface KernelHostContext {
   reportStatusUpdated(status: PluginStatusPanel): void;
   reportModelsUpdated(result: ModelListResult): void;
   promptInput(opts: PromptInputOptions): Promise<string | null>;
+  /** Available when the client has a form handler. Returns visible values, or null on cancel. */
+  promptForm?(opts: PromptFormOptions): Promise<Record<string, string> | null>;
   downloadAsset(
     opts: DownloadAssetOptions,
   ): Promise<{ path: string; size?: number }>;

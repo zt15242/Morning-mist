@@ -49,6 +49,9 @@ import 'package:baocode/ide/tab_strip_scroll.dart';
 import 'package:baocode/chat/side_panel/terminal_preview.dart';
 import 'package:baocode/chat/panels/activity_strip.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
+import 'package:baocode/l10n/app_localizations.dart';
+import 'package:baocode/sidebar/sidebar.dart' show SidebarIconButton;
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/code_font.dart';
 import 'package:baocode/theme/codicons.dart';
@@ -309,7 +312,303 @@ Future<String> _previewScreen(WidgetTester tester) async {
   return text.toString().trimRight();
 }
 
+class _SidebarPlugins extends KernelPluginManager {
+  @override
+  final List<InstalledPluginRecord> installed = [];
+  final actions = <(String, String)>[];
+  final actionParams = <Map<String, Object?>>[];
+
+  void replace(List<InstalledPluginRecord> records) {
+    installed
+      ..clear()
+      ..addAll(records);
+    notifyListeners();
+  }
+
+  @override
+  String? installDirOf(String id) => null;
+
+  @override
+  PluginStatusPanel? statusOf(String id, {String? host}) => PluginStatusPanel(
+    cards: [
+      PluginStatusCard(
+        id: 'account',
+        title: LocalizedText.plain('Status for $id'),
+        actions: const [
+          PluginActionSpec(
+            id: 'connect',
+            label: LocalizedText.plain('Connect'),
+          ),
+        ],
+      ),
+    ],
+  );
+
+  @override
+  Future<PluginActionOutcome?> startPluginAction(
+    String id,
+    String actionId, {
+    Map<String, Object?> params = const {},
+    String? host,
+  }) async {
+    actions.add((id, actionId));
+    actionParams.add(params);
+    return null;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+InstalledPluginRecord _sidebarPlugin(
+  String id,
+  String name, {
+  bool enabled = true,
+  bool chatPanel = true,
+}) => InstalledPluginRecord(
+  id: id,
+  name: name,
+  version: '1.0.0',
+  source: 'bundled:$id',
+  enabled: enabled,
+  installedAt: DateTime(2026),
+  manifest: KernelPluginManifest.fromJson({
+    'id': id,
+    'name': name,
+    'label': {'en': name, 'zh': '$name 插件'},
+    'version': '1.0.0',
+    'entry': 'index.js',
+    'chatPanel': chatPanel,
+  }),
+);
+
 void main() {
+  testWidgets(
+    'plugin tabs show native status and keep the selection per chat',
+    (tester) async {
+      final manager = _SidebarPlugins();
+      final previous = KernelPluginManager.current;
+      KernelPluginManager.current = manager;
+      addTearDown(() {
+        KernelPluginManager.current = previous;
+        manager.dispose();
+      });
+      final a = ChatSession(historyCount: 0);
+      final b = ChatSession(historyCount: 0);
+      final panel = AgentSidePanel();
+      addTearDown(a.dispose);
+      addTearDown(b.dispose);
+      addTearDown(panel.dispose);
+      final mail = _sidebarPlugin('usage', 'Mail');
+      final crm = _sidebarPlugin('crm', 'CRM');
+      final skipped = _sidebarPlugin('skipped', 'Skipped', chatPanel: false);
+      final disabled = _sidebarPlugin('disabled', 'Disabled', enabled: false);
+      manager.replace([mail, crm, skipped, disabled]);
+      panel.showSection(a, SidePanelSection.usage);
+      var managed = false;
+
+      Future<void> show(ChatSession session) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Material(
+              child: AgentSidePanelView(
+                notifications: IdeNotifications(),
+                panel: panel,
+                session: session,
+                files: _Files({}),
+                onManagePlugins: () => managed = true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await show(a);
+      final usage = find.byKey(const ValueKey(SidePanelSection.usage));
+      final mailTab = find.byKey(const ValueKey('usage'));
+      final crmTab = find.byKey(const ValueKey('crm'));
+      expect(
+        tester.getTopLeft(usage).dx,
+        lessThan(tester.getTopLeft(mailTab).dx),
+      );
+      expect(find.text('Mail 插件'), findsOneWidget);
+      expect(find.text('CRM 插件'), findsOneWidget);
+      expect(find.byKey(const ValueKey('skipped')), findsNothing);
+      expect(find.byKey(const ValueKey('disabled')), findsNothing);
+      await tester.tap(mailTab);
+      await tester.pumpAndSettle();
+      expect(find.text('Status for usage'), findsOneWidget);
+      expect(find.text('Status for crm'), findsNothing);
+      await tester.tap(find.text('Connect'));
+      await tester.pumpAndSettle();
+      expect(manager.actions, [('usage', 'connect')]);
+      await tester.tap(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is IdeActionButton && widget.icon == Codicons.settingsGear,
+        ),
+      );
+      expect(managed, isTrue);
+
+      await show(b);
+      expect(find.text('Status for usage'), findsNothing);
+      await tester.tap(crmTab);
+      await tester.pumpAndSettle();
+      expect(find.text('Status for crm'), findsOneWidget);
+      await show(a);
+      expect(find.text('Status for usage'), findsOneWidget);
+
+      final asks = panel.asks;
+      manager.replace([crm, skipped, disabled]);
+      await tester.pumpAndSettle();
+      expect(mailTab, findsNothing);
+      expect(panel.tabsOf(a).shown, SidePanelSection.changes);
+      expect(panel.asks, asks);
+      manager.replace([mail, crm]);
+      await tester.pumpAndSettle();
+      expect(mailTab, findsOneWidget);
+      expect(panel.tabsOf(a).shown, SidePanelSection.changes);
+      await show(b);
+      expect(find.text('Status for crm'), findsOneWidget);
+    },
+  );
+
+  testWidgets('plugin actions receive only a known local session directory', (
+    tester,
+  ) async {
+    final manager = _SidebarPlugins()..replace([_sidebarPlugin('crm', 'CRM')]);
+    final previous = KernelPluginManager.current;
+    KernelPluginManager.current = manager;
+    addTearDown(() {
+      KernelPluginManager.current = previous;
+      manager.dispose();
+    });
+    final panel = AgentSidePanel();
+    addTearDown(panel.dispose);
+    final repo = p.absolute('repo');
+    final other = p.absolute('other');
+    final worktree = p.absolute('worktree');
+    final anchor = p.absolute('workspace-anchor');
+    const remote = 'ssh://host/home/user/repo';
+
+    for (final (cwd, workspaceAnchor, roots, expected) in [
+      (repo, null, <String>[], repo),
+      (other, null, [repo, other], other),
+      (worktree, anchor, [repo, other], worktree),
+      (anchor, anchor, [repo], repo),
+      (anchor, anchor, [repo, other], null),
+      (anchor, anchor, <String>[], null),
+      (anchor, anchor, [remote], null),
+      (remote, null, <String>[], null),
+      (null, null, <String>[], null),
+      ('', null, <String>[], null),
+      ('relative/repo', null, <String>[], null),
+    ]) {
+      final session = ChatSession(
+        kernelContext: KernelContext(cwd: cwd),
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+      panel.showPlugin(session, 'crm');
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Material(
+            child: AgentSidePanelView(
+              notifications: IdeNotifications(),
+              panel: panel,
+              session: session,
+              files: _Files({}),
+              workspaceName: workspaceAnchor != null ? 'Workspace' : null,
+              workspaceAnchor: workspaceAnchor,
+              roots: roots,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      manager.actionParams.clear();
+      await tester.tap(find.text('Connect'));
+      await tester.pumpAndSettle();
+      expect(manager.actionParams, [
+        if (expected == null)
+          <String, Object?>{}
+        else
+          {'workspaceCwd': expected},
+      ], reason: 'cwd: $cwd, anchor: $workspaceAnchor, roots: $roots');
+    }
+  });
+
+  testWidgets('plugin tabs scroll in a narrow panel and open from the rail', (
+    tester,
+  ) async {
+    final manager = _SidebarPlugins();
+    final previous = KernelPluginManager.current;
+    KernelPluginManager.current = manager;
+    addTearDown(() {
+      KernelPluginManager.current = previous;
+      manager.dispose();
+    });
+    await tester.binding.setSurfaceSize(const Size(800, 360));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final session = ChatSession(historyCount: 0);
+    final panel = AgentSidePanel()..width = AgentSidePanel.minWidth;
+    addTearDown(session.dispose);
+    addTearDown(panel.dispose);
+    manager.replace([
+      for (var i = 1; i <= 8; i++) _sidebarPlugin('plugin-$i', 'Utility $i'),
+    ]);
+    await tester.pumpWidget(
+      _app(
+        AgentSidePanelArea(
+          panel: panel,
+          rail: SidePanelRail(
+            panel: panel,
+            session: session,
+            onSelect: (section) => panel.showSection(session, section),
+            onSelectPlugin: (id) => panel.showPlugin(session, id),
+          ),
+          builder: (_) => AgentSidePanelView(
+            panel: panel,
+            session: session,
+            files: _Files({}),
+            notifications: IdeNotifications(),
+          ),
+          child: const SizedBox.expand(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final rail = find.byKey(const ValueKey('side-panel-rail'));
+    final railEntry = find.descendant(
+      of: rail,
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is SidebarIconButton && widget.tooltip == 'Utility 8',
+      ),
+    );
+    await tester.ensureVisible(railEntry);
+    await tester.tap(railEntry);
+    await tester.pumpAndSettle();
+    expect(panel.shown, isTrue);
+    expect(find.text('Status for plugin-8'), findsOneWidget);
+    final pluginTab = find.byKey(const ValueKey('plugin-8'));
+    expect(pluginTab.hitTestable(), findsOneWidget);
+    expect(find.byType(TabStripScroll), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('side-panel-layout')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('completion queues a final read; hiding cancels polling', (
     tester,
   ) async {

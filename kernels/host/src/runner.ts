@@ -1173,6 +1173,27 @@ async function main(): Promise<void> {
           hostCtx.platform,
           hostCtx.arch,
         );
+        if (asRecord(params.hostCapabilities).promptForm === true) {
+          hostCtx.promptForm = async (opts) => {
+            const { values } = asRecord(await requestHost(
+              "host/promptForm",
+              compactObject({ ...opts }),
+              HOST_LONG_REQUEST_TIMEOUT_MS,
+            ));
+            if (values === null) return null;
+            if (
+              values &&
+              typeof values === "object" &&
+              !Array.isArray(values) &&
+              Object.values(values).every((value) => typeof value === "string")
+            ) {
+              return values as Record<string, string>;
+            }
+            throw new Error("Invalid host/promptForm response");
+          };
+        } else {
+          delete hostCtx.promptForm;
+        }
 
         let initResult: InitializeResult | undefined;
         if (!initialized) {

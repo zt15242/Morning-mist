@@ -649,6 +649,79 @@ describe("kernels/host runner", () => {
     expect(await harness2.proc.exited).toBe(0);
   });
 
+  test.each([undefined, false, true])("exposes promptForm only when advertised (%s)", async (advertised) => {
+    const dir = makeTempDir();
+    const form = {
+      title: "Connect",
+      message: "Enter details",
+      submitLabel: "Save",
+      fields: [
+        {
+          key: "mode",
+          label: "Mode",
+          type: "select",
+          options: [{ value: "api", label: "API" }],
+          defaultValue: "api",
+        },
+        {
+          key: "token",
+          label: "Token",
+          required: true,
+          secret: true,
+          showWhen: [{ key: "mode", anyOf: ["api"] }],
+        },
+      ],
+    };
+    writeFileSync(join(dir, "index.ts"), `
+      import { defineKernel } from "@baocode/kernel-sdk";
+      export default defineKernel({
+        capabilities: ["actions"],
+        async runAction(ctx) {
+          const input = await ctx.promptInput({ title: "Code" });
+          if (!("promptForm" in ctx)) return { ok: true, data: { input } };
+          const values = await ctx.promptForm(${JSON.stringify(form)});
+          const cancelled = await ctx.promptForm(${JSON.stringify(form)});
+          return { ok: true, data: { input, values, cancelled } };
+        },
+        createSession() { return { send() {} }; },
+      });
+    `);
+    const formRequests: unknown[] = [];
+    const hostMethods: string[] = [];
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+      onHostRequest(method, params) {
+        hostMethods.push(method);
+        if (method === "host/promptInput") return { value: "otp-123" };
+        formRequests.push(params);
+        return { values: formRequests.length === 1 ? { mode: "api", token: "typed" } : null };
+      },
+    });
+
+    try {
+      await harness.request("initialize", {
+        protocolVersion: 2,
+        ...(advertised === undefined ? {} : { hostCapabilities: { promptForm: advertised } }),
+      });
+      const response = await harness.request("plugin/action", { actionId: "connect" });
+      expect(response).toMatchObject({ ok: true, data: advertised
+        ? { input: "otp-123", values: { mode: "api", token: "typed" }, cancelled: null }
+        : { input: "otp-123" },
+      });
+      expect(hostMethods).toEqual(advertised
+        ? ["host/promptInput", "host/promptForm", "host/promptForm"]
+        : ["host/promptInput"],
+      );
+      expect(formRequests).toEqual(advertised ? [form, form] : []);
+    } finally {
+      await harness.request("shutdown");
+      expect(await harness.proc.exited).toBe(0);
+    }
+  });
+
   test("supports all Wire Protocol v2 RPCs, host callbacks, session/stream, and $/cancel AbortSignal", async () => {
     const dir = makeTempDir();
     const abortedMarker = join(dir, "aborted.json");

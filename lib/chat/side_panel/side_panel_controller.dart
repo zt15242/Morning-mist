@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:bao_editor/monaco/flutter/editor_surface_controller.dart';
-import 'package:flutter/foundation.dart' show mapEquals;
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 
@@ -15,6 +15,7 @@ import '../../ide/search/ide_search_view.dart';
 import '../../ide/search/text_search.dart';
 import '../../ide/ide_diff_options.dart';
 import '../../ide/ide_view_state.dart';
+import '../../kernel/plugins/kernel_plugin_manager.dart';
 import '../../settings/user_settings.dart';
 import 'file_edit.dart';
 import 'file_open.dart';
@@ -76,6 +77,7 @@ enum SidePanelSection {
   changes,
   terminal,
   usage,
+  plugins,
   plan,
 
   /// An SSH project's ports forwarded (see PortsView).
@@ -127,7 +129,20 @@ const alwaysShownSections = [
 
 /// Each conversation keeps its page, and the tabs open on each.
 class SidePanelTabs {
-  SidePanelSection section = SidePanelSection.changes;
+  SidePanelSection _section = SidePanelSection.changes;
+  _PluginPage? _plugin;
+
+  SidePanelSection get section =>
+      _section == SidePanelSection.plugins && pluginId == null
+      ? SidePanelSection.changes
+      : _section;
+
+  set section(SidePanelSection value) {
+    _section = value;
+    _plugin = null;
+  }
+
+  String? get pluginId => _plugin?.available == true ? _plugin!.id : null;
 
   /// The plan the agent wrote, on the plan page: none until it writes one.
   SidePanelTab? plan;
@@ -161,9 +176,19 @@ class SidePanelTabs {
     SidePanelSection.changes => activeDiff,
     SidePanelSection.terminal ||
     SidePanelSection.usage ||
-    SidePanelSection.ports => null,
+    SidePanelSection.ports ||
+    SidePanelSection.plugins => null,
     SidePanelSection.plan => plan,
   };
+}
+
+// Shared by conversations selecting this plugin. Once removed, the token
+// stays invalid even if the same ID comes back while a session is hidden.
+class _PluginPage {
+  _PluginPage(this.id);
+
+  final String id;
+  bool available = true;
 }
 
 /// The agent window's side panel, at the right of the conversations as
@@ -176,6 +201,38 @@ class AgentSidePanel extends ChangeNotifier {
   AgentSidePanel({Map<String, Object?>? state, this.onSave, this.settings}) {
     IdeDiffOptions.instance.attach(settings);
     _read(state);
+    KernelPluginManager.currentChanges.addListener(_attachPluginManager);
+    _attachPluginManager();
+  }
+
+  KernelPluginManager? _pluginManager;
+  KernelPluginManager? get pluginManager => _pluginManager;
+
+  List<InstalledPluginRecord> _chatPlugins = const [];
+  List<InstalledPluginRecord> get chatPlugins => _chatPlugins;
+  final Map<String, _PluginPage> _pluginPages = {};
+
+  void _attachPluginManager() {
+    _pluginManager?.removeListener(_updatePluginPages);
+    _pluginManager = KernelPluginManager.current;
+    _pluginManager?.addListener(_updatePluginPages);
+    _updatePluginPages();
+  }
+
+  void _updatePluginPages() {
+    final records = List<InstalledPluginRecord>.unmodifiable([
+      for (final record in _pluginManager?.enabledPlugins ?? const [])
+        if (record.manifest.chatPanel) record,
+    ]);
+    if (listEquals(_chatPlugins, records)) return;
+    final ids = records.map((record) => record.id).toSet();
+    _pluginPages.removeWhere((id, page) {
+      if (ids.contains(id)) return false;
+      page.available = false;
+      return true;
+    });
+    _chatPlugins = records;
+    notifyListeners();
   }
 
   /// As [state] (what [toJson] gave) has it, once that is read; not once
@@ -634,6 +691,15 @@ class AgentSidePanel extends ChangeNotifier {
     _showFor(conversation);
   }
 
+  /// Opens the enabled plugin's own page for [conversation].
+  void showPlugin(Object conversation, String id) {
+    if (!_chatPlugins.any((record) => record.id == id)) return;
+    tabsOf(conversation)
+      ..section = SidePanelSection.plugins
+      .._plugin = _pluginPages.putIfAbsent(id, () => _PluginPage(id));
+    _showFor(conversation);
+  }
+
   /// Shows [id] on the terminal page: a terminal (its instance), or a
   /// background command's output (its id).
   void openTerminal(Object conversation, Object id) {
@@ -924,7 +990,8 @@ class AgentSidePanel extends ChangeNotifier {
       // Its tabs are the terminals themselves, killed by their own Close.
       case SidePanelSection.terminal ||
           SidePanelSection.usage ||
-          SidePanelSection.ports:
+          SidePanelSection.ports ||
+          SidePanelSection.plugins:
         break;
     }
     hide();
@@ -952,6 +1019,8 @@ class AgentSidePanel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    KernelPluginManager.currentChanges.removeListener(_attachPluginManager);
+    _pluginManager?.removeListener(_updatePluginPages);
     highlights.dispose();
     focusNode.dispose();
     for (final node in _focusNodes.values) {

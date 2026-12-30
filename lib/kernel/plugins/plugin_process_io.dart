@@ -86,6 +86,7 @@ class PluginProcess {
     this._onCloseLoopback,
     this._onReadLocalCredentials,
     this._onPromptInput,
+    this._readPromptFormHandler,
     this._onMcpCall,
     this._onStoreNote,
     this._onReadStoreChain,
@@ -199,6 +200,7 @@ class PluginProcess {
   final Future<void> Function(String id)? _onCloseLoopback;
   final Future<Map<String, Object?>?> Function()? _onReadLocalCredentials;
   final Future<String?> Function(PluginPromptRequest request)? _onPromptInput;
+  final PluginPromptFormHandler? Function()? _readPromptFormHandler;
   final Future<Map<String, Object?>?> Function(
     String server,
     Map<String, Object?> message,
@@ -455,6 +457,20 @@ class PluginProcess {
       final secrets = _readSecrets == null
           ? const <String, String>{}
           : await _readSecrets();
+      final canPromptForm = _readPromptFormHandler?.call() != null;
+      if (canPromptForm) {
+        peer.handlers['host/promptForm'] = (params, _) async {
+          final handler = _readPromptFormHandler?.call();
+          if (handler == null) {
+            throw UnsupportedError('Plugin forms are not available.');
+          }
+          if (params is! Map) {
+            throw const FormatException('host/promptForm requires an object.');
+          }
+          final request = PluginPromptFormRequest.fromJson(params);
+          return {'values': await handler(request)};
+        };
+      }
       final result = await peer
           .request('initialize', {
             'protocolVersion': protocolVersion,
@@ -468,6 +484,7 @@ class PluginProcess {
             'secrets': secrets,
             'proxyEnv': resolvedProxyEnv,
             'hostInfo': resolvedHostInfo.toJson(),
+            if (canPromptForm) 'hostCapabilities': const {'promptForm': true},
           })
           .timeout(initializeTimeout);
 

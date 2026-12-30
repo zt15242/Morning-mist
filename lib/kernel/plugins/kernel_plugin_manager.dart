@@ -202,6 +202,9 @@ abstract class KernelPluginManager extends ChangeNotifier {
   /// requests from plugins.
   Future<String?> Function(PluginPromptRequest request)? promptInputHandler;
 
+  /// Registered by the client UI before the plugin connection is initialized.
+  PluginPromptFormHandler? promptFormHandler;
+
   List<InstalledPluginRecord> get installed;
   List<CatalogEntry> get catalog;
   Map<String, PluginCliProbe> get cliProbes;

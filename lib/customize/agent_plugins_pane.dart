@@ -2328,39 +2328,10 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
   Future<void> _runPluginAction(PluginActionSpec action) async {
     final manager = widget.manager;
     final pluginId = widget.record.id;
-    if (_busy ||
-        manager.runningActionOf(pluginId) != null ||
-        action.disabled) {
+    if (_busy || manager.runningActionOf(pluginId) != null || action.disabled) {
       return;
     }
-    final l10n = context.l10n;
-    final locale = _localeTag(context);
-    final label = action.label.resolve(locale);
-    if (action.confirm case final confirm? when confirm.isNotEmpty) {
-      final body = confirm.resolve(locale).trim();
-      if (body.isNotEmpty) {
-        final confirmed = await showIdeModal<bool>(
-          context,
-          builder: (context) => IdeModal(
-            title: l10n.pluginsActionConfirmTitle(label),
-            maxWidth: 420,
-            actions: [
-              IdeButton(
-                label: l10n.commonCancel,
-                secondary: true,
-                onPressed: () => Navigator.of(context).pop(false),
-              ),
-              IdeButton(
-                label: label,
-                onPressed: () => Navigator.of(context).pop(true),
-              ),
-            ],
-            child: Text(body, style: SettingsText.description),
-          ),
-        );
-        if (confirmed != true || !mounted) return;
-      }
-    }
+    if (!await _confirmPluginAction(context, action) || !mounted) return;
     await manager.startPluginAction(pluginId, action.id);
   }
 
@@ -2613,26 +2584,6 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
           fallback: l10n.pluginsActionUpdating,
         ),
       };
-
-  ({bool ok, bool isInfo, String message})? _resolveActionBanner(
-    AppLocalizations l10n,
-    String locale,
-    PluginActionOutcome? outcome,
-  ) {
-    if (outcome == null) return null;
-    if (outcome.cancelled) {
-      return (ok: false, isInfo: true, message: l10n.pluginsActionCancelled);
-    }
-    if (outcome.error case final err?) {
-      return (ok: false, isInfo: false, message: _formatError(l10n, err));
-    }
-    final rawMsg = outcome.message?.resolve(locale).trim();
-    final msg = (rawMsg != null && rawMsg.isNotEmpty)
-        ? _sanitizeText(l10n, rawMsg)
-        : (outcome.ok ? null : l10n.pluginsActionFailed);
-    if (msg == null) return null;
-    return (ok: outcome.ok, isInfo: outcome.isInfo, message: msg);
-  }
 
   Future<void> _pickFieldPath(
     PluginConfigField field, {
@@ -4795,6 +4746,198 @@ class _ProgressBar extends StatelessWidget {
       backgroundColor: SettingsColors.stroke,
     ),
   );
+}
+
+Future<bool> _confirmPluginAction(
+  BuildContext context,
+  PluginActionSpec action,
+) async {
+  final locale = _localeTag(context);
+  final body = action.confirm?.resolve(locale).trim();
+  if (body == null || body.isEmpty) return true;
+  final label = action.label.resolve(locale);
+  final l10n = context.l10n;
+  return await showIdeModal<bool>(
+        context,
+        builder: (context) => IdeModal(
+          title: l10n.pluginsActionConfirmTitle(label),
+          maxWidth: 420,
+          actions: [
+            IdeButton(
+              label: l10n.commonCancel,
+              secondary: true,
+              onPressed: () => Navigator.of(context).pop(false),
+            ),
+            IdeButton(
+              label: label,
+              onPressed: () => Navigator.of(context).pop(true),
+            ),
+          ],
+          child: Text(body, style: SettingsText.description),
+        ),
+      ) ==
+      true;
+}
+
+({bool ok, bool isInfo, String message})? _resolveActionBanner(
+  AppLocalizations l10n,
+  String locale,
+  PluginActionOutcome? outcome,
+) {
+  if (outcome == null) return null;
+  if (outcome.cancelled) {
+    return (ok: false, isInfo: true, message: l10n.pluginsActionCancelled);
+  }
+  if (outcome.error case final err?) {
+    return (ok: false, isInfo: false, message: _formatError(l10n, err));
+  }
+  final rawMsg = outcome.message?.resolve(locale).trim();
+  final msg = (rawMsg != null && rawMsg.isNotEmpty)
+      ? _sanitizeText(l10n, rawMsg)
+      : (outcome.ok ? null : l10n.pluginsActionFailed);
+  if (msg == null) return null;
+  return (ok: outcome.ok, isInfo: outcome.isInfo, message: msg);
+}
+
+/// Native status and actions on an enabled plugin's conversation tab.
+class ChatPluginsPanel extends StatelessWidget {
+  const ChatPluginsPanel({
+    super.key,
+    required this.manager,
+    required this.record,
+    this.workspaceCwd,
+    this.onManage,
+  });
+
+  final KernelPluginManager manager;
+  final InstalledPluginRecord record;
+  final String? workspaceCwd;
+  final VoidCallback? onManage;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 10, 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                record.manifest.labelFor(_localeTag(context)),
+                style: SettingsText.heading,
+              ),
+            ),
+            if (onManage case final onManage?)
+              IdeActionButton(
+                icon: Codicons.settingsGear,
+                tooltip: context.l10n.modelPickerManagePlugins,
+                onPressed: onManage,
+              ),
+          ],
+        ),
+      ),
+      Expanded(
+        child: ListenableBuilder(
+          listenable: manager,
+          builder: (context, _) => _ChatPluginStatus(
+            key: ValueKey((manager, record.id)),
+            manager: manager,
+            record: record,
+            workspaceCwd: workspaceCwd,
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+class _ChatPluginStatus extends StatefulWidget {
+  const _ChatPluginStatus({
+    super.key,
+    required this.manager,
+    required this.record,
+    required this.workspaceCwd,
+  });
+
+  final KernelPluginManager manager;
+  final InstalledPluginRecord record;
+  final String? workspaceCwd;
+
+  @override
+  State<_ChatPluginStatus> createState() => _ChatPluginStatusState();
+}
+
+class _ChatPluginStatusState extends State<_ChatPluginStatus> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.manager.statusOf(widget.record.id) == null) {
+        _refresh();
+      }
+    });
+  }
+
+  void _refresh({bool force = false}) => unawaited(
+    widget.manager.refreshPluginStatus(widget.record.id, refresh: force),
+  );
+
+  Future<void> _run(PluginActionSpec action) async {
+    if (action.disabled || !await _confirmPluginAction(context, action)) return;
+    if (!mounted) return;
+    final manager = widget.manager;
+    final id = widget.record.id;
+    if (manager.installedById(id)?.enabled != true ||
+        manager.runningActionOf(id) != null ||
+        manager.pluginBusyOf(id) != null) {
+      return;
+    }
+    await manager.startPluginAction(
+      id,
+      action.id,
+      params: {if (widget.workspaceCwd case final cwd?) 'workspaceCwd': cwd},
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final manager = widget.manager;
+    final id = widget.record.id;
+    final locale = _localeTag(context);
+    final running = manager.runningActionOf(id);
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 14),
+      child: _PluginStatusSection(
+        pluginId: id,
+        locale: locale,
+        panel: manager.statusOf(id),
+        quota: null,
+        supportsStatusPanel: true,
+        supportsQuota: false,
+        loadingStatus: manager.isLoadingStatus(id),
+        loadingQuota: false,
+        statusError: manager.statusError(id),
+        quotaError: null,
+        manifestActions: widget.record.manifest.actions,
+        runningActionId: running?.trackingId,
+        cancellingAction: running?.cancelling ?? false,
+        actionProgress: running == null
+            ? null
+            : manager.actionProgressOf(id, running.progressActionId),
+        actionBanner: _resolveActionBanner(
+          context.l10n,
+          locale,
+          manager.actionOutcomeOf(id),
+        ),
+        disableActions: manager.pluginBusyOf(id) != null,
+        onRefresh: () => _refresh(force: true),
+        onRunAction: (action) => unawaited(_run(action)),
+        onCancelAction: () => manager.cancelPluginAction(id),
+        onDismissBanner: () => manager.clearActionOutcome(id),
+      ),
+    );
+  }
 }
 
 class _PluginStatusSection extends StatelessWidget {

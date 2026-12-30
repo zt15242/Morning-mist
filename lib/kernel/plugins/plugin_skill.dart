@@ -161,6 +161,7 @@ BaoCode reads `package.json` statically without launching the plugin process. No
 - **`baocode.legacyKernelIds`**: Optional array of previous internal ids (e.g. `["antigravity-acp"]`) so existing sessions and handoff markers stay linked.
 - **`baocode.skillsDir`** (alias `baocode.skills`): Optional relative path (e.g. `"./skills"`, contained inside the package directory, non-symlink) containing `<skill-name>/SKILL.md` folders automatically surfaced under Customize → Skills while the plugin is enabled.
 - **`baocode.mcpServers`**: Optional object of declared MCP server configurations.
+- **`baocode.chatPanel`**: Set to `true` to give an enabled tool plugin its own tab in the conversation side panel. Omitted or `false` means no tab. See **Conversation Side Panel Tab** below.
 - **`baocode.actions`**: Optional array of static `PluginActionSpec` items (`{ id, label, icon?, style?: "default" | "primary" | "danger", confirm?, disabled?, busyLabel? }`).
 - **`peerDependencies` vs `dependencies`**: BaoCode injects `@baocode/kernel-sdk` and `@baocode/kernel-acp` automatically at runtime. List them in `peerDependencies` only — **NEVER** put `workspace:*` in `dependencies` (or `optionalDependencies`). Keep the plugin free of extra runtime dependencies when possible; if third-party npm packages are required, use normal semver ranges in `dependencies`.
 
@@ -290,6 +291,54 @@ export default {
 };
 ```
 
+## Conversation Side Panel Tab
+
+To give a tool plugin its own tab, declare `chatPanel: true` in the `baocode` section of `package.json`. For example:
+
+```json
+{
+  "name": "baocode-plugin-example-tools",
+  "version": "0.1.0",
+  "type": "module",
+  "baocode": {
+    "type": "kernel",
+    "apiVersion": 2,
+    "id": "example-tools",
+    "label": { "en": "Example Tools", "zh": "示例工具" },
+    "entry": "./index.js",
+    "chatPanel": true,
+    "capabilities": ["statusPanel", "actions"]
+  }
+}
+```
+
+BaoCode adds one tab per enabled plugin that opts in, after **Usage** in the conversation side panel. It identifies the tab by `baocode.id` and displays the localized `baocode.label`. A plugin that opts in is a tool plugin and does not appear in the model picker.
+
+Return native cards and buttons from `getStatus(ctx, opts?)`, and handle the button IDs in `runAction(ctx, actionId, params, signal)`. The tab renders structured status data, not plugin-supplied HTML or JavaScript. The entry still needs to export `createSession` to satisfy the plugin interface; BaoCode does not open agent sessions for these tool plugins.
+
+```js
+export default {
+  async getStatus() {
+    return {
+      cards: [{
+        id: "tools",
+        title: "Example Tools",
+        actions: [{ id: "check", label: "Check status" }],
+      }],
+    };
+  },
+  async runAction(_ctx, actionId) {
+    if (actionId !== "check") return { ok: false, message: "Unknown action" };
+    return { ok: true, message: "Ready" };
+  },
+  async createSession() {
+    throw new Error("This tool plugin does not support agent sessions.");
+  },
+};
+```
+
+If an action needs a native form, check whether `ctx.promptForm` is a function before calling it. The form returns values keyed by field ID, or `null` if cancelled. On hosts without the method, use `ctx.promptInput` for simpler input or explain that the action requires a newer host.
+
 ## Key `SessionEmitter` Methods & SDK Helpers
 
 ### `SessionEmitter`
@@ -332,7 +381,7 @@ export default {
 5. **Iterate & reload**: after editing code or `package.json`, call `mcp__baocode__plugin_reload` (`{ "id": "<id>" }`) to hot-reload without reinstalling.
 6. **Debug** with `mcp__baocode__plugin_logs` (`{ "id": "<id>", "tail": 120 }`) to inspect stderr and host logs whenever something fails.
 7. **Manage**: use `mcp__baocode__plugin_list` (`{ "include_catalog": true }`), `mcp__baocode__plugin_set_enabled` (`{ "id": "<id>", "enabled": true }`), and `mcp__baocode__plugin_uninstall` (`{ "id": "<id>", "delete_data": false }` — asks for approval and never deletes linked local source files).
-8. **Hand off to the user**: tell them they can try it right away by opening **Plugins** at the top of the sidebar (to view status or fill in settings/API keys), or by switching to it in the left rail of the model picker right inside the **same** conversation — context transfers seamlessly. When ready to share, they can publish to GitHub (root `https://github.com/<owner>/<repo>` or subdirectory `github:<owner>/<repo>/<subdir>#<ref>`) or npm (`npm:@scope/pkg`).
+8. **Hand off to the user**: open **Plugins** at the top of the sidebar to view status or fill in settings/API keys. For a tool plugin with `chatPanel: true`, enable it and open its tab after **Usage** in the conversation side panel. For an agent plugin, switch to it in the left rail of the model picker in the same conversation to keep the context. When ready to share, publish to GitHub (root `https://github.com/<owner>/<repo>` or subdirectory `github:<owner>/<repo>/<subdir>#<ref>`) or npm (`npm:@scope/pkg`).
 ''';
   }
 }

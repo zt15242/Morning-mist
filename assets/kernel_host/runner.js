@@ -819,6 +819,19 @@ async function main() {
         hostCtx.secrets = asStringMap(params.secrets);
         applyProxyEnv(asStringMap(params.proxyEnv), false);
         hostCtx.hostInfo = parseHostInfo(params.hostInfo, hostCtx.platform, hostCtx.arch);
+        if (asRecord(params.hostCapabilities).promptForm === true) {
+          hostCtx.promptForm = async (opts) => {
+            const { values } = asRecord(await requestHost("host/promptForm", compactObject({ ...opts }), HOST_LONG_REQUEST_TIMEOUT_MS));
+            if (values === null)
+              return null;
+            if (values && typeof values === "object" && !Array.isArray(values) && Object.values(values).every((value) => typeof value === "string")) {
+              return values;
+            }
+            throw new Error("Invalid host/promptForm response");
+          };
+        } else {
+          delete hostCtx.promptForm;
+        }
         let initResult;
         if (!initialized) {
           initialized = true;

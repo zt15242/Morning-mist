@@ -1347,6 +1347,159 @@ class PluginPromptRequest {
   };
 }
 
+enum PluginPromptFormFieldType { text, select }
+
+@immutable
+class PluginPromptFormOption {
+  const PluginPromptFormOption({required this.value, required this.label});
+
+  final String value;
+  final LocalizedText label;
+}
+
+@immutable
+class PluginPromptFormCondition {
+  const PluginPromptFormCondition({required this.key, required this.anyOf});
+
+  final String key;
+  final List<String> anyOf;
+}
+
+@immutable
+class PluginPromptFormField {
+  const PluginPromptFormField({
+    required this.key,
+    required this.label,
+    this.type = PluginPromptFormFieldType.text,
+    this.defaultValue,
+    this.placeholder,
+    this.required = false,
+    this.secret = false,
+    this.options = const [],
+    this.showWhen = const [],
+  });
+
+  factory PluginPromptFormField.fromJson(Map<Object?, Object?> json) {
+    final key = _optionalNonEmpty(json['key']);
+    final label = LocalizedText.parse(json['label']);
+    if (key == null || label.isEmpty) {
+      throw const FormatException(
+        'A prompt form field requires a key and label.',
+      );
+    }
+    final type = switch (json['type']) {
+      null || 'text' => PluginPromptFormFieldType.text,
+      'select' => PluginPromptFormFieldType.select,
+      _ => throw const FormatException('Invalid prompt form field type.'),
+    };
+    final defaultValue = json['defaultValue'] as String?;
+    final options = <PluginPromptFormOption>[];
+    final optionValues = <String>{};
+    for (final raw in (json['options'] as List? ?? const [])) {
+      if (raw case {'value': final String value, 'label': final rawLabel}) {
+        final label = LocalizedText.parse(rawLabel);
+        if (label.isNotEmpty && optionValues.add(value)) {
+          options.add(PluginPromptFormOption(value: value, label: label));
+          continue;
+        }
+      }
+      throw const FormatException('Invalid or duplicate prompt form option.');
+    }
+    if (type == PluginPromptFormFieldType.select &&
+        (options.isEmpty ||
+            (defaultValue != null && !optionValues.contains(defaultValue)))) {
+      throw const FormatException(
+        'A select field requires options and a matching default value, if supplied.',
+      );
+    }
+
+    final showWhen = <PluginPromptFormCondition>[];
+    for (final raw in (json['showWhen'] as List? ?? const [])) {
+      if (raw case {'key': final String key, 'anyOf': final List anyOf}
+          when anyOf.every((value) => value is String)) {
+        showWhen.add(
+          PluginPromptFormCondition(
+            key: key,
+            anyOf: List<String>.unmodifiable(anyOf),
+          ),
+        );
+      } else {
+        throw const FormatException('Invalid prompt form condition.');
+      }
+    }
+    return PluginPromptFormField(
+      key: key,
+      label: label,
+      type: type,
+      defaultValue: defaultValue,
+      placeholder: LocalizedText.parseOptional(json['placeholder']),
+      required: json['required'] == true,
+      secret: json['secret'] == true,
+      options: List.unmodifiable(options),
+      showWhen: List.unmodifiable(showWhen),
+    );
+  }
+
+  final String key;
+  final LocalizedText label;
+  final PluginPromptFormFieldType type;
+  final String? defaultValue;
+  final LocalizedText? placeholder;
+  final bool required;
+  final bool secret;
+  final List<PluginPromptFormOption> options;
+  final List<PluginPromptFormCondition> showWhen;
+}
+
+typedef PluginPromptFormHandler = Future<Map<String, String>?> Function(
+  PluginPromptFormRequest request,
+);
+
+/// Structured modal request received via `host/promptForm`.
+@immutable
+class PluginPromptFormRequest {
+  const PluginPromptFormRequest({
+    required this.title,
+    this.message,
+    this.submitLabel,
+    required this.fields,
+  });
+
+  factory PluginPromptFormRequest.fromJson(Map<Object?, Object?> json) {
+    final title = LocalizedText.parse(json['title']);
+    if (title.isEmpty) {
+      throw const FormatException('host/promptForm requires a title.');
+    }
+    final rawFields = json['fields'];
+    if (rawFields is! List || rawFields.isEmpty || rawFields.length > 24) {
+      throw const FormatException('A prompt form requires 1–24 fields.');
+    }
+    final fields = <PluginPromptFormField>[];
+    final keys = <String>{};
+    for (final raw in rawFields) {
+      if (raw is! Map) {
+        throw const FormatException('Invalid prompt form field.');
+      }
+      final field = PluginPromptFormField.fromJson(raw);
+      if (!keys.add(field.key)) {
+        throw const FormatException('Prompt form field keys must be unique.');
+      }
+      fields.add(field);
+    }
+    return PluginPromptFormRequest(
+      title: title,
+      message: LocalizedText.parseOptional(json['message']),
+      submitLabel: LocalizedText.parseOptional(json['submitLabel']),
+      fields: List.unmodifiable(fields),
+    );
+  }
+
+  final LocalizedText title;
+  final LocalizedText? message;
+  final LocalizedText? submitLabel;
+  final List<PluginPromptFormField> fields;
+}
+
 /// Asset download-and-upload request received via `host/downloadAsset`.
 @immutable
 class PluginDownloadAssetRequest {
