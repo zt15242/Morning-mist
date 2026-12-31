@@ -78,13 +78,11 @@
 	     Without this string it refuses at once, with no dialog and no
 	     entry under Privacy & Security → Automation. -->
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Dictate a command into the Morning Mist floating command bar.</string>
+	<string>Morning Mist uses the microphone for on-device voice input and command dictation.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Transcribe your command on this Mac for review before sending.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>A program run in Morning Mist wants to control another app.</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>BaoCode uses the microphone for on-device voice input.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Morning Mist shares your screen with paired mobile devices when remote screen viewing is enabled.</string>
 	<key>NSHumanReadableCopyright</key>
