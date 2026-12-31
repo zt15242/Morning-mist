@@ -1,6 +1,10 @@
+import 'dart:async';
+import 'dart:typed_data';
+
 import 'package:bao_editor/monaco/flutter/editor_document_model.dart';
 import 'package:bao_editor/monaco/flutter/editor_surface.dart';
 import 'package:bao_editor/monaco/flutter/editor_surface_controller.dart';
+import 'package:baocode/ide/file_service.dart';
 import 'package:baocode/ide/ide_code_editor.dart';
 import 'package:baocode/ide/ide_explorer.dart';
 import 'package:baocode/ide/ide_workspace.dart';
@@ -595,5 +599,286 @@ void main() {
         'untouched',
       );
     });
+
+    test('workspaceChanged on same workspace does not reset tracked snapshots or rescan open files, and narrow hidden sidebar stays idle', () async {
+      var scans = 0;
+      final files = TreeFiles({
+        inRoot('a.dart'): '// TODO: keep\n',
+        inRoot('b.dart'): '// FIXME: keep\n',
+      });
+      final workspace = IdeWorkspace(testRoot, files: files);
+      final host = FakeWorkbenchHost();
+      final layout = LayoutService(host: host, layout: () => workspace.layout)
+        ..attach(workspace.layout);
+      final config = ConfigurationService(settings: () => null);
+      final storage = WorkbenchStorage();
+      final service = TodoTreeService(
+        host: host,
+        layout: layout,
+        config: config,
+        workspace: () => workspace,
+        textSearch: () => (root, query) {
+          scans++;
+          return Stream.fromIterable([
+            IdeFileMatches(inRoot('a.dart'), const [
+              IdeTextMatch(0, 0, 7, '// TODO: keep'),
+            ]),
+            IdeFileMatches(inRoot('b.dart'), const [
+              IdeTextMatch(0, 0, 8, '// FIXME: keep'),
+            ]),
+            const IdeTextSearchComplete(limitHit: false),
+          ]);
+        },
+        storage: storage,
+      );
+      addTearDown(() {
+        service.dispose();
+        layout.dispose();
+        config.dispose();
+        workspace.dispose();
+      });
+
+      // Narrow window where chat takes the space (`sidebar == true`, but
+      // `sidebarVisible == false`): switching view to todoTree must NOT blind-scan.
+      workspace.layout.setRoom(both: false, sides: false);
+      layout.view = IdeSideView.todoTree;
+      expect(workspace.layout.sidebarVisible, isFalse);
+      expect(service.visible, isFalse);
+      expect(scans, 0);
+
+      // Widening the window makes sidebar visible and triggers lazy scan.
+      workspace.layout.setRoom(both: true, sides: true);
+      expect(service.visible, isTrue);
+      expect(scans, 1);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      // Open documents, prime snapshot tracking, then simulate tab switch
+      // (WorkspaceBinding calls workspaceChanged() followed by documentsChanged()).
+      await workspace.open(inRoot('a.dart'));
+      await workspace.open(inRoot('b.dart'));
+      service.documentsChanged();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+
+      var notifications = 0;
+      service.controller.addListener(() => notifications++);
+      service.workspaceChanged();
+      service.documentsChanged();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+
+      expect(scans, 1);
+      expect(notifications, 0);
+    });
+
+    test('dynamically updates remote/local throttling limits when workspace switches between local and SSH IdeHostFiles', () {
+      final localWs = IdeWorkspace(
+        testRoot,
+        files: TreeFiles({inRoot('a.dart'): '// TODO: local\n'}),
+      );
+      final remoteWs = IdeWorkspace(
+        '/remote/repo',
+        files: _FakeRemoteHostFiles({
+          '/remote/repo/a.dart': '// TODO: remote\n',
+        }),
+      );
+      var currentWs = localWs;
+
+      final host = FakeWorkbenchHost();
+      final layout = LayoutService(host: host, layout: () => currentWs.layout)
+        ..attach(currentWs.layout);
+      final config = ConfigurationService(settings: () => null);
+      final storage = WorkbenchStorage();
+      final service = TodoTreeService(
+        host: host,
+        layout: layout,
+        config: config,
+        workspace: () => currentWs,
+        textSearch: () =>
+            (root, query) =>
+                Stream.value(const IdeTextSearchComplete(limitHit: false)),
+        storage: storage,
+      );
+      addTearDown(() {
+        service.dispose();
+        layout.dispose();
+        config.dispose();
+        localWs.dispose();
+        remoteWs.dispose();
+      });
+
+      // Initially local workspace limits.
+      expect(service.controller.maxVerifyFilesPerScan, 512);
+      expect(service.controller.maxWatchedFolders, 64);
+      expect(service.controller.maxConcurrentReads, 8);
+
+      // Switching to remote SSH IdeHostFiles tightens limits immediately.
+      currentWs = remoteWs;
+      service.workspaceChanged();
+      expect(service.controller.maxVerifyFilesPerScan, 48);
+      expect(service.controller.maxWatchedFolders, 16);
+      expect(service.controller.maxConcurrentReads, 4);
+
+      // Switching back to local restores local limits.
+      currentWs = localWs;
+      service.workspaceChanged();
+      expect(service.controller.maxVerifyFilesPerScan, 512);
+      expect(service.controller.maxWatchedFolders, 64);
+      expect(service.controller.maxConcurrentReads, 8);
+    });
   });
+
+  group('IdeTodoTreeView performance & TickerMode visibility', () {
+    testWidgets(
+      'stays idle while offstage/TickerMode(enabled: false) and cancels scan on hide',
+      (tester) async {
+        final firstStream = StreamController<Object>();
+        var firstCancelled = false;
+        firstStream.onCancel = () => firstCancelled = true;
+        var scans = 0;
+
+        final controller = TodoTreeController(
+          engine: (root, query) {
+            scans++;
+            return scans == 1
+                ? firstStream.stream
+                : Stream.value(const IdeTextSearchComplete(limitHit: false));
+          },
+        );
+        addTearDown(() async {
+          controller.dispose();
+          await firstStream.close();
+        });
+
+        Widget buildApp({required bool active}) => MaterialApp(
+          home: Scaffold(
+            body: TickerMode(
+              enabled: active,
+              child: SizedBox(
+                width: 320,
+                height: 500,
+                child: IdeTodoTreeView(
+                  controller: controller,
+                  root: '/repo',
+                  onOpen: (path, range, {required focusEditor}) async {},
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // Mounted offstage (e.g. user is on Chat): must not blind-scan.
+        await tester.pumpWidget(buildApp(active: false));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(scans, 0);
+        expect(controller.hasScanned, isFalse);
+
+        // Switching into IDE activates TickerMode -> starts scan.
+        await tester.pumpWidget(buildApp(active: true));
+        await tester.pump();
+        expect(scans, 1);
+        expect(controller.scanning, isTrue);
+
+        // Switching back to Chat disables TickerMode -> cancels in-flight scan.
+        await tester.pumpWidget(buildApp(active: false));
+        await tester.pump();
+        expect(firstCancelled, isTrue);
+        expect(controller.scanning, isFalse);
+      },
+    );
+
+    testWidgets(
+      'virtualizes 2,000 files / 10,000 todos smoothly with debounced typing filter',
+      (tester) async {
+        final controller = TodoTreeController(
+          maxResults: 12000,
+          engine: (root, query) => Stream.fromIterable([
+            for (var f = 0; f < 2000; f++)
+              IdeFileMatches(
+                '/repo/pkg_${f ~/ 50}/file_${f.toString().padLeft(4, '0')}.dart',
+                [
+                  for (var k = 0; k < 5; k++)
+                    IdeTextMatch(
+                      k * 10,
+                      0,
+                      7,
+                      '// TODO: item_${f.toString().padLeft(4, '0')}_$k',
+                    ),
+                ],
+              ),
+            const IdeTextSearchComplete(limitHit: false),
+          ]),
+        );
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 340,
+                height: 500,
+                child: IdeTodoTreeView(
+                  controller: controller,
+                  root: '/repo',
+                  onOpen: (path, range, {required focusEditor}) async {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(controller.totalCount, 10000);
+        expect(controller.rows.length, 12000);
+
+        // Only viewport rows + cacheExtent are built (nowhere near 12,000).
+        final listView = find.byType(ListView);
+        expect(listView, findsOneWidget);
+        expect(find.text('item_0000_0'), findsOneWidget);
+        expect(find.text('item_1999_4'), findsNothing);
+
+        // Smooth jump/drag deep into the 12,000-row virtualized list.
+        await tester.drag(listView, const Offset(0, -1500));
+        await tester.pumpAndSettle();
+        expect(find.text('item_0000_0'), findsNothing);
+
+        // Typing into filter is debounced on 10,000 items, then applies cleanly.
+        final filterInput = find.byType(EditableText).first;
+        await tester.enterText(filterInput, 'item_1999_4');
+        await tester.pump();
+        // Not applied synchronously before debounce window expires.
+        expect(controller.filter, isEmpty);
+
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(controller.filter, 'item_1999_4');
+        expect(controller.visibleItemCount, 1);
+        expect(
+          find.descendant(of: listView, matching: find.text('item_1999_4')),
+          findsOneWidget,
+        );
+
+        // Clearing filter applies immediately.
+        await tester.enterText(filterInput, '');
+        await tester.pump();
+        expect(controller.filter, isEmpty);
+        expect(controller.visibleItemCount, 10000);
+      },
+    );
+  });
+}
+
+class _FakeRemoteHostFiles extends TreeFiles implements IdeHostFiles {
+  _FakeRemoteHostFiles(super.contents);
+
+  @override
+  Future<Uint8List> readBytes(String path) async => Uint8List(0);
+
+  @override
+  Stream<void> watchDirectory(String directory) => const Stream.empty();
+
+  @override
+  Future<IdeFileListing> listProject(String root, {int limit = 50000}) async =>
+      IdeFileListing(contents.keys.toList());
+
+  @override
+  Stream<Object> searchText(String root, IdeTextQuery query) =>
+      Stream.value(const IdeTextSearchComplete(limitHit: false));
 }
