@@ -2700,7 +2700,9 @@ class ModelProxy {
     if (thinking) {
       outgoing['reasoning'] = {'effort': effort, 'summary': reasoningSummary};
     }
-    if (fast &&
+    if (fast && body['service_tier'] == 'ultrafast') {
+      outgoing['service_tier'] = 'ultrafast';
+    } else if (fast &&
         !body.containsKey('service_tier') &&
         !body.containsKey('speed')) {
       outgoing['service_tier'] = 'priority';

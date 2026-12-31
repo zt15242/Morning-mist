@@ -3121,8 +3121,7 @@ void main() {
     expect(tester.widget<MarkdownEditor>(preview).readOnly, isTrue);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
-  testWidgets('a markdown file\'s changes, the text before not known, show '
-      'it rendered as it is', (tester) async {
+  testWidgets('Markdown changes without a base open in source view and can be previewed', (tester) async {
     _bigWindow(tester);
     await tester.pumpWidget(
       _app(
@@ -3132,6 +3131,10 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle();
+    expect(find.byType(MarkdownEditor), findsNothing);
+    expect(find.byType(IdeCodeDiff), findsNothing);
+    await tester.tap(find.text('Preview'));
     await tester.pumpAndSettle();
     final preview = find.byType(MarkdownEditor);
     expect(preview, findsOneWidget);
@@ -3143,9 +3146,7 @@ void main() {
     expect(find.byType(MarkdownEditor), findsNothing);
   });
 
-  testWidgets('a markdown file\'s changes (Git\'s) show it rendered as it is '
-      'after them, the changes a click away; a deleted one\'s, the '
-      'changes', (tester) async {
+  testWidgets('Git Markdown changes open as a diff with preview unless deleted', (tester) async {
     _bigWindow(tester);
     await tester.pumpWidget(
       _app(
@@ -3160,6 +3161,10 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle();
+    expect(find.byType(MarkdownEditor), findsNothing);
+    expect(find.byType(IdeCodeDiff), findsOneWidget);
+    await tester.tap(find.text('Preview'));
     await tester.pumpAndSettle();
     final preview = find.byType(MarkdownEditor);
     expect(preview, findsOneWidget);

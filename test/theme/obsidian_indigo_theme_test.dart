@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/rendering.dart'
     show RenderCustomPaint, RenderRepaintBoundary, ShaderMaskLayer;
 
+import 'package:baocode/channel/channel_setup.dart' show ChannelSetup;
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart'
     show ChatSession, ComposerMessage, ModelSettingChoice;
@@ -643,7 +644,11 @@ void main() {
       await tester.pumpAndSettle();
 
       // Switch to Models section via the optical nav item.
-      await tester.tap(find.text('模型'));
+      final labels = AppLocalizationsZh();
+      final section = ChannelSetup.channelBuild
+          ? labels.channelAccountTitle
+          : labels.settingsSectionModels;
+      await tester.tap(find.text(section));
       await tester.pumpAndSettle();
       expect(find.byType(ModelsSettingsPage), findsOneWidget);
 

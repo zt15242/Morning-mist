@@ -1721,7 +1721,14 @@ void main() {
         'uuid': 'u1',
         'message': {'role': 'user', 'content': 'run checks'},
       });
-      await Future<void>.delayed(const Duration(milliseconds: 40));
+      // Desktop MCP registration may complete after the first event-loop turns.
+      for (
+        var i = 0;
+        i < 200 && !emitted.any((m) => m['type'] == 'assistant');
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
       expect(process1Starts, 1);
       expect(process1.activeInstances, 1);
 

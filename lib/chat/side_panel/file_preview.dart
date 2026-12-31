@@ -877,21 +877,6 @@ class _FilePreviewState extends State<FilePreview> {
                 ),
               ),
             ),
-            if (!_media &&
-                widget.language &&
-                _loaded != null &&
-                _loaded is! _Failed)
-              _TextButton(
-                label: TextEncodings.labelShortOf(_edit?.encoding ?? _encoding),
-                tooltip: l10n.wbSelectEncoding,
-                onPressed: () => _openEncodingPicker(context),
-              ),
-            if (!_media && widget.language)
-              _TextButton(
-                label: IdeLanguageNames.forPath(path),
-                tooltip: l10n.languageModeChange,
-                onPressed: () => unawaited(changeLanguageMode(context, path)),
-              ),
             if (_isMarkdown && _markdown != null)
               _TextButton(
                 label: _source
@@ -1836,19 +1821,14 @@ class _LineRowPulsePainter extends CustomPainter {
 /// A button in the bar named by its [label] (e.g. a markdown file's
 /// Source or Preview toggle).
 class _TextButton extends StatelessWidget {
-  const _TextButton({
-    required this.label,
-    required this.onPressed,
-    this.tooltip,
-  });
+  const _TextButton({required this.label, required this.onPressed});
 
   final String label;
-  final String? tooltip;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
-    final button = HoverBuilder(
+    return HoverBuilder(
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -1868,10 +1848,6 @@ class _TextButton extends StatelessWidget {
         ),
       ),
     );
-    if (tooltip case final message?) {
-      return IdeHover(message: message, child: button);
-    }
-    return button;
   }
 }
 
