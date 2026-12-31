@@ -246,6 +246,14 @@ class _PluginPromptFormModalState extends State<PluginPromptFormModal> {
     return '$value';
   }
 
+  Iterable<PluginPromptFormField> get _visibleFields =>
+      widget.request.visibleFields({
+        ..._boolValues,
+        ..._enumValues,
+        for (final entry in _textControllers.entries)
+          entry.key: entry.value.text,
+      });
+
   String? _validateField(
     PluginPromptFormField field,
     AppLocalizations l10n,
@@ -318,7 +326,7 @@ class _PluginPromptFormModalState extends State<PluginPromptFormModal> {
         Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
 
     String? firstInvalidKey;
-    for (final field in widget.request.fields) {
+    for (final field in _visibleFields) {
       final error = _validateField(field, l10n, locale, force: true);
       if (error != null) {
         firstInvalidKey ??= field.key;
@@ -340,7 +348,7 @@ class _PluginPromptFormModalState extends State<PluginPromptFormModal> {
     }
 
     final result = <String, Object?>{};
-    for (final field in widget.request.fields) {
+    for (final field in _visibleFields) {
       switch (field.type) {
         case PluginPromptFormFieldType.string:
           result[field.key] = _textControllers[field.key]?.text ?? '';
@@ -429,7 +437,7 @@ class _PluginPromptFormModalState extends State<PluginPromptFormModal> {
                 ],
                 SettingsCard(
                   children: [
-                    for (final field in request.fields)
+                    for (final field in _visibleFields)
                       KeyedSubtree(
                         key: _fieldKeys[field.key],
                         child: _buildFieldRow(context, field, l10n, locale),
@@ -642,7 +650,7 @@ class _PluginPromptFormModalState extends State<PluginPromptFormModal> {
         } else {
           final shown = selected != null
               ? labels[selected]!
-              : l10n.pluginsConfigSelectPlaceholder;
+              : placeholder ?? l10n.pluginsConfigSelectPlaceholder;
           control = SettingsDropdown(
             current: shown,
             semanticLabel: '$label: $shown',

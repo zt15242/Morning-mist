@@ -262,9 +262,10 @@ function sanitizePromptFormOptions(opts: PromptFormOptions): {
   if (opts.message !== undefined && !isValidLocalizedText(opts.message)) {
     throw new Error('promptForm "message" must be a string or locale map');
   }
+  const confirmLabel = opts.confirmLabel ?? opts.submitLabel;
   if (
-    opts.confirmLabel !== undefined &&
-    !isValidLocalizedText(opts.confirmLabel)
+    confirmLabel !== undefined &&
+    !isValidLocalizedText(confirmLabel)
   ) {
     throw new Error('promptForm "confirmLabel" must be a string or locale map');
   }
@@ -318,7 +319,8 @@ function sanitizePromptFormOptions(opts: PromptFormOptions): {
       );
     }
 
-    const type = f.type;
+    const type = f.type === undefined || f.type === "text" ? "string"
+      : f.type === "select" ? "enum" : f.type;
     switch (type) {
       case "string": {
         if (
@@ -431,6 +433,9 @@ function sanitizePromptFormOptions(opts: PromptFormOptions): {
         break;
       }
       case "enum": {
+        if (f.placeholder !== undefined && !isValidLocalizedText(f.placeholder)) {
+          throw new Error(`Invalid promptForm placeholder for "${key}"`);
+        }
         if (!Array.isArray(f.options) || f.options.length === 0) {
           throw new Error(
             `promptForm enum field "${key}" requires a non-empty "options" array`,
@@ -475,6 +480,7 @@ function sanitizePromptFormOptions(opts: PromptFormOptions): {
             type: "enum",
             label: f.label,
             description: f.description,
+            placeholder: f.placeholder,
             options,
             defaultValue: f.defaultValue,
             required: f.required === true ? true : undefined,
@@ -487,6 +493,19 @@ function sanitizePromptFormOptions(opts: PromptFormOptions): {
           `promptForm field "${key}" has unsupported type "${String(type)}"`,
         );
     }
+    if (f.showWhen !== undefined) {
+      if (!Array.isArray(f.showWhen)) throw new Error("promptForm showWhen must be an array");
+      sanitizedFields[i].showWhen = f.showWhen.map((condition) => {
+        const { key: dependency, anyOf } = condition ?? {};
+        if (typeof dependency !== "string" || !dependency.trim() ||
+            FORBIDDEN_PROMPT_FORM_KEYS.has(dependency) ||
+            !Array.isArray(anyOf) || !anyOf.length ||
+            !anyOf.every((v: unknown) => typeof v === "string")) {
+          throw new Error(`Invalid promptForm showWhen for "${key}"`);
+        }
+        return { key: dependency, anyOf };
+      });
+    }
   }
 
   return {
@@ -494,7 +513,7 @@ function sanitizePromptFormOptions(opts: PromptFormOptions): {
       title: opts.title,
       message: opts.message,
       fields: sanitizedFields,
-      confirmLabel: opts.confirmLabel,
+      confirmLabel,
       cancelLabel: opts.cancelLabel,
     }),
     fields: sanitizedFields,
@@ -1067,6 +1086,9 @@ async function main(): Promise<void> {
     },
     async promptForm(opts: PromptFormOptions): Promise<PromptFormValues | null> {
       const { payload, fields } = sanitizePromptFormOptions(opts);
+      const optionalSelects = opts.fields
+        .filter((field) => field.type === "select" && !field.required)
+        .map((field) => field.key);
       const result = await requestHost(
         "host/promptForm",
         payload,
@@ -1102,6 +1124,20 @@ async function main(): Promise<void> {
           out[field.key] = val;
         }
       }
+      for (const key of optionalSelects) out[key] ??= "";
+      if (!fields.some((field) => field.showWhen?.length)) return out;
+      // Resolve in dependency order. Cycles and unknown dependencies stay hidden.
+      const visible = new Set<string>();
+      let previousSize;
+      do {
+        previousSize = visible.size;
+        for (const field of fields) {
+          if (field.showWhen?.every(({ key, anyOf }) =>
+            visible.has(key) && anyOf.includes(String(out[key] ?? ""))
+          ) ?? true) visible.add(field.key);
+        }
+      } while (visible.size !== previousSize);
+      for (const key of Object.keys(out)) if (!visible.has(key)) delete out[key];
       return out;
     },
     async downloadAsset(

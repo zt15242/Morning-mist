@@ -1138,21 +1138,36 @@ export interface PromptFormEnumField {
   type: "enum";
   label: LocalizedText;
   description?: LocalizedText;
+  placeholder?: LocalizedText;
   options: PromptFormEnumOption[];
   defaultValue?: string;
   required?: boolean;
 }
 
-export type PromptFormField =
+export interface PromptFormCondition {
+  key: string;
+  anyOf: string[];
+}
+
+export type PromptFormField = (
+  | (Omit<PromptFormStringField, "type"> & {
+      type?: "text" | "select";
+      options?: PromptFormEnumOption[];
+    })
   | PromptFormStringField
   | PromptFormNumberField
   | PromptFormBooleanField
-  | PromptFormEnumField;
+  | PromptFormEnumField
+) & {
+  /** All referenced fields must be visible and match. */
+  showWhen?: PromptFormCondition[];
+};
 
 export interface PromptFormOptions {
   title: LocalizedText;
   message?: LocalizedText;
   fields: PromptFormField[];
+  submitLabel?: LocalizedText;
   confirmLabel?: LocalizedText;
   cancelLabel?: LocalizedText;
 }

@@ -1453,10 +1453,10 @@ enum PluginPromptFormFieldType {
   final String jsonName;
 
   static PluginPromptFormFieldType? parse(Object? raw) => switch (raw) {
-    'string' => PluginPromptFormFieldType.string,
+    null || 'text' || 'string' => PluginPromptFormFieldType.string,
     'number' => PluginPromptFormFieldType.number,
     'boolean' => PluginPromptFormFieldType.boolean,
-    'enum' => PluginPromptFormFieldType.enumeration,
+    'select' || 'enum' => PluginPromptFormFieldType.enumeration,
     _ => null,
   };
 }
@@ -1497,12 +1497,45 @@ class PluginPromptFormOption {
   int get hashCode => Object.hash(value, label);
 }
 
+@immutable
+class PluginPromptFormCondition {
+  const PluginPromptFormCondition({required this.key, required this.anyOf});
+
+  factory PluginPromptFormCondition.parse(Object? raw) {
+    if (raw case {'key': String key, 'anyOf': List values}
+        when key.trim().isNotEmpty &&
+            values.isNotEmpty &&
+            values.every((v) => v is String)) {
+      return PluginPromptFormCondition(
+        key: key,
+        anyOf: List<String>.unmodifiable(values),
+      );
+    }
+    throw const FormatException('Invalid host/promptForm showWhen condition.');
+  }
+
+  final String key;
+  final List<String> anyOf;
+
+  Map<String, Object?> toJson() => {'key': key, 'anyOf': anyOf};
+
+  @override
+  bool operator ==(Object other) =>
+      other is PluginPromptFormCondition &&
+      other.key == key &&
+      listEquals(other.anyOf, anyOf);
+
+  @override
+  int get hashCode => Object.hash(key, Object.hashAll(anyOf));
+}
+
 /// One field definition inside a [PluginPromptFormRequest].
 @immutable
 class PluginPromptFormField {
   const PluginPromptFormField({
     required this.key,
-    required this.type,
+    this.type = PluginPromptFormFieldType.string,
+    this.showWhen = const [],
     required this.label,
     this.description,
     this.placeholder,
@@ -1553,6 +1586,13 @@ class PluginPromptFormField {
     final placeholder = LocalizedText.parseOptional(json['placeholder']);
     final required = json['required'] == true;
 
+    final conditions = json['showWhen'] ?? const [];
+    if (conditions is! List) {
+      throw const FormatException('host/promptForm showWhen must be a list.');
+    }
+    final showWhen = List<PluginPromptFormCondition>.unmodifiable(
+      conditions.map(PluginPromptFormCondition.parse),
+    );
     switch (type) {
       case PluginPromptFormFieldType.string:
         final rawDefault = json['defaultValue'];
@@ -1566,6 +1606,7 @@ class PluginPromptFormField {
         return PluginPromptFormField(
           key: rawKey,
           type: type,
+          showWhen: showWhen,
           label: label,
           description: description,
           placeholder: placeholder,
@@ -1597,6 +1638,7 @@ class PluginPromptFormField {
         return PluginPromptFormField(
           key: rawKey,
           type: type,
+          showWhen: showWhen,
           label: label,
           description: description,
           placeholder: placeholder,
@@ -1617,6 +1659,7 @@ class PluginPromptFormField {
         return PluginPromptFormField(
           key: rawKey,
           type: type,
+          showWhen: showWhen,
           label: label,
           description: description,
           defaultValue: rawDefault as bool?,
@@ -1654,8 +1697,10 @@ class PluginPromptFormField {
         return PluginPromptFormField(
           key: rawKey,
           type: type,
+          showWhen: showWhen,
           label: label,
           description: description,
+          placeholder: placeholder,
           defaultValue: rawDefault as String?,
           required: required,
           options: List.unmodifiable(options),
@@ -1663,6 +1708,7 @@ class PluginPromptFormField {
     }
   }
 
+  final List<PluginPromptFormCondition> showWhen;
   final String key;
   final PluginPromptFormFieldType type;
   final LocalizedText label;
@@ -1680,6 +1726,7 @@ class PluginPromptFormField {
   Map<String, Object?> toJson() => {
     'key': key,
     'type': type.jsonName,
+    if (showWhen.isNotEmpty) 'showWhen': [for (final c in showWhen) c.toJson()],
     'label': label.toJson(),
     if (description case final d?) 'description': d.toJson(),
     if (placeholder case final p?) 'placeholder': p.toJson(),
@@ -1697,6 +1744,7 @@ class PluginPromptFormField {
   bool operator ==(Object other) =>
       other is PluginPromptFormField &&
       other.key == key &&
+      listEquals(other.showWhen, showWhen) &&
       other.type == type &&
       other.label == label &&
       other.description == description &&
@@ -1725,6 +1773,7 @@ class PluginPromptFormField {
     max,
     integer,
     Object.hashAll(options),
+    Object.hashAll(showWhen),
   );
 }
 
@@ -1777,7 +1826,9 @@ class PluginPromptFormRequest {
       title: title,
       message: LocalizedText.parseOptional(json['message']),
       fields: List.unmodifiable(fields),
-      confirmLabel: LocalizedText.parseOptional(json['confirmLabel']),
+      confirmLabel: LocalizedText.parseOptional(
+        json['confirmLabel'] ?? json['submitLabel'],
+      ),
       cancelLabel: LocalizedText.parseOptional(json['cancelLabel']),
     );
   }
@@ -1787,6 +1838,25 @@ class PluginPromptFormRequest {
   final List<PluginPromptFormField> fields;
   final LocalizedText? confirmLabel;
   final LocalizedText? cancelLabel;
+
+  Iterable<PluginPromptFormField> visibleFields(Map<String, Object?> values) {
+    if (fields.every((field) => field.showWhen.isEmpty)) return fields;
+    final visible = <String>{};
+    int previousSize;
+    do {
+      previousSize = visible.length;
+      for (final field in fields) {
+        if (field.showWhen.every(
+          (c) =>
+              visible.contains(c.key) &&
+              c.anyOf.contains(values[c.key]?.toString() ?? ''),
+        )) {
+          visible.add(field.key);
+        }
+      }
+    } while (visible.length != previousSize);
+    return fields.where((field) => visible.contains(field.key));
+  }
 
   Map<String, Object?> toJson() => {
     'title': title.toJson(),

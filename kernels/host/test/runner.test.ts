@@ -1580,6 +1580,49 @@ describe("kernels/host runner", () => {
     expect(await harness.proc.exited).toBe(0);
   });
 
+  test("legacy promptForm normalizes fields and omits hidden secrets", async () => {
+    const dir = makeTempDir();
+    writeFileSync(join(dir, "index.ts"), `
+      export default {
+        async runAction(ctx) {
+          const values = await ctx.promptForm({
+            title: "Login", submitLabel: "Connect", fields: [
+              { key: "mode", label: "Mode", type: "select", options: [
+                { value: "auto", label: "Auto" }, { value: "manual", label: "Manual" }
+              ] },
+              { key: "name", label: "Name" },
+              { key: "region", label: "Region", type: "select", placeholder: "Pick",
+                options: [{ value: "local", label: "Local" }] },
+              { key: "token", label: "Token", type: "text", secret: true,
+                showWhen: [{ key: "mode", anyOf: ["manual"] }] }
+            ]
+          });
+          if (values?.name !== "abc" || values.region !== "" || "token" in values) throw Error("bad values");
+          return { ok: true };
+        },
+        createSession() { return { send() {} }; },
+      };`);
+    let payload: unknown;
+    const harness = new RunnerHarness({
+      pluginDir: dir, entry: "./index.ts", sdkPath: SDK_TS, acpPath: ACP_TS,
+      onHostRequest(method, params) {
+        if (method !== "host/promptForm") return {};
+        payload = params;
+        return { values: { mode: "auto", name: "abc", token: "hidden" } };
+      },
+    });
+    await harness.request("initialize", { protocolVersion: 2 });
+    await harness.request("plugin/action", { actionId: "connect" });
+    await harness.request("shutdown");
+    expect(await harness.proc.exited).toBe(0);
+    expect(payload).toMatchObject({
+      confirmLabel: "Connect", fields: [
+        { type: "enum" }, { type: "string" }, { type: "enum", placeholder: "Pick" },
+        { type: "string", secret: true, showWhen: [{ key: "mode", anyOf: ["manual"] }] },
+      ],
+    });
+  });
+
   test("network proxy forwards scoped actions and lease IDs", async () => {
     const dir = makeTempDir();
     writeFileSync(join(dir, "index.ts"), `

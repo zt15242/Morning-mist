@@ -107,6 +107,7 @@ export type {
   PromptFormBooleanField,
   PromptFormEnumField,
   PromptFormEnumOption,
+  PromptFormCondition,
   PromptFormField,
   PromptFormNumberField,
   PromptFormOptions,

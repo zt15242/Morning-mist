@@ -344,6 +344,7 @@ export default {
 ```
 
 If an action needs a native form, check whether `ctx.promptForm` is a function before calling it. The form returns values keyed by field ID, or `null` if cancelled. On hosts without the method, use `ctx.promptInput` for simpler input or explain that the action requires a newer host.
+Legacy forms can omit `type` for text or use `text`, `select` and `submitLabel`. All `showWhen: [{ key, anyOf }]` conditions must match visible fields. Hidden fields are excluded from validation and submission.
 
 ## Key `SessionEmitter` Methods & SDK Helpers
 

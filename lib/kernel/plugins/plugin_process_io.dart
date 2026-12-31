@@ -509,6 +509,7 @@ class PluginProcess {
       final result = await peer
           .request('initialize', {
             'protocolVersion': protocolVersion,
+            if (_onPromptForm != null) 'hostCapabilities': {'promptForm': true},
             'appVersion': _appVersion,
             'platform': resolvedHostInfo.platform,
             'arch': resolvedHostInfo.arch,
@@ -1489,7 +1490,7 @@ class PluginProcess {
     Map<String, Object?> raw,
   ) {
     final sanitized = <String, Object?>{};
-    for (final field in request.fields) {
+    for (final field in request.visibleFields(raw)) {
       if (!raw.containsKey(field.key)) continue;
       final value = raw[field.key];
       switch (field.type) {

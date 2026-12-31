@@ -1,4 +1,5 @@
 import 'dart:convert';
+
 import 'package:baocode/settings/pages/settings_dropdown.dart';
 import 'package:baocode/customize/plugin_prompt_dialog.dart';
 import 'package:baocode/ide/ide_button.dart';
@@ -302,6 +303,68 @@ void main() {
       expect(find.byType(AlertDialog), findsNothing);
     });
   });
+
+  testWidgets(
+    'legacy form hides required secrets when either condition stops matching',
+    (tester) async {
+      tester.view.physicalSize = const Size(960, 820);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final context = await _pumpHost(tester, locale: const Locale('en'));
+      final request = PluginPromptFormRequest.fromJson({
+        'title': 'Login',
+        'submitLabel': 'Connect',
+        'fields': [
+          {
+            'key': 'mode',
+            'type': 'select',
+            'label': 'Mode',
+            'defaultValue': 'manual',
+            'options': [
+              {'value': 'auto', 'label': 'Auto'},
+              {'value': 'manual', 'label': 'Manual'},
+            ],
+          },
+          {'key': 'name', 'label': 'Name'},
+          {
+            'key': 'token',
+            'type': 'text',
+            'label': 'Token',
+            'secret': true,
+            'required': true,
+            'showWhen': [
+              {
+                'key': 'mode',
+                'anyOf': ['manual'],
+              },
+              {
+                'key': 'name',
+                'anyOf': ['abc'],
+              },
+            ],
+          },
+        ],
+      });
+      final future = showPluginPromptFormDialog(context, request);
+      await tester.pumpAndSettle();
+      final inputs = find.byType(EditableText);
+      expect(inputs, findsOneWidget);
+      await tester.enterText(inputs.first, 'abc');
+      await tester.pumpAndSettle();
+      expect(inputs, findsNWidgets(2));
+      expect(tester.widget<EditableText>(inputs.last).obscureText, isTrue);
+      await tester.tap(find.text('Connect'));
+      await tester.pumpAndSettle();
+      expect(inputs, findsNWidgets(2));
+      await tester.enterText(inputs.last, 'hidden');
+      await tester.tap(find.text('Auto'));
+      await tester.pumpAndSettle();
+      expect(inputs, findsOneWidget);
+      await tester.tap(find.text('Connect'));
+      await tester.pumpAndSettle();
+      expect(await future, {'mode': 'auto', 'name': 'abc'});
+    },
+  );
 
   group('showPluginPromptFormDialog', () {
     testWidgets(
