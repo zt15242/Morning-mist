@@ -221,7 +221,6 @@ class AgentLoop {
       } on MissingCredentials {
         return _failed(MissingCredentials.message);
       }
-      compactedForLength = false;
       if (answer.stopReason == 'refusal') {
         return _failed(
           _describeRefusal(answer),
@@ -231,12 +230,31 @@ class AgentLoop {
         );
       }
       if (answer.stopReason == 'model_context_window_exceeded') {
+        if (isMain && !compactedForLength) {
+          final compaction = Compaction(session);
+          if (compaction.autoEnabled) {
+            compactedForLength = true;
+            try {
+              if (await compaction.compact(
+                store,
+                trigger: 'auto',
+                tooLong: true,
+                cancel: cancel,
+              )) {
+                continue;
+              }
+            } on Cancelled {
+              return _interrupted(during: false);
+            }
+          }
+        }
         return _failed(
           _describeContextWindowExceeded(answer),
           stopReason: 'model_context_window_exceeded',
           requestId: answer.requestId,
         );
       }
+      compactedForLength = false;
       final calls = [
         for (final block in answer.blocks)
           if (block['type'] == 'tool_use')
@@ -400,7 +418,7 @@ class AgentLoop {
           }
         case ThinkingStyle.none:
           // A provider's model: only what the user turned on.
-          if (!info.known && thinkingOn == true) {
+          if (!info.known && thinkingOn == true && maxTokens > 1024) {
             out['thinking'] = {
               'type': 'enabled',
               'budget_tokens': (maxTokens ~/ 2).clamp(1024, 16000),
@@ -521,30 +539,32 @@ class AgentLoop {
     }
   }
 
-  /// Tells the model of plan mode with the last message. Added after the
-  /// cache is marked: the reminder is gone from it next turn, and a cache
-  /// ending on it would never be read.
+  /// Tells the model of plan mode (or that it just left plan mode) with the
+  /// last message. Added after the cache is marked: the reminder is gone from
+  /// it next turn, and a cache ending on it would never be read.
   void _addPlanReminder(List<Map<String, Object?>> conversation) {
-    if (conversation.isEmpty) return;
-    if (isMain && session.permissionMode == 'plan') {
-      final last = conversation.last;
-      if (last['role'] != 'assistant') {
-        final path = session.planFilePath;
-        conversation[conversation.length - 1] = {
-          ...last,
-          'content': [
-            ..._asBlocks(last['content']),
-            {
-              'type': 'text',
-              'text': planModeReminder(
-                planFile: path,
-                exists: session.planExists,
-              ),
-            },
-          ],
-        };
-      }
+    if (conversation.isEmpty || !isMain) return;
+    final last = conversation.last;
+    if (last['role'] == 'assistant') return;
+    final String? reminder;
+    if (session.permissionMode == 'plan') {
+      reminder = planModeReminder(
+        planFile: session.planFilePath,
+        exists: session.planExists,
+      );
+    } else if (session.wasInPlan) {
+      reminder = planExitedReminder(session.planFilePath);
+    } else {
+      reminder = null;
     }
+    if (reminder == null) return;
+    conversation[conversation.length - 1] = {
+      ...last,
+      'content': [
+        ..._asBlocks(last['content']),
+        {'type': 'text', 'text': reminder},
+      ],
+    };
   }
 
   static List<Map<String, Object?>> _asBlocks(Object? content) =>
@@ -585,9 +605,13 @@ class AgentLoop {
     var attempts = 0;
     while (true) {
       attempts++;
+      final injectPlanExited =
+          isMain && session.permissionMode != 'plan' && session.wasInPlan;
       final request = buildRequest();
       try {
-        return await _stream(request, cancel);
+        final answer = await _stream(request, cancel);
+        if (injectPlanExited) session.wasInPlan = false;
+        return answer;
       } on ApiError catch (error) {
         // A model the provider does not have (a subagent's `haiku`): the
         // session's own.
@@ -669,13 +693,16 @@ class AgentLoop {
     if (isMain) session.emitSystem('status', {'status': 'requesting'});
     final started = DateTime.now();
     var accumulator = MessageAccumulator();
-    final pending = <({
-      String uuid,
-      Map<String, Object?> entry,
-      Map<String, Object?> shownMessage,
-      bool isToolUse,
-      String? toolName,
-    })>[];
+    final pending =
+        <
+          ({
+            String uuid,
+            Map<String, Object?> entry,
+            Map<String, Object?> shownMessage,
+            bool isToolUse,
+            String? toolName,
+          })
+        >[];
     final blocks = <Map<String, Object?>>[];
 
     void abandonAttempt({bool keepNonTool = false}) {
@@ -700,10 +727,7 @@ class AgentLoop {
         if (isMain) {
           _emit({
             'type': 'tombstone',
-            'message': {
-              'uuid': item.uuid,
-              'message': item.shownMessage,
-            },
+            'message': {'uuid': item.uuid, 'message': item.shownMessage},
           });
         }
       }

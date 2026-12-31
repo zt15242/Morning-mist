@@ -82,6 +82,22 @@ void main() {
       expect(restored.configSchema.last.enumValues, const ['fast', 'accurate']);
     });
 
+    test(
+      'network proxy privilege is explicit and survives manifest caching',
+      () {
+        for (final flag in [null, false, 'true', true]) {
+          final parsed = KernelPluginManifest.parse(
+            validPkg(baocodeOverrides: {'providesNetworkProxy': flag}),
+          );
+          expect(parsed.providesNetworkProxy, flag == true);
+          expect(
+            KernelPluginManifest.fromJson(parsed.toJson()).providesNetworkProxy,
+            flag == true,
+          );
+        }
+      },
+    );
+
     test('chat panel tabs require explicit opt-in and survive JSON cache', () {
       final omitted = KernelPluginManifest.parse(validPkg());
       expect(omitted.chatPanel, isFalse);

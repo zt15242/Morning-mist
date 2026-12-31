@@ -21,6 +21,7 @@ import '../widgets/agent_step.dart' show AgentStep;
 import '../widgets/flip_switcher.dart';
 import '../widgets/hover_builder.dart';
 import '../widgets/pixel_loader.dart';
+import '../widgets/shimmer_text.dart';
 import 'change_tree.dart';
 import 'interaction_panel.dart';
 import 'panel_card.dart' show DockBar, DockRadius;
@@ -61,6 +62,7 @@ class ActivityStrip extends StatefulWidget {
     this.detailOf,
     this.handed = const [],
     this.onOpenHanded,
+    this.onStopHanded,
     this.onArchiveHanded,
     this.onArchiveManyHanded,
     this.onDeleteHanded,
@@ -77,6 +79,9 @@ class ActivityStrip extends StatefulWidget {
 
   /// Opens one of [handed].
   final ValueChanged<HandedConversation>? onOpenHanded;
+
+  /// Stops a running conversation in [handed].
+  final ValueChanged<HandedConversation>? onStopHanded;
 
   /// Archives one of [handed].
   final ValueChanged<HandedConversation>? onArchiveHanded;
@@ -406,6 +411,13 @@ class _ActivityStripState extends State<ActivityStrip> {
                                 final open? => () => open(conversation),
                                 null => null,
                               },
+                              onStop: switch (widget.onStopHanded) {
+                                final stop?
+                                    when conversation.status ==
+                                        HandedStatus.running =>
+                                  () => stop(conversation),
+                                _ => null,
+                              },
                               onArchive: switch (widget.onArchiveHanded) {
                                 final archive? => () => archive(conversation),
                                 null => null,
@@ -677,6 +689,11 @@ class _TaskRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final elapsed = DateTime.now().difference(task.startedAt);
     final l10n = context.l10n;
+    final model = switch (task.model?.trim()) {
+      final value? when value.isNotEmpty => value,
+      _ => null,
+    };
+    final modelInfo = model == null ? null : AgentStep.modelName(model);
     return _StripRow(
       onTap: onOpen,
       semanticLabel: onOpen == null
@@ -698,41 +715,60 @@ class _TaskRow extends StatelessWidget {
             builder: (context, constraints) => Row(
               children: [
                 Flexible(
-                  child: Text(
+                  child: ShimmerText(
                     task.description,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: AppColors.text,
-                      fontFamily: task.kind == KernelTaskKind.command
-                          ? AppFonts.mono
-                          : null,
-                      fontFamilyFallback: task.kind == KernelTaskKind.command
-                          ? AppFonts.monoFallbacks
-                          : null,
-                      fontSize: DockBar.fontSize,
-                    ),
+                    ellipsis: false,
+                    padding: EdgeInsets.zero,
+                    style: const TextStyle(fontSize: DockBar.fontSize),
                   ),
                 ),
-                if (detail case final detail?)
-                  // At most half of it, the description having the rest.
+                // At most half of it, the description having the rest.
+                if (model != null || detail != null)
                   ConstrainedBox(
                     constraints: BoxConstraints(
                       maxWidth: constraints.maxWidth / 2,
                     ),
                     child: Padding(
                       padding: const EdgeInsets.only(left: 6),
-                      child: FlipSwitcher(
-                        child: Text(
-                          '· $detail',
-                          key: ValueKey(detail),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: AppColors.textFaint,
-                            fontSize: DockBar.fontSize,
-                          ),
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (modelInfo case (:final label, :final upstream))
+                            // The model it runs on, faint: as the agent step
+                            // and handed row say theirs (see
+                            // [AgentStep.modelName]); the full id on hover.
+                            Flexible(
+                              child: IdeHover(
+                                message: [?upstream, model!].join(' · '),
+                                child: Text(
+                                  '· $label',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: AppColors.textFaint,
+                                    fontSize: DockBar.fontSize,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (model != null && detail != null)
+                            const SizedBox(width: 6),
+                          if (detail case final detail?)
+                            Flexible(
+                              child: FlipSwitcher(
+                                child: Text(
+                                  '· $detail',
+                                  key: ValueKey(detail),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: AppColors.textFaint,
+                                    fontSize: DockBar.fontSize,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),
@@ -852,16 +888,23 @@ class _HandedHeader extends StatelessWidget {
             builder: (context, constraints) => Row(
               children: [
                 Expanded(
-                  child: Text(
-                    l10n.stripHandedCount(handed.length),
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: AppColors.text,
-                      fontSize: DockBar.fontSize,
-                    ),
-                  ),
+                  child: running > 0 && waiting == 0
+                      ? ShimmerText(
+                          l10n.stripHandedCount(handed.length),
+                          ellipsis: false,
+                          padding: EdgeInsets.zero,
+                          style: const TextStyle(fontSize: DockBar.fontSize),
+                        )
+                      : Text(
+                          l10n.stripHandedCount(handed.length),
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: AppColors.text,
+                            fontSize: DockBar.fontSize,
+                          ),
+                        ),
                 ),
                 if (summary.isNotEmpty && constraints.maxWidth > 8) ...[
                   const SizedBox(width: 8),
@@ -900,16 +943,19 @@ class _HandedRow extends StatelessWidget {
     super.key,
     required this.conversation,
     this.onOpen,
+    this.onStop,
     this.onArchive,
     this.onDelete,
   });
 
   final HandedConversation conversation;
   final VoidCallback? onOpen;
+  final VoidCallback? onStop;
   final VoidCallback? onArchive;
   final VoidCallback? onDelete;
 
-  bool get _hasMenu => onOpen != null || onArchive != null || onDelete != null;
+  bool get _hasMenu =>
+      onOpen != null || onStop != null || onArchive != null || onDelete != null;
 
   void _showMenu(BuildContext context, Offset position) {
     final l10n = context.l10n;
@@ -921,6 +967,8 @@ class _HandedRow extends StatelessWidget {
           [
             if (onOpen case final open?)
               IdeMenuAction(l10n.chatOpenLink, onSelected: open),
+            if (onStop case final stop?)
+              IdeMenuAction(l10n.chatStop, onSelected: stop),
             if (onArchive case final archive?)
               IdeMenuAction(l10n.sidebarArchive, onSelected: archive),
           ],
@@ -938,6 +986,15 @@ class _HandedRow extends StatelessWidget {
     final l10n = context.l10n;
     final status = conversation.status;
     final waiting = status == HandedStatus.waiting;
+    final model = switch (conversation.model?.trim()) {
+      final value? when value.isNotEmpty => value,
+      _ => null,
+    };
+    final detail = switch (conversation.detail?.trim()) {
+      final value? when status == HandedStatus.running && value.isNotEmpty =>
+        value,
+      _ => null,
+    };
     return _StripRow(
       onTap: onOpen,
       onContextMenu: _hasMenu
@@ -968,61 +1025,142 @@ class _HandedRow extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         Expanded(
-          child: Row(
-            children: [
-              Flexible(
-                child: Text(
-                  conversation.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: AppColors.text,
-                    fontSize: DockBar.fontSize,
-                  ),
-                ),
-              ),
-              // The model it works on, faint: what the user follows.
-              if (conversation.model case final model?)
-                Flexible(
-                  child: Padding(
-                    padding: const EdgeInsets.only(left: 6),
-                    child: Text(
-                      '· $model',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: AppColors.textFaint,
-                        fontSize: DockBar.fontSize,
-                      ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final hasStop = !waiting && onStop != null;
+              final trailingReserve = hasStop
+                  ? (ThemeSurfaceStyle.current != null ? 26.0 : 22.0)
+                  : 0.0;
+              final bodyWidth = (constraints.maxWidth - trailingReserve).clamp(
+                0.0,
+                double.infinity,
+              );
+              final statusMaxWidth =
+                  (bodyWidth - 8).clamp(0.0, double.infinity) * 0.5;
+              return Row(
+                children: [
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, titleConstraints) {
+                        final noteMaxWidth = titleConstraints.maxWidth / 2;
+                        return Row(
+                          children: [
+                            Flexible(
+                              child: status == HandedStatus.running
+                                  ? ShimmerText(
+                                      conversation.title,
+                                      ellipsis: false,
+                                      padding: EdgeInsets.zero,
+                                      style: const TextStyle(
+                                        fontSize: DockBar.fontSize,
+                                      ),
+                                    )
+                                  : Text(
+                                      conversation.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: AppColors.text,
+                                        fontSize: DockBar.fontSize,
+                                      ),
+                                    ),
+                            ),
+                            // At most half of it, the title having the rest —
+                            // matching [_TaskRow].
+                            if ((model != null || detail != null) &&
+                                noteMaxWidth > 24)
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: noteMaxWidth,
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.only(left: 6),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      // The model it works on, faint: what the
+                                      // user follows.
+                                      if (model case final model?)
+                                        Flexible(
+                                          child: Text(
+                                            '· $model',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: AppColors.textFaint,
+                                              fontSize: DockBar.fontSize,
+                                            ),
+                                          ),
+                                        ),
+                                      if (model != null && detail != null)
+                                        const SizedBox(width: 6),
+                                      if (detail case final detail?)
+                                        Flexible(
+                                          child: FlipSwitcher(
+                                            child: Text(
+                                              '· $detail',
+                                              key: ValueKey(detail),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: AppColors.textFaint,
+                                                fontSize: DockBar.fontSize,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                          ],
+                        );
+                      },
                     ),
                   ),
-                ),
-            ],
+                  const SizedBox(width: 8),
+                  if (waiting && onOpen != null)
+                    SizedBox(
+                      height: 20,
+                      child: FittedBox(
+                        child: PanelButton(
+                          label: l10n.sessionAnswer,
+                          primary: true,
+                          pill: _StripShape.isPill(context),
+                          onTap: onOpen,
+                        ),
+                      ),
+                    )
+                  else ...[
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: statusMaxWidth),
+                      child: Text(
+                        l10n.sessionStatus(status.name),
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: status == HandedStatus.running
+                              ? AppColors.textMuted
+                              : AppColors.textFaint,
+                          fontSize: DockBar.fontSize,
+                        ),
+                      ),
+                    ),
+                    if (onStop case final stop?) ...[
+                      const SizedBox(width: 8),
+                      _IconAction(
+                        icon: Icons.stop_rounded,
+                        tooltip: l10n.chatStop,
+                        onTap: stop,
+                      ),
+                    ],
+                  ],
+                ],
+              );
+            },
           ),
         ),
-        const SizedBox(width: 8),
-        if (waiting && onOpen != null)
-          SizedBox(
-            height: 20,
-            child: FittedBox(
-              child: PanelButton(
-                label: l10n.sessionAnswer,
-                primary: true,
-                pill: _StripShape.isPill(context),
-                onTap: onOpen,
-              ),
-            ),
-          )
-        else
-          Text(
-            l10n.sessionStatus(status.name),
-            style: TextStyle(
-              color: status == HandedStatus.running
-                  ? AppColors.textMuted
-                  : AppColors.textFaint,
-              fontSize: DockBar.fontSize,
-            ),
-          ),
       ],
     );
   }
@@ -1111,14 +1249,13 @@ class _TasksHeader extends StatelessWidget {
           const SizedBox(width: 6),
         ],
         Expanded(
-          child: Text(
+          child: ShimmerText(
             agents
                 ? l10n.stripAgentsRunning(tasks.length)
                 : l10n.stripTasksRunning(tasks.length),
-            maxLines: 1,
-            softWrap: false,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: AppColors.text, fontSize: DockBar.fontSize),
+            ellipsis: false,
+            padding: EdgeInsets.zero,
+            style: const TextStyle(fontSize: DockBar.fontSize),
           ),
         ),
       ],

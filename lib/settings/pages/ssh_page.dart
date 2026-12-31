@@ -5,6 +5,7 @@ import 'package:bao_remote/client.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 
+import '../../channel/channel_setup.dart' show ChannelSetup;
 import '../../ide/ide_button.dart';
 import '../../ide/ide_dialog.dart';
 import '../../ide/ide_menu.dart';
@@ -26,14 +27,16 @@ import 'settings_widgets.dart';
 /// Settings → SSH Servers: the servers remote projects connect to, added,
 /// edited (the window's form: see [editSshServer]), connected to or
 /// disconnected from, and removed; those of `~/.ssh/config` listed as they
-/// are there; and whether each one's agents may act on this machine
-/// ([RemoteHostSettings.localAccess]).
+/// are there; whether each one offers its own Claude Code models
+/// ([RemoteHostSettings.showClaudeModels]); and whether each one's agents may
+/// act on this machine ([RemoteHostSettings.localAccess]).
 class SshSettingsPage extends StatefulWidget {
   const SshSettingsPage({
     super.key,
     this.workspace,
     this.settings,
     this.configHosts,
+    this.channelBuild = ChannelSetup.channelBuild,
   });
 
   /// The window's; none under test.
@@ -46,6 +49,10 @@ class SshSettingsPage extends StatefulWidget {
   /// The hosts of `~/.ssh/config`; [defaultRemoteConfigHosts] when not
   /// given.
   final Future<List<String>> Function()? configHosts;
+
+  /// Whether this is the channel build ([ChannelSetup.channelBuild]);
+  /// overridable under test.
+  final bool channelBuild;
 
   @override
   State<SshSettingsPage> createState() => _SshSettingsPageState();
@@ -78,6 +85,7 @@ class _SshSettingsPageState extends State<SshSettingsPage> {
       workspace,
       host: host,
       configHosts: _config,
+      channelBuild: widget.channelBuild,
     );
     if (result == null || !result.connect) return;
     final ssh = SshHosts.instance[result.host];
@@ -141,6 +149,9 @@ class _SshSettingsPageState extends State<SshSettingsPage> {
             if (workspace.sshServers.containsKey(host) ||
                 !_config.contains(host) && !RemoteLocation.isWsl(host))
               host,
+        ];
+        final hosts = [
+          ...{...servers, ..._config},
         ];
         final configFile = _configFile;
         return SettingsPage(
@@ -247,14 +258,39 @@ class _SshSettingsPageState extends State<SshSettingsPage> {
                   ),
                 ],
               ),
-            if ([
-                  ...{...servers, ..._config},
-                ]
-                case final hosts when hosts.isNotEmpty)
-              _localAccess(l10n, workspace, hosts),
+            if (!widget.channelBuild && hosts.isNotEmpty)
+              _remoteBuiltinModels(l10n, workspace, hosts),
+            if (hosts.isNotEmpty) _localAccess(l10n, workspace, hosts),
           ],
         );
       },
+    );
+  }
+
+  /// Whether each of [hosts] offers its own Claude Code models in the model
+  /// picker (on unless turned off).
+  static Widget _remoteBuiltinModels(
+    AppLocalizations l10n,
+    Workspace workspace,
+    List<String> hosts,
+  ) {
+    final settings = RemoteHostSettings.instance;
+    return SettingsGroup(
+      title: l10n.remoteBuiltinModels,
+      description: l10n.remoteBuiltinModelsDetail,
+      children: [
+        for (final host in hosts)
+          SettingsSwitchRow(
+            label: workspace.hostLabel(host),
+            description:
+                (workspace.sshServers[host]?.core ?? settings.core(host)) ==
+                    SshCore.builtin
+                ? l10n.remoteBuiltinModelsBuiltinCoreHint
+                : null,
+            value: settings.showClaudeModels(host),
+            onChanged: (on) => settings.setShowClaudeModels(host, on),
+          ),
+      ],
     );
   }
 

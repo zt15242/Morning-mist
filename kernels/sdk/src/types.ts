@@ -194,6 +194,8 @@ export interface PluginManifest {
   accounts?: PluginAccountsManifest;
   supportsRemote?: boolean;
   usesAppModels?: boolean;
+  /** Local HTTP proxy provider. Activation requires explicit user consent. */
+  providesNetworkProxy?: boolean;
 }
 
 // --- Attachments, Usage, Tasks, MCP -----------------------------------------
@@ -703,6 +705,8 @@ export type KernelEvent =
       account?: string | null;
       fromAccount?: string | null;
       name?: string | null;
+      /** True when the plugin invalidated its remote thread/session id and wants the host to reset sync pointers. */
+      resetThread?: boolean;
     }
   | {
       type: "compactionRecorded";
@@ -790,6 +794,7 @@ export interface SessionEmitter {
     account?: string | null;
     fromAccount?: string | null;
     name?: string | null;
+    resetThread?: boolean;
   }): void;
   compactionRecorded(info: {
     trigger?: "manual" | "auto";
@@ -1034,6 +1039,8 @@ export interface PluginStatusCard {
   progress?: { value?: number | null; label?: LocalizedText };
   actions?: PluginActionSpec[];
   banner?: PluginStatusBanner;
+  /** Read-only source rendered as selectable monospaced text. */
+  code?: string;
 }
 
 export interface PluginStatusPanel {
@@ -1070,28 +1077,84 @@ export interface PromptInputOptions {
   defaultValue?: string;
   secret?: boolean;
   confirmLabel?: LocalizedText;
+  /** When provided, the prompt returns a JSON object encoded as a string. */
+  fields?: Array<{
+    key: string;
+    label: LocalizedText;
+    hint?: LocalizedText;
+    defaultValue?: string;
+    options?: Record<string, LocalizedText>;
+    required?: boolean;
+    secret?: boolean;
+    fullWidth?: boolean;
+  }>;
+  cancelLabel?: LocalizedText;
 }
 
-export interface PromptFormField {
-  key: string;
+export type PromptFormValue = string | number | boolean;
+
+export type PromptFormValues = Record<string, PromptFormValue>;
+
+export interface PromptFormEnumOption {
+  value: string;
   label: LocalizedText;
-  /** Defaults to text. Select fields require options. */
-  type?: "text" | "select";
-  defaultValue?: string;
-  placeholder?: LocalizedText;
-  required?: boolean;
-  /** Obscure text input. */
-  secret?: boolean;
-  options?: Array<{ value: string; label: LocalizedText }>;
-  /** All conditions must match for this field to be visible. */
-  showWhen?: Array<{ key: string; anyOf: string[] }>;
 }
+
+export interface PromptFormStringField {
+  key: string;
+  type: "string";
+  label: LocalizedText;
+  description?: LocalizedText;
+  placeholder?: LocalizedText;
+  defaultValue?: string;
+  required?: boolean;
+  secret?: boolean;
+  multiline?: boolean;
+}
+
+export interface PromptFormNumberField {
+  key: string;
+  type: "number";
+  label: LocalizedText;
+  description?: LocalizedText;
+  placeholder?: LocalizedText;
+  defaultValue?: number;
+  required?: boolean;
+  min?: number;
+  max?: number;
+  integer?: boolean;
+}
+
+export interface PromptFormBooleanField {
+  key: string;
+  type: "boolean";
+  label: LocalizedText;
+  description?: LocalizedText;
+  defaultValue?: boolean;
+}
+
+export interface PromptFormEnumField {
+  key: string;
+  type: "enum";
+  label: LocalizedText;
+  description?: LocalizedText;
+  options: PromptFormEnumOption[];
+  defaultValue?: string;
+  required?: boolean;
+}
+
+export type PromptFormField =
+  | PromptFormStringField
+  | PromptFormNumberField
+  | PromptFormBooleanField
+  | PromptFormEnumField;
 
 export interface PromptFormOptions {
   title: LocalizedText;
   message?: LocalizedText;
-  submitLabel?: LocalizedText;
   fields: PromptFormField[];
+  confirmLabel?: LocalizedText;
+  cancelLabel?: LocalizedText;
 }
 
 export interface DownloadAssetOptions {
@@ -1141,7 +1204,6 @@ export interface InitializeParams {
   secrets: Record<string, string>;
   proxyEnv: Record<string, string>;
   hostInfo?: PluginHostInfo;
-  hostCapabilities?: { promptForm?: boolean };
 }
 
 // --- Host, Catalog, Session, Definition --------------------------------------
@@ -1152,6 +1214,52 @@ export interface ConfigUpdateEvent {
   config: Record<string, unknown>;
   secrets: Record<string, string>;
   proxyEnv: Record<string, string>;
+}
+
+export interface ModelProxyModelDetail {
+  id: string;
+  label?: string;
+  contextWindow?: number;
+  efforts?: string[];
+  images?: boolean;
+}
+
+export interface ModelProxyProvider {
+  id: string;
+  name: string;
+  protocol: string;
+  baseUrl: string;
+  models: string[];
+  modelDetails?: ModelProxyModelDetail[];
+  mainModel?: string | null;
+  connected?: boolean;
+}
+
+export interface ModelProxyDefault {
+  providerId: string;
+  model: string;
+  baseUrl: string;
+}
+
+export interface ModelProxyInfo {
+  baseUrl: string;
+  token: string;
+  default?: ModelProxyDefault;
+  providers: ModelProxyProvider[];
+}
+
+export interface NetworkProxyHost {
+  state(): Promise<{ active: boolean; ownedByCaller: boolean; nodeId?: string }>;
+  authorize(): Promise<{ code: string; expiresAt: string }>;
+  /** Serve GET /.well-known/morning-mist-proxy locally with 204 and
+   * X-Morning-Mist-Proof matching the random 32-byte lowercase hex proof. */
+  activate(input: {
+    port: number;
+    proof: string;
+    nodeId: string;
+    expiresAt: string;
+  }): Promise<{ leaseId: string }>;
+  deactivate(leaseId: string): Promise<void>;
 }
 
 export interface KernelHostContext {
@@ -1183,8 +1291,7 @@ export interface KernelHostContext {
   reportStatusUpdated(status: PluginStatusPanel): void;
   reportModelsUpdated(result: ModelListResult): void;
   promptInput(opts: PromptInputOptions): Promise<string | null>;
-  /** Available when the client has a form handler. Returns visible values, or null on cancel. */
-  promptForm?(opts: PromptFormOptions): Promise<Record<string, string> | null>;
+  promptForm(opts: PromptFormOptions): Promise<PromptFormValues | null>;
   downloadAsset(
     opts: DownloadAssetOptions,
   ): Promise<{ path: string; size?: number }>;
@@ -1192,6 +1299,8 @@ export interface KernelHostContext {
     remotePort: number,
   ): Promise<{ localPort: number; id: string }>;
   closeLoopback(id: string): Promise<void>;
+  networkProxy?: NetworkProxyHost;
+  modelProxy?(options?: { prompt?: boolean }): Promise<ModelProxyInfo | null>;
   readLocalCredentials(): Promise<Record<string, unknown> | null>;
   mcpCall(
     server: string,

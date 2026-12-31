@@ -9,10 +9,12 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:meta/meta.dart';
 
 import '../platform/process_isolate.dart';
+import '../platform/process_tree.dart';
 import '../protocol.dart';
 import '../rpc/resumable_channel.dart';
 import '../rpc/rpc_peer.dart';
 import 'remote_client.dart';
+import 'remote_transport.dart';
 import 'ssh_askpass.dart';
 
 export 'ssh_askpass.dart' show SshPrompt, SshPrompter;
@@ -208,6 +210,16 @@ abstract interface class DownloadableRemoteServerBinaries
   RemoteServerDownload? downloadFor(String platform);
 }
 
+/// Optional capability for [RemoteServerBinaries] that can report whether a
+/// verified build for [platform] is already available locally without network
+/// access, allowing [SshLauncher] to skip remote `curl`/`wget` probing.
+abstract interface class CachedRemoteServerBinaries
+    implements RemoteServerBinaries {
+  /// Returns true when a verified build for [platform] is already cached
+  /// locally and ready for immediate upload.
+  Future<bool> hasCached(String platform);
+}
+
 /// Starts processes, as [Process.start] does: replaced under test.
 typedef SshProcessStarter = Future<Process> Function(
   String executable,
@@ -220,7 +232,7 @@ typedef SshProcessStarter = Future<Process> Function(
 /// (cut, or silent: see [ResumableChannel]) is made again, again and again
 /// while it cannot be, [linked] false meanwhile; what was asked waits for
 /// it, and what runs there carries on. [done] once the session is gone.
-class SshConnection {
+class SshConnection implements RemoteTransportConnection {
   SshConnection._(this.target, this.client, _SessionKeeper keeper)
     : _keeper = keeper,
       _ended = keeper.close;
@@ -232,27 +244,38 @@ class SshConnection {
       _ended = ended ?? (() async {});
 
   final SshTarget target;
+
+  @override
+  String get host => target.text;
+
+  @override
   final RemoteClient client;
   final _SessionKeeper? _keeper;
   final Future<void> Function() _ended;
 
+  @override
   RemoteHello get hello => client.hello!;
 
   /// Completes once the session is gone: its server ended, or no longer
   /// there when connected again.
+  @override
   Future<void> get done => client.peer.done;
 
   /// Whether the connection is up.
+  @override
   bool get linked => _keeper?.channel.linked ?? !client.peer.isClosed;
 
   /// Whether connecting again stopped, for what would fail again alone (a
   /// refused password, cancelled: see [lastError]) until [retryNow].
+  @override
   bool get stalled => _keeper?.stalled ?? false;
 
   /// When the next attempt to connect again is, while not [linked].
+  @override
   DateTime? get retryAt => _keeper?.retryAt;
 
   /// Why the last attempt to connect again failed.
+  @override
   SshConnectException? get lastError => _keeper?.lastError;
 
   /// A fresh session opened over the same SSH connection when a reconnect
@@ -262,6 +285,7 @@ class SshConnection {
 
   /// Takes ownership of [replacement] so [close] on this ended connection will
   /// not close the adopted replacement.
+  @override
   SshConnection? takeReplacement() {
     final next = _keeper?.replacement;
     _keeper?.replacement = null;
@@ -269,13 +293,16 @@ class SshConnection {
   }
 
   /// Each change of [linked], [stalled] and [retryAt].
+  @override
   Stream<void> get changes => _keeper?.changes.stream ?? const Stream.empty();
 
   /// Connects again now, while not [linked]; completes once linked, or
   /// fails with why not (the session gone: [RpcClosed]).
+  @override
   Future<void> retryNow() => _keeper?.retryNow() ?? Future.value();
 
   /// The last lines `ssh` and the server said on stderr.
+  @override
   String get log => _keeper?.stderr.join('\n') ?? '';
 
   /// Active subscriber count on the underlying channel's `linkChanges`
@@ -286,6 +313,7 @@ class SshConnection {
       _keeper?.channel.debugLinkListenerCount ?? 0;
 
   /// Ends the server (and all it runs), then `ssh`.
+  @override
   Future<void> close() async {
     _keeper?.closing = true;
     if (linked) {
@@ -443,18 +471,27 @@ class _SessionKeeper {
   /// stderr lines to a replacement keeper when a session is reborn in place.
   void Function(_SessionKeeper) listenStderr(
     Process process,
-    List<String> said,
-  ) {
+    List<String> said, {
+    Completer<void>? done,
+  }) {
     var sink = this;
     process.stderr
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
-        .listen((line) {
-          said.add(line);
-          sink.stderr.add(line);
-          if (sink.stderr.length > 50) sink.stderr.removeAt(0);
-          if (said.length > 50) said.removeAt(0);
-        }, onError: (Object _) {});
+        .listen(
+          (line) {
+            said.add(line);
+            sink.stderr.add(line);
+            if (sink.stderr.length > 50) sink.stderr.removeAt(0);
+            if (said.length > 50) said.removeAt(0);
+          },
+          onError: (Object _) {
+            if (done != null && !done.isCompleted) done.complete();
+          },
+          onDone: () {
+            if (done != null && !done.isCompleted) done.complete();
+          },
+        );
     process.stdin.done.then<void>((_) {}, onError: (Object _) {});
     return (next) {
       sink = next;
@@ -884,7 +921,8 @@ class _SessionKeeper {
     _dialProcess = process;
     _dialAskpass = askpass;
     final said = <String>[];
-    final redirectStderr = listenStderr(process, said);
+    final stderrDone = Completer<void>();
+    final redirectStderr = listenStderr(process, said, done: stderrDone);
     final stream = _BootstrapStream(process.stdout);
 
     Future<void> cleanupDial({required bool kill}) async {
@@ -963,9 +1001,13 @@ class _SessionKeeper {
         final prompted = askpass?.prompted ?? false;
         _dialAskpass = null;
         await askpass?.close();
+        var timedOut = false;
         final rebornLine = await stream.nextLine().timeout(
           const Duration(seconds: 15),
-          onTimeout: () => null,
+          onTimeout: () {
+            timedOut = true;
+            return null;
+          },
         );
         if (closing || channel.isClosed) {
           await cleanupDial(kill: true);
@@ -1044,7 +1086,13 @@ class _SessionKeeper {
             return;
           }
         }
-        await cleanupDial(kill: true);
+        var exited = false;
+        if (!timedOut && rebornLine == null) {
+          exited = await Future.wait([process.exitCode, stderrDone.future])
+              .then((_) => true)
+              .timeout(const Duration(seconds: 2), onTimeout: () => false);
+        }
+        await cleanupDial(kill: !exited);
         _goneCause = SshLauncher.goneCause(said.join('\n'));
         channel.markGone();
         return;
@@ -1335,12 +1383,13 @@ class SshLauncher {
     this.silence = const Duration(seconds: 120),
     bool? useDynamicForward,
     this.allowLoopbackHttpDownload = false,
+    this.offlineOnly = false,
     this.onMuxError,
     this.onRedialSignedIn,
     this.onRedialFailed,
     this.requiresInteractiveAuth,
     this.log,
-  }) : _start = start ?? Process.start,
+  }) : _start = start ?? IsolateProcess.start,
        _usesRealProcess = start == null,
        _askpass = askpass ?? SshAskpass(),
        idleHeartbeat =
@@ -1409,6 +1458,11 @@ class SshLauncher {
   @visibleForTesting
   final bool allowLoopbackHttpDownload;
 
+  /// When true, skips remote `curl`/`wget` direct download probing and uploads
+  /// the server binary directly from local binaries or cache (for air-gapped or
+  /// intranet hosts).
+  final bool offlineOnly;
+
   /// Hard upper bound (200 MB) for direct remote server downloads so a bad or
   /// compromised origin cannot fill the remote `$HOME` directory.
   static const int _maxDirectDownloadBytes = 200 * 1024 * 1024;
@@ -1433,27 +1487,19 @@ class SshLauncher {
   /// of spawning a doomed `ssh` run that hammers the jump host.
   final bool Function(SshTarget target)? requiresInteractiveAuth;
 
-  /// Terminates [process] and, on Windows, its entire child process tree
-  /// (including `ProxyJump` child `ssh.exe` and `askpass` helpers) so
+  /// Terminates [process] and its entire child process tree (including
+  /// `ProxyJump` child `ssh` and `askpass` helpers) on all platforms so
   /// cancelled/deferred runs do not leave orphan jump-host processes retrying
   /// authentication in the background.
   void _killProcessTree(Process process) {
-    if (_usesRealProcess && Platform.isWindows) {
+    if (_usesRealProcess) {
       unawaited(
-        runCommandOnProcessIsolate('taskkill', [
-              '/PID',
-              '${process.pid}',
-              '/T',
-              '/F',
-            ], timeout: const Duration(seconds: 5))
-            .catchError((Object _) => ProcessResult(process.pid, 1, '', ''))
-            .whenComplete(() {
-              try {
-                process.kill();
-              } on Object {
-                // Already exited.
-              }
-            }),
+        stopProcessTree(
+          process.pid,
+          exited: process.exitCode.then<void>((_) {}),
+          timeout: const Duration(seconds: 2),
+          terminateJob: isolateProcessJobTerminator(process),
+        ),
       );
       return;
     }
@@ -1660,7 +1706,7 @@ class SshLauncher {
     final code = await process.exitCode.timeout(
       const Duration(seconds: 10),
       onTimeout: () {
-        process.kill();
+        _killProcessTree(process);
         return -1;
       },
     );
@@ -1918,7 +1964,7 @@ class SshLauncher {
   /// Starts `wsl.exe` running [command] in [distro]: nothing to sign in to.
   /// Its own messages in UTF-8 (`WSL_UTF8`), not UTF-16.
   Future<Process> _startWsl(String distro, String command) async {
-    if (!Platform.isWindows && _start == Process.start) {
+    if (!Platform.isWindows && _usesRealProcess) {
       throw const SshConnectException(
         SshFailure.unsupported,
         'WSL is only on Windows',
@@ -1957,14 +2003,24 @@ class SshLauncher {
   /// One-line POSIX `sh` command that resumes session [id], or starts a fresh
   /// session [nextId] over the same SSH connection if [id] is gone (exit
   /// [ResumableChannel.goneExitCode]), avoiding a second sign-in / OTP prompt.
+  /// When [serverPath] is missing or unexecutable (e.g. an ephemeral VM or
+  /// container was recreated), emits [ResumableChannel.goneLine] with
+  /// `cause=server_missing` so the client exits `--resume` and runs a full
+  /// bootstrap instead of looping.
   /// Contains no single quotes, backslashes, exclamation marks or newlines.
   String resumeCommand(String id, String nextId, {bool tcp = false}) {
     final resume = sessionCommand(id, resume: true, tcp: tcp);
     final fresh = sessionCommand(nextId, tcp: tcp);
-    return "sh -c '$resume; "
-        'if [ \$? -eq ${ResumableChannel.goneExitCode} ]; then '
+    const missing =
+        'echo ${ResumableChannel.goneLine}; '
+        'echo "baocode-server: session gone (cause=server_missing)" >&2; '
+        'exit ${ResumableChannel.goneExitCode}';
+    return "sh -c 'if [ -x $serverPath ]; then $resume; rc=\$?; "
+        'if [ \$rc -eq ${ResumableChannel.goneExitCode} ]; then '
         'echo BAOCODE-REBORN $nextId; exec $fresh; '
-        "fi'";
+        'elif [ \$rc -eq 126 ] || [ \$rc -eq 127 ]; then $missing; '
+        'else exit \$rc; fi; '
+        "else $missing; fi'";
   }
 
   /// One-line POSIX `sh` command that probes the host, installs the server
@@ -2699,7 +2755,22 @@ exit 2
       var installMethod = 'none';
       if (state == 'BAOCODE-NEED') {
         var installedByDownload = false;
-        final download = hasGzip && binaries is DownloadableRemoteServerBinaries
+        final hasLocalCache =
+            !offlineOnly &&
+            binaries is CachedRemoteServerBinaries &&
+            await (binaries as CachedRemoteServerBinaries).hasCached(platform);
+        final skipDirectDownload = offlineOnly || hasLocalCache;
+        if (skipDirectDownload) {
+          _log(
+            target,
+            'skipping direct download (session=$shortId, platform=$platform, '
+            'offlineOnly=$offlineOnly, cached=$hasLocalCache)',
+          );
+        }
+        final download =
+            !skipDirectDownload &&
+                hasGzip &&
+                binaries is DownloadableRemoteServerBinaries
             ? _validDownload(
                 (binaries as DownloadableRemoteServerBinaries).downloadFor(
                   platform,
@@ -3042,7 +3113,7 @@ exit 2
         code = await process.exitCode.timeout(
           const Duration(minutes: 10),
           onTimeout: () {
-            process.kill();
+            _killProcessTree(process);
             return -1;
           },
         );

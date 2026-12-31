@@ -6,6 +6,7 @@ import '../../ide/ide_button.dart';
 import '../../ide/ide_menu.dart';
 import '../../l10n/l10n.dart';
 import '../../network/network_proxy.dart';
+import '../../network/plugin_proxy.dart';
 import '../../theme/codicons.dart';
 import '../user_settings.dart';
 import 'network_test_view.dart';
@@ -72,12 +73,14 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
   void initState() {
     super.initState();
     widget.settings?.addListener(_changed);
+    pluginProxy.addListener(_changed);
     unawaited(_detect());
   }
 
   @override
   void dispose() {
     widget.settings?.removeListener(_changed);
+    pluginProxy.removeListener(_changed);
     super.dispose();
   }
 
@@ -158,6 +161,7 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
   }
 
   void _setMode(ProxyMode mode) {
+    pluginProxy.clear();
     setState(() => _invalid = null);
     _write(
       ProxyMode.settingKey,
@@ -171,6 +175,7 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
       return;
     }
     setState(() => _invalid = null);
+    pluginProxy.clear();
     _write(ProxyMode.urlKey, text.isEmpty ? null : text);
   }
 
@@ -200,6 +205,15 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
       children: [
         SettingsCard(
           children: [
+            if (pluginProxy.pluginId case final owner?)
+              SettingsRow(
+                label: l10n.pluginProxyActive,
+                description: '$owner · ${pluginProxy.nodeId}',
+                trailing: IdeButton(
+                  label: l10n.pluginProxyDisconnect,
+                  onPressed: pluginProxy.clear,
+                ),
+              ),
             SettingsRow(
               label: l10n.networkProxy,
               description: l10n.networkProxyDescription,

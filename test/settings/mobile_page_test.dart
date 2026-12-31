@@ -109,6 +109,7 @@ void main() {
     final host = LinkHost(
       workspace: Workspace.mock(),
       platform: FakeLinkPlatform(),
+      wakeCheckInterval: Duration.zero,
     );
     addTearDown(host.dispose);
     await host.load();
@@ -144,7 +145,11 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final platform = FakeLinkPlatform();
-    final host = LinkHost(workspace: Workspace.mock(), platform: platform);
+    final host = LinkHost(
+      workspace: Workspace.mock(),
+      platform: platform,
+      wakeCheckInterval: Duration.zero,
+    );
     addTearDown(host.dispose);
     await host.load();
     await tester.pumpWidget(
@@ -224,7 +229,11 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final platform = FakeLinkPlatform();
-    final host = LinkHost(workspace: Workspace.mock(), platform: platform);
+    final host = LinkHost(
+      workspace: Workspace.mock(),
+      platform: platform,
+      wakeCheckInterval: Duration.zero,
+    );
     addTearDown(host.dispose);
     await host.load();
     await tester.pumpWidget(
@@ -283,7 +292,11 @@ void main() {
           {'key': 'AAAA', 'name': 'Old iPhone', 'system': 'iOS 18'},
         ],
       };
-    final host = LinkHost(workspace: Workspace.mock(), platform: platform);
+    final host = LinkHost(
+      workspace: Workspace.mock(),
+      platform: platform,
+      wakeCheckInterval: Duration.zero,
+    );
     addTearDown(host.dispose);
     await host.load();
     await tester.pumpWidget(
@@ -314,7 +327,11 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final platform = FakeLinkPlatform();
-    final host = LinkHost(workspace: Workspace.mock(), platform: platform);
+    final host = LinkHost(
+      workspace: Workspace.mock(),
+      platform: platform,
+      wakeCheckInterval: Duration.zero,
+    );
     addTearDown(host.dispose);
     await host.load();
     await host.setEnabled(true);
@@ -408,7 +425,11 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final platform = FakeLinkPlatform();
-    final host = LinkHost(workspace: Workspace.mock(), platform: platform);
+    final host = LinkHost(
+      workspace: Workspace.mock(),
+      platform: platform,
+      wakeCheckInterval: Duration.zero,
+    );
     addTearDown(host.dispose);
     await host.load();
     await host.setEnabled(true);
@@ -513,6 +534,7 @@ void main() {
       workspace: Workspace.mock(),
       platform: platform,
       screenHost: screenService,
+      wakeCheckInterval: Duration.zero,
     );
     addTearDown(() {
       host.dispose();
@@ -572,6 +594,7 @@ void main() {
         workspace: Workspace.mock(),
         platform: FakeLinkPlatform(),
         screenHost: screenService,
+        wakeCheckInterval: Duration.zero,
       );
       addTearDown(() {
         host.dispose();
@@ -626,4 +649,119 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.macOS),
   );
+
+  testWidgets(
+    'displays v3 connected phone path and RTT from MeshSettingsBridge',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final desktopId = LinkIdentity.generate();
+      final phoneId = LinkIdentity.generate();
+      final platform = FakeLinkPlatform()
+        ..kept = {
+          'version': 2,
+          'identity': desktopId.toJson(),
+          'enabled': true,
+          'phones': [
+            PairedPhone(
+              key: phoneId.publicKey,
+              name: 'V3 iPhone',
+              system: 'iOS 26.1',
+              pairedAt: DateTime.utc(2026, 12, 1),
+            ).toJson(),
+          ],
+        };
+      final mesh = _FakeMeshSettingsBridge();
+      final host = LinkHost(
+        workspace: Workspace.mock(),
+        platform: platform,
+        wakeCheckInterval: Duration.zero,
+      )..meshSettings = mesh;
+      addTearDown(() {
+        host.dispose();
+        mesh.dispose();
+      });
+      await host.load();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: MobileSettingsPage(host: host)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('V3 iPhone'), findsOneWidget);
+      expect(find.textContaining('Same network · 12 ms'), findsNothing);
+
+      // Connect over Protocol v3 without any v2 LinkConnection.
+      mesh.setConnected(
+        phoneId.id,
+        const LinkPath(LinkPathKind.lan, rtt: Duration(milliseconds: 12)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(host.isConnected(phoneId.id), isTrue);
+      expect(find.textContaining('Same network · 12 ms'), findsOneWidget);
+
+      // Disconnect over Protocol v3 -> row returns to offline.
+      mesh.setDisconnected(phoneId.id);
+      await tester.pumpAndSettle();
+
+      expect(host.isConnected(phoneId.id), isFalse);
+      expect(find.textContaining('Same network · 12 ms'), findsNothing);
+    },
+  );
+}
+
+class _FakeMeshSettingsBridge extends ChangeNotifier
+    implements MeshSettingsBridge {
+  final Map<String, LinkPath?> _paths = {};
+
+  void setConnected(String peerId, [LinkPath? path]) {
+    _paths[peerId.toLowerCase()] = path;
+    notifyListeners();
+  }
+
+  void setDisconnected(String peerId) {
+    _paths.remove(peerId.toLowerCase());
+    notifyListeners();
+  }
+
+  @override
+  String? get activePairingCode => null;
+
+  @override
+  int get connectedMeshPeerCount => _paths.length;
+
+  @override
+  List<MeshPeerPolicyEntry> get meshPolicyEntries => const [];
+
+  @override
+  Future<String?> generatePairingCode() async => null;
+
+  @override
+  void clearPairingCode() {}
+
+  @override
+  Future<void> revokeMeshPeer(String peerId) async {
+    setDisconnected(peerId);
+  }
+
+  @override
+  bool isPeerConnected(String peerId) =>
+      _paths.containsKey(peerId.toLowerCase());
+
+  @override
+  LinkPath? peerPathOf(String peerId) => _paths[peerId.toLowerCase()];
+
+  @override
+  bool isPeerInForeground(String peerId) => isPeerConnected(peerId);
+
+  @override
+  void authorizePairedPhone(String peerId) {}
+
+  @override
+  Future<void> shutdown() async {}
 }

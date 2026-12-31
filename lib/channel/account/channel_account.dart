@@ -7,6 +7,7 @@ import '../../models/model_provider.dart';
 import '../../models/model_providers.dart';
 import '../../models/secret_store.dart';
 import '../../models/upstream.dart';
+import '../../network/plugin_proxy.dart';
 import '../../settings/user_settings.dart';
 import '../channel_setup.dart';
 import 'account_api.dart';
@@ -367,6 +368,7 @@ class ChannelAccount extends ChangeNotifier {
 
   /// Forgets all but the site: signed out (here, or by it).
   void _signedOut() {
+    if (identical(current, this)) pluginProxy.clear();
     _profile = null;
     _keys = null;
     _inUse = null;

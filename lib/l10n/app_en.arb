@@ -986,6 +986,7 @@
   "sidebarOlder": "Older",
   "sidebarNeedsInput": "Needs input",
   "sidebarRunning": "Running",
+  "sidebarBackgroundCommand": "Background command running",
   "sidebarUnread": "Unread",
   "sidebarHoverModel": "Model: {model}",
   "@sidebarHoverModel": {
@@ -1651,6 +1652,10 @@
   "@chatOpenLink": {
     "description": "Over a link selected in the conversation: opens it in the default browser or mail app."
   },
+  "chatCopyAsImageFailed": "Could not copy selection as an image.",
+  "@chatCopyAsImageFailed": {
+    "description": "Shown when copying the selected conversation blocks as an image fails (e.g. empty or exceeds maximum image size)."
+  },
   "pastedTextGone": "This paste is no longer at {path}.",
   "@pastedTextGone": {
     "description": "Shown in place of a long paste kept in a file that has since gone.",
@@ -2053,6 +2058,10 @@
   "composerApprovalDontAskDetail": "Deny whatever is not pre-approved",
   "composerApprovalFullAccess": "Full access",
   "composerApprovalFullAccessDetail": "No checks: edits and commands run without asking",
+  "composerModeAgentDetail": "Plan, edit and run code",
+  "composerModeAskDetail": "Talk it through, suggest changes",
+  "composerModePlanDetail": "Research and plan, then build",
+  "composerModeSwarmDetail": "Coordinate multiple agents in parallel",
   "composerContextUsage": "Context usage",
   "composerSend": "Send  ↵",
   "composerStop": "Stop",
@@ -5653,6 +5662,17 @@
   "modelsContextWindow": "Default Context",
   "modelsContextWindowHint": "Tokens, e.g. 128K; 200K when empty",
   "modelsContextInvalid": "A number of tokens, e.g. 200K.",
+  "modelsMaxOutputTokens": "Max Output Tokens",
+  "modelsMaxOutputTokensHint": "Tokens, e.g. 64K; default when empty",
+  "modelsMaxOutputInvalid": "A number of tokens, e.g. 64K.",
+  "modelsMaxOutputBadge": "Out {tokens}",
+  "@modelsMaxOutputBadge": {
+    "placeholders": {
+      "tokens": {
+        "type": "String"
+      }
+    }
+  },
   "modelsEffortOptions": "Thinking Efforts",
   "modelsEffortOptionsDescription": "Offered in the model picker; Medium is picked unless another is.",
   "modelsEffortAddHint": "e.g. minimal",
@@ -6750,6 +6770,31 @@
   "settingsNetworkKeywords": "proxy http https clash vpn network",
   "networkSettingsTitle": "Network",
   "networkSettingsDescription": "How Morning Mist and the Claude Code it starts reach the internet.",
+  "pluginProxyConfirm": "Allow {plugin} to proxy app traffic?",
+  "pluginProxyScope": "New requests using the app proxy will go through {node} (127.0.0.1:{port}) until {expiry}. The plugin can see destinations and unencrypted traffic. Disconnect in Settings → Network. Your original settings resume when the lease ends or the plugin exits.",
+  "pluginProxyAllow": "Allow once",
+  "pluginProxyActive": "Active proxy plugin",
+  "pluginProxyDisconnect": "Disconnect",
+  "@pluginProxyConfirm": {
+    "placeholders": {
+      "plugin": {
+        "type": "String"
+      }
+    }
+  },
+  "@pluginProxyScope": {
+    "placeholders": {
+      "node": {
+        "type": "String"
+      },
+      "port": {
+        "type": "String"
+      },
+      "expiry": {
+        "type": "String"
+      }
+    }
+  },
   "networkProxy": "Proxy",
   "networkProxyDescription": "The proxy for Morning Mist and Claude Code (http.proxyMode). System Proxy follows the system's settings, such as Clash's system proxy. New sessions take a change; restart a running one for it.",
   "networkProxyLabel": "Proxy: {name}",
@@ -8072,7 +8117,7 @@
   "remoteAddServer": "Add SSH Server...",
   "remoteEditServer": "Edit",
   "settingsSectionSsh": "SSH Servers",
-  "settingsSshKeywords": "ssh remote server host jump bastion key password core skills",
+  "settingsSshKeywords": "ssh remote server host jump bastion key password core skills model models claude",
   "sshSettingsDescription": "The servers remote projects connect to: their address, how they sign in, a jump host, and the core each runs.",
   "sshSettingsServers": "Servers",
   "sshSettingsServersDescription": "Those added in the app, and the hosts the sidebar has.",
@@ -9438,6 +9483,9 @@
   "remoteShareUserSkillsGroup": "Skills",
   "remoteShareUserSkills": "Share Local User Skills",
   "remoteShareUserSkillsDetail": "Project this computer’s user skills (~/.claude/skills) into a temporary directory for remote agents without changing files on the remote host. Remote skills with the same name take precedence.",
+  "remoteBuiltinModels": "Show Remote Claude Code Models",
+  "remoteBuiltinModelsDetail": "Offer the server’s own Claude Code models in the model picker when its core uses Claude Code CLI. Turn off to hide them and show only upstreams and plugins from Settings → Models while continuing to run on the server’s Claude Code CLI.",
+  "remoteBuiltinModelsBuiltinCoreHint": "Uses the built-in core, which already hides the server’s own Claude Code models.",
   "sidePanelPorts": "Ports",
   "portsEmpty": "No ports are forwarded. A server on {host} that prints its http://localhost address is forwarded here on its own.",
   "@portsEmpty": {
@@ -9501,6 +9549,15 @@
   "rewindFilesRevert": "Undo and Send",
   "rewindFilesKeep": "Keep and Send",
   "rewindFilesRemember": "Remember my choice",
+  "chatRewindToMessage": "Rewind to here",
+  "@chatRewindToMessage": {
+    "description": "Action on a sent user message and title of its confirm button: drops that message and everything after it without sending, putting the message back in the input."
+  },
+  "rewindHereConfirmTitle": "Rewind to this message?",
+  "rewindHereConfirmDetail": "This message and everything after it will be discarded. It goes back to the input box and is not sent.",
+  "rewindHereRevertFiles": "The file changes made after this message will be undone.",
+  "rewindHereKeepFiles": "The file changes made after this message will be kept.",
+  "rewindHereFailed": "Couldn't rewind to this message.",
   "generalSettingsRewindFiles": "Edited Messages",
   "generalSettingsRewindFilesDescription": "When you edit an earlier message and send it again, what happens to the files the agent changed after it. Commands' (Bash) changes are not tracked. Claude Code and BaoCode agent only.",
   "generalSettingsRewindAsk": "Ask Each Time",
@@ -11382,7 +11439,15 @@
   "pluginsUninstallDeleteData": "Also remove plugin data and saved settings",
   "pluginsClose": "Close Plugins",
   "pluginsCreateWithChat": "Build with Chat",
-  "pluginsCreatePrompt": "Help me build and connect a new BaoCode plugin for ",
+  "pluginsCreatePromptPlaceholder": "(replace with the plugin name, ideally including its local path or how to run it)",
+  "pluginsCreatePrompt": "Build the {target} plugin\n\nYou are dogfooding this plugin right inside BaoCode (read the `baocode-plugins` skill first):\n1. Host source reference: https://github.com/baocode-dev/baocode (inspect `kernels/sdk`, `kernels/acp`, `kernels/plugins/antigravity`, `kernels/plugins/codex`, and `lib/kernel/plugins` on demand for protocol and API details; read-only, do not clone the whole repo or modify BaoCode itself)\n2. Capability parity with the official Antigravity plugin (`kernels/plugins/antigravity`): implement every capability the target agent/CLI supports instead of stopping at a minimal skeleton — including Wire Protocol v2, streaming output & thinking, tool calls & edit watching, permission & mode approvals, models/effort/slash commands, image inputs, MCP bridging, context usage breakdown & token accounting, lossless cross-plugin handoff, auxiliary titles/summaries, `statusPanel` & `actions`, auth/multi-account/quota, and subagents/queue/remote support; omit only what the underlying backend genuinely lacks, and never declare stub capabilities\n3. Product icon: pick a fitting colorful SVG from https://icon-sets.iconify.design (prefer `thesvg-color` / `logos` / `selfhst`, fetch via `api.iconify.design`, keep an explicit `viewBox`, <= 64 KB, `flutter_svg`-compatible, and add `icon-dark.svg` when dark-theme contrast is low)\n4. Cross-platform: support macOS, Windows, and Linux by default (path detection, `.exe`, `windowsHide: true` on child processes), restricting `platforms` only when the target tool itself is OS-specific\n5. Live dogfooding loop: finish with `plugin_validate` -> `plugin_install(link: true)` -> `plugin_check(refresh_models: true)`, inspect `plugin_logs` on any error, and fix until it works in this running BaoCode",
+  "@pluginsCreatePrompt": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
   "pluginsSearchPlaceholder": "Search plugins…",
   "pluginsRemoteOnlyNote": "Showing Claude Code extensions on this remote host. Agent plugins are managed on this computer.",
   "pluginsEmptyWelcomeTitle": "Extend BaoCode with plugins",
@@ -11391,6 +11456,58 @@
   "pluginsPromptConfirm": "Confirm",
   "pluginsPromptShowSecret": "Show",
   "pluginsPromptHideSecret": "Hide",
+  "pluginsPromptFormRequired": "{field} is required.",
+  "@pluginsPromptFormRequired": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsPromptFormInvalidInteger": "{field} must be a whole number.",
+  "@pluginsPromptFormInvalidInteger": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsPromptFormNumberMin": "{field} must be at least {min}.",
+  "@pluginsPromptFormNumberMin": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "min": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsPromptFormNumberMax": "{field} must be at most {max}.",
+  "@pluginsPromptFormNumberMax": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "max": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsPromptFormNumberRange": "{field} must be between {min} and {max}.",
+  "@pluginsPromptFormNumberRange": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "min": {
+        "type": "String"
+      },
+      "max": {
+        "type": "String"
+      }
+    }
+  },
   "pluginsStatusHeading": "Status",
   "pluginsStatusLoading": "Loading status…",
   "pluginsStatusEmpty": "No status reported yet.",
@@ -11726,6 +11843,646 @@
     "placeholders": {
       "tokens": {
         "type": "String"
+      }
+    }
+  },
+  "pluginsModelProxyTitle": "Allow \"{plugin}\" to use BaoCode models?",
+  "@pluginsModelProxyTitle": {
+    "placeholders": {
+      "plugin": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsModelProxyDescription": "Requests are forwarded through the local gateway. Upstream API keys stay in BaoCode and are never shared with the plugin.\nUsage is tracked separately for this plugin and can be revoked at any time.",
+  "pluginsModelProxyDeny": "Deny",
+  "pluginsModelProxyAllow": "Allow selected ({count})",
+  "@pluginsModelProxyAllow": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsModelProxyHeading": "App model access",
+  "pluginsModelProxyRevokeAll": "Revoke all",
+  "pluginsModelProxyFootnote": "Only enabled providers are visible to this plugin; newly added providers are denied by default. Usage is tracked per plugin in Settings → Usage.",
+  "pluginsModelProxyEmpty": "No enabled model providers",
+  "pluginsModelProxyModelCount": "{count, plural, =1{1 model} other{{count} models}}",
+  "@pluginsModelProxyModelCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsModelProxyAccountPool": "{protocol} account pool · {count, plural, =1{1 account} other{{count} accounts}}",
+  "@pluginsModelProxyAccountPool": {
+    "placeholders": {
+      "protocol": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "sidebarTags": "Tags",
+  "sidebarAddTag": "Add Tag…",
+  "sidebarNewTag": "New Tag…",
+  "sidebarEditTags": "Edit Tags…",
+  "tagPickerTitle": "Tags",
+  "tagPickerEditTitle": "Edit Tag",
+  "tagPickerNameHint": "Tag name (empty for dot)",
+  "tagPickerAdd": "Add",
+  "tagPickerClear": "Clear",
+  "tagPickerEdit": "Edit",
+  "tagPickerExisting": "Tags",
+  "tagPickerColorDot": "Color dot",
+  "tagPickerColorRed": "Red",
+  "tagPickerColorOrange": "Orange",
+  "tagPickerColorYellow": "Yellow",
+  "tagPickerColorGreen": "Green",
+  "tagPickerColorCyan": "Cyan",
+  "tagPickerColorBlue": "Blue",
+  "tagPickerColorPurple": "Purple",
+  "tagPickerColorMagenta": "Magenta",
+  "tagPickerColorNeutral": "Neutral",
+  "cmdShowTodoTree": "Show Todo Tree",
+  "todoTreeTitle": "Todo Tree",
+  "todoTreeGroupByFile": "Group by File",
+  "todoTreeGroupByTag": "Group by Tag",
+  "todoTreeConfigureTags": "Configure Tags",
+  "todoTreeTagsLabel": "Tags (comma-separated)",
+  "todoTreeApplyTags": "Apply Tags",
+  "todoTreeResetTags": "Reset to Default Tags",
+  "todoTreeFilterPlaceholder": "Filter todos...",
+  "todoTreeClearFilter": "Clear Filter",
+  "todoTreeEmpty": "No TODO comments found.",
+  "todoTreeEmptyExcluded": "No TODO comments found (some items are ignored).",
+  "todoTreeIgnore": "Ignore in Todo Tree",
+  "todoTreeInclude": "Include in Todo Tree",
+  "todoTreeIgnoreFolder": "Ignore Folder '{folder}' in Todo Tree",
+  "@todoTreeIgnoreFolder": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      }
+    }
+  },
+  "todoTreeNoMatches": "No matching TODO comments.",
+  "todoTreeLimitHit": "Result limit reached",
+  "todoTreeSummaryFiles": "{items, plural, =1{1 item} other{{items} items}} in {files, plural, =1{1 file} other{{files} files}}",
+  "@todoTreeSummaryFiles": {
+    "placeholders": {
+      "items": {
+        "type": "int"
+      },
+      "files": {
+        "type": "int"
+      }
+    }
+  },
+  "todoTreeSummaryTags": "{items, plural, =1{1 item} other{{items} items}} across {tags, plural, =1{1 tag} other{{tags} tags}}",
+  "@todoTreeSummaryTags": {
+    "placeholders": {
+      "items": {
+        "type": "int"
+      },
+      "tags": {
+        "type": "int"
+      }
+    }
+  },
+  "voiceModelDownloading": "Downloading {model}…",
+  "@voiceModelDownloading": {
+    "placeholders": {
+      "model": {
+        "type": "String"
+      }
+    }
+  },
+  "voiceModelUnpacking": "Preparing {model}…",
+  "@voiceModelUnpacking": {
+    "placeholders": {
+      "model": {
+        "type": "String"
+      }
+    }
+  },
+  "voiceAutoDetectLanguage": "Auto-detect · {language}",
+  "@voiceAutoDetectLanguage": {
+    "placeholders": {
+      "language": {
+        "type": "String"
+      }
+    }
+  },
+  "voiceListening": "Listening…",
+  "voiceFinalizing": "Finalizing…",
+  "voiceReleaseSpaceHint": "Release Space to finish · Esc to cancel",
+  "voiceMicPermissionDenied": "Microphone access is denied. Enable it in system privacy settings.",
+  "voiceNoMicDevice": "No active microphone input device found.",
+  "voiceNoLinuxAudioBackend": "No Linux audio capture tool found. Install PipeWire (pw-record), PulseAudio (parec), or ALSA (arecord).",
+  "voiceInputFailed": "Voice input failed: {error}",
+  "@voiceInputFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "sidebarTagFilterEmpty": "No conversations match the selected tags",
+  "sidebarTagFilterClear": "Clear filter",
+  "sidebarSchedules": "Schedules",
+  "schedulesClose": "Close schedules",
+  "schedulesFilterAll": "All",
+  "schedulesFilterEnabled": "Active",
+  "schedulesFilterPaused": "Paused",
+  "schedulesSearchPlaceholder": "Filter schedules…",
+  "schedulesNewButton": "New Schedule",
+  "schedulesEmptyTitle": "No scheduled tasks",
+  "schedulesEmptyBody": "Automatically send prompts to a chat on a recurring cron or one-time schedule. Create one here or ask an agent to use baocode-schedule.",
+  "schedulesNoMatches": "No matching schedules",
+  "schedulesClearFilters": "Clear filters",
+  "schedulesRunNow": "Run now",
+  "schedulesEdit": "Edit",
+  "schedulesDelete": "Delete",
+  "schedulesToggleSemantic": "Toggle schedule {name}",
+  "@schedulesToggleSemantic": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesDeleteTitle": "Delete schedule",
+  "schedulesDeleteConfirm": "Delete \"{name}\"? This cannot be undone.",
+  "@schedulesDeleteConfirm": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesOpenSession": "Open bound session",
+  "schedulesSessionMissing": "Session unavailable ({id})",
+  "@schedulesSessionMissing": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesTargetNewChat": "New chat",
+  "schedulesTargetSession": "Bound session",
+  "schedulesNextRun": "Next {time}",
+  "@schedulesNextRun": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesLastRun": "Last {time}",
+  "@schedulesLastRun": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesDueSoon": "Pending idle",
+  "schedulesCompleted": "Completed",
+  "schedulesRunCount": "{count} runs",
+  "@schedulesRunCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesRunCountCapped": "{count}/{max} runs",
+  "@schedulesRunCountCapped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesRunDelivered": "Sent \"{name}\" to chat",
+  "@schedulesRunDelivered": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesRunDeferred": "Target session is busy; will retry when idle",
+  "schedulesRunFailed": "Failed to run: {error}",
+  "@schedulesRunFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesCannotResumeTooltip": "Completed or past due — edit schedule to run again",
+  "schedulesDetailPrompt": "Prompt",
+  "schedulesDetailDirectory": "Directory",
+  "schedulesDetailId": "Task ID",
+  "schedulesDetailLastError": "Last error",
+  "schedulesEditorCreateTitle": "New Schedule",
+  "schedulesEditorEditTitle": "Edit Schedule",
+  "schedulesEditorSave": "Save",
+  "schedulesEditorCreate": "Create",
+  "schedulesFieldName": "Name",
+  "schedulesFieldNamePlaceholder": "Optional — defaults to prompt summary",
+  "schedulesFieldPrompt": "Prompt",
+  "schedulesFieldPromptPlaceholder": "Message sent to the session when triggered…",
+  "schedulesFieldKind": "Schedule",
+  "schedulesKindCron": "Recurring (Cron)",
+  "schedulesKindOnce": "One-time",
+  "schedulesFieldCron": "Cron expression",
+  "schedulesFieldCronPlaceholder": "min hour dom month dow (e.g. */15 * * * *)",
+  "schedulesNextRunsLabel": "Upcoming",
+  "schedulesFieldMaxRuns": "Max runs",
+  "schedulesFieldMaxRunsPlaceholder": "Unlimited",
+  "schedulesFieldRunAt": "Run at",
+  "schedulesFieldRunAtPlaceholder": "YYYY-MM-DD HH:mm",
+  "schedulesFieldRunAtInvalid": "Use YYYY-MM-DD HH:mm in the future",
+  "schedulesFieldRunAtPast": "Must be at least 5 seconds in the future",
+  "schedulesFieldTarget": "Delivery target",
+  "schedulesFieldSession": "Session",
+  "schedulesFieldDirectory": "Working directory",
+  "schedulesFieldDirectoryPlaceholder": "Local project path (optional)",
+  "schedulesPickDirectory": "Browse folder",
+  "schedulesNoSessions": "No local sessions available",
+  "schedulesNoProjects": "Use current workspace",
+  "schedulesRemoteDirUnsupported": "Remote SSH directories are not supported",
+  "schedulesPresetEvery15m": "Every 15m",
+  "schedulesPresetHourly": "Hourly",
+  "schedulesPresetDaily9": "Daily 09:00",
+  "schedulesPresetWeekdays9": "Weekdays 09:00",
+  "schedulesPresetMonday9": "Mon 09:00",
+  "schedulesOnceIn5m": "In 5m",
+  "schedulesOnceIn15m": "In 15m",
+  "schedulesOnceIn30m": "In 30m",
+  "schedulesOnceIn1h": "In 1h",
+  "schedulesOnceTomorrow9": "Tomorrow 09:00",
+  "schedulesHumanEveryMinute": "Every minute",
+  "schedulesHumanEveryNMinutes": "Every {count} min",
+  "@schedulesHumanEveryNMinutes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesHumanHourly": "Hourly",
+  "schedulesHumanHourlyAt": "Hourly at :{minute}",
+  "@schedulesHumanHourlyAt": {
+    "placeholders": {
+      "minute": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanEveryNHours": "Every {count} hr",
+  "@schedulesHumanEveryNHours": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesHumanDaily": "Daily {time}",
+  "@schedulesHumanDaily": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanWeekdays": "Weekdays {time}",
+  "@schedulesHumanWeekdays": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanWeekends": "Weekends {time}",
+  "@schedulesHumanWeekends": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanWeekly": "Every {weekday} {time}",
+  "@schedulesHumanWeekly": {
+    "placeholders": {
+      "weekday": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanMonthly": "Monthly day {day} {time}",
+  "@schedulesHumanMonthly": {
+    "placeholders": {
+      "day": {
+        "type": "int"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanOnce": "Once · {time}",
+  "@schedulesHumanOnce": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesTimeToday": "Today {time}",
+  "@schedulesTimeToday": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesTimeTomorrow": "Tomorrow {time}",
+  "@schedulesTimeTomorrow": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesTimeInMinutes": "in {count}m",
+  "@schedulesTimeInMinutes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesTimeInLessThanMinute": "in <1m",
+  "schedulesTimeMinutesAgo": "{count}m ago",
+  "@schedulesTimeMinutesAgo": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesTimeJustNow": "just now",
+  "schedulesWeekdaySun": "Sun",
+  "schedulesWeekdayMon": "Mon",
+  "schedulesWeekdayTue": "Tue",
+  "schedulesWeekdayWed": "Wed",
+  "schedulesWeekdayThu": "Thu",
+  "schedulesWeekdayFri": "Fri",
+  "schedulesWeekdaySat": "Sat",
+  "schedulesCronNoMatch": "Expression has no upcoming calendar date",
+  "schedulesMaxRunsInvalid": "Enter a positive integer",
+  "sidePanelOrchestrator": "Orchestrator",
+  "@sidePanelOrchestrator": {
+    "description": "Side panel tab and rail tooltip for the Orchestrator team board"
+  },
+  "orchestratorRunningCount": "Running {count}",
+  "@orchestratorRunningCount": {
+    "description": "Compact running worker count shown in the orchestrator bar above the composer",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "orchestratorOpenSidePanel": "Open orchestrator panel",
+  "@orchestratorOpenSidePanel": {
+    "description": "Tooltip and accessibility label for the orchestrator running bar above the composer"
+  },
+  "orchestratorStatusQuotaBlocked": "Quota limited",
+  "orchestratorStatusAuthBlocked": "Sign-in required",
+  "orchestratorStatusStalled": "Stalled",
+  "orchestratorStatusErrors": "{count, plural, =1{1 error} other{{count} errors}}",
+  "@orchestratorStatusErrors": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "webhookEnabled": "Webhook / Push Notifications",
+  "webhookEnabledDescription": "Send status-only alerts to an external endpoint or push app. Independent of local system notifications.",
+  "webhookPreset": "Channel",
+  "webhookPresetLabel": "Webhook channel: {name}",
+  "@webhookPresetLabel": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "webhookPresetGeneric": "Generic Webhook",
+  "webhookPresetNtfy": "ntfy",
+  "webhookPresetServerChan": "ServerChan",
+  "webhookPresetBark": "Bark",
+  "webhookPresetGotify": "Gotify",
+  "webhookUrl": "Endpoint URL",
+  "webhookUrlDescription": "Stored in the system keychain, never in settings.json.",
+  "webhookUrlHint": "https://ntfy.sh/your-topic",
+  "webhookToken": "Auth Token",
+  "webhookTokenDescription": "Optional token stored in the system keychain.",
+  "webhookTokenHint": "Optional",
+  "webhookTokenShow": "Show token",
+  "webhookTokenHide": "Hide token",
+  "webhookWhen": "When",
+  "webhookWhenLabel": "Send webhook: {name}",
+  "@webhookWhenLabel": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "webhookEventInteraction": "Approval & input",
+  "webhookEventInteractionDetail": "A conversation pauses for a question, permission, or plan approval.",
+  "webhookEventTurn": "Turn finished & error",
+  "webhookEventTurnDetail": "A regular turn completes or stops unexpectedly (manual stops are skipped).",
+  "webhookEventSwarm": "Orchestrator / Swarm",
+  "webhookEventSwarmDetail": "A swarm completes or is blocked waiting for input or recovery.",
+  "webhookEventSchedule": "Scheduled tasks",
+  "webhookEventScheduleDetail": "A built-in scheduled task dispatches or fails.",
+  "webhookIncludeTitle": "Include conversation / task title",
+  "webhookIncludeTitleDescription": "Off by default for privacy. When on, titles are secret-redacted and truncated to 80 characters.",
+  "webhookAllowPrivateNetwork": "Allow LAN self-hosted endpoints",
+  "webhookAllowPrivateNetworkDescription": "Allows http(s) to RFC1918 / ULA / CGNAT addresses (e.g. self-hosted ntfy or Gotify). Loopback and cloud metadata remain blocked.",
+  "webhookTest": "Test Delivery",
+  "webhookTestButton": "Send test notification",
+  "webhookTestSummary": "Test notification from BaoCode",
+  "webhookTestSuccess": "Sent (HTTP {status}).",
+  "@webhookTestSuccess": {
+    "placeholders": {
+      "status": {
+        "type": "int"
+      }
+    }
+  },
+  "webhookTestFailedHttp": "Failed (HTTP {status}).",
+  "@webhookTestFailedHttp": {
+    "placeholders": {
+      "status": {
+        "type": "int"
+      }
+    }
+  },
+  "webhookTestFailedRedirect": "Blocked redirect (HTTP {status}).",
+  "@webhookTestFailedRedirect": {
+    "placeholders": {
+      "status": {
+        "type": "int"
+      }
+    }
+  },
+  "webhookTestFailedTimeout": "Timed out.",
+  "webhookTestFailedNetwork": "Network error.",
+  "webhookTestFailedMissingUrl": "Enter an endpoint URL first.",
+  "webhookErrorKeychain": "System keychain is unavailable. Credentials were not saved to settings.json.",
+  "webhookErrorInvalidUrl": "Enter a valid http:// or https:// URL.",
+  "webhookErrorControlChars": "Value must not contain control characters.",
+  "webhookErrorUnsupportedScheme": "Only http:// and https:// URLs are allowed.",
+  "webhookErrorUserInfo": "URL must not include username or password.",
+  "webhookErrorHttpsRequired": "HTTPS is required for public endpoints.",
+  "webhookErrorLoopback": "Loopback addresses (localhost, 127.0.0.0/8, ::1) are always blocked.",
+  "webhookErrorMetadata": "Link-local and cloud metadata addresses are always blocked.",
+  "webhookErrorReserved": "Unspecified, multicast, or reserved addresses are blocked.",
+  "webhookErrorPrivateNetwork": "Private network addresses are blocked unless LAN access is enabled.",
+  "webhookSummaryInteractionRequired": "Waiting for approval or input",
+  "webhookSummaryTurnDone": "Turn completed",
+  "webhookSummaryTurnError": "Turn stopped with an error",
+  "webhookSummarySwarmDone": "Swarm completed",
+  "webhookSummarySwarmBlocked": "Swarm blocked",
+  "webhookSummaryScheduleDone": "Scheduled task delivered",
+  "webhookSummaryScheduleFailed": "Scheduled task failed",
+  "schedulesFieldModel": "Model",
+  "schedulesModelDefault": "Workspace default",
+  "generalSettingsIsolatePanelVisibility": "Remember Panel Visibility per Chat",
+  "generalSettingsIsolatePanelVisibilityDescription": "Keep the right side panel and bottom terminal open or closed independently for each conversation when switching chats. When off, all conversations share the same panel visibility.",
+  "pluginsUpdatesSidebarBadge": "{count, plural, =1{1 plugin update available} other{{count} plugin updates available}}",
+  "@pluginsUpdatesSidebarBadge": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsUpdateAvailableTooltip": "Update available ({version})",
+  "@pluginsUpdateAvailableTooltip": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsUpdateBannerTitle": "Update available",
+  "pluginsUpdateBannerVersion": "{current} → {latest}",
+  "@pluginsUpdateBannerVersion": {
+    "placeholders": {
+      "current": {
+        "type": "String"
+      },
+      "latest": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsUpdateNow": "Update",
+  "pluginsUpdating": "Updating…",
+  "pluginsSectionCommunity": "Community",
+  "pluginsSubmitPlugin": "Submit plugin",
+  "pluginsCommunityLoading": "Loading community plugins…",
+  "pluginsMetaSource": "Source",
+  "pluginsMetaPlatforms": "Platforms",
+  "pluginsReadmeHeading": "About",
+  "pluginsReadmeLoading": "Loading README…",
+  "pluginsCommentsHeading": "Comments & Feedback ({count})",
+  "@pluginsCommentsHeading": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsCommentsHeadingLoading": "Comments & Feedback",
+  "pluginsCommentsOpenOnGitHub": "Open on GitHub",
+  "pluginsCommentsLoading": "Loading comments…",
+  "pluginsCommentsEmpty": "No comments yet.",
+  "pluginsCommentsAuthorBadge": "Author",
+  "pluginsCommentsReply": "Reply",
+  "pluginsCommentsPlaceholder": "Write a comment or feedback…",
+  "pluginsCommentsPost": "Comment",
+  "pluginsCommentsPosting": "Posting…",
+  "pluginsCommentsPostingAs": "Commenting as @{login}",
+  "@pluginsCommentsPostingAs": {
+    "placeholders": {
+      "login": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsCommentsTooLong": "Comment exceeds {max} characters.",
+  "@pluginsCommentsTooLong": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsCommentsSignInPrompt": "Sign in with GitHub to comment directly here.",
+  "pluginsCommentsSignInBrowser": "Sign in with GitHub",
+  "pluginsCommentsSignInToken": "Sign in with Token",
+  "pluginsCommentsSignInTokenToComment": "Sign in with Token to comment",
+  "pluginsCommentsCommentOnGitHub": "Comment on GitHub",
+  "pluginsCommentsReauthRequired": "GitHub sign-in expired. Please sign in again to comment.",
+  "pluginsCommentsRateLimited": "GitHub API rate limit reached. Try again later or open on GitHub.",
+  "pluginsCommentsLoadFailed": "Failed to load comments: {error}",
+  "@pluginsCommentsLoadFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsCommentsPostFailed": "Failed to post comment: {error}",
+  "@pluginsCommentsPostFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "orchestratorGraphScopeActive": "Active",
+  "orchestratorGraphScopeAll": "All",
+  "orchestratorGraphOverview": "Overview",
+  "orchestratorGraphFocus": "Focus",
+  "orchestratorGraphReset": "Reset",
+  "orchestratorGraphArchiveSection": "Archived · {count}",
+  "@orchestratorGraphArchiveSection": {
+    "placeholders": {
+      "count": {
+        "type": "int"
       }
     }
   }

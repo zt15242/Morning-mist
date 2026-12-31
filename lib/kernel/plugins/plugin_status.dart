@@ -492,6 +492,7 @@ class PluginStatusCard {
     this.progress,
     this.actions = const [],
     this.banner,
+    this.code,
   });
 
   factory PluginStatusCard.fromJson(Map<Object?, Object?> json) =>
@@ -523,6 +524,7 @@ class PluginStatusCard {
           final Map m => PluginStatusBanner.fromJson(m),
           _ => null,
         },
+        code: json['code'] is String ? json['code']! as String : null,
       );
 
   final String id;
@@ -534,6 +536,7 @@ class PluginStatusCard {
   final PluginStatusProgress? progress;
   final List<PluginActionSpec> actions;
   final PluginStatusBanner? banner;
+  final String? code;
 
   Map<String, Object?> toJson() => {
     'id': id,
@@ -546,6 +549,7 @@ class PluginStatusCard {
     if (progress case final p?) 'progress': p.toJson(),
     if (actions.isNotEmpty) 'actions': [for (final a in actions) a.toJson()],
     if (banner case final bn?) 'banner': bn.toJson(),
+    'code': ?code,
   };
 
   @override
@@ -559,7 +563,8 @@ class PluginStatusCard {
       listEquals(other.quotaGroups, quotaGroups) &&
       other.progress == progress &&
       listEquals(other.actions, actions) &&
-      other.banner == banner;
+      other.banner == banner &&
+      other.code == code;
 
   @override
   int get hashCode => Object.hash(
@@ -572,6 +577,7 @@ class PluginStatusCard {
     progress,
     Object.hashAll(actions),
     banner,
+    code,
   );
 }
 
@@ -1301,6 +1307,69 @@ class PluginActionProgress {
   int get hashCode => Object.hash(actionId, progress, message);
 }
 
+/// One control in a modal requested by a plugin.
+@immutable
+class PluginPromptField {
+  const PluginPromptField({
+    required this.key,
+    required this.label,
+    this.hint,
+    this.defaultValue,
+    this.options = const {},
+    this.required = false,
+    this.secret = false,
+    this.fullWidth = false,
+  });
+
+  factory PluginPromptField.fromJson(Map<Object?, Object?> json) {
+    final key = _optionalNonEmpty(json['key']);
+    final label = LocalizedText.parse(json['label']);
+    if (key == null || label.isEmpty) {
+      throw const FormatException('A prompt field requires a key and label.');
+    }
+    final raw = json['options'];
+    final options = <String, LocalizedText>{
+      if (raw is Map)
+        for (final MapEntry(:key, :value) in raw.entries)
+          if (key is String && key.isNotEmpty) key: LocalizedText.parse(value),
+    };
+    final secret = json['secret'] == true;
+    return PluginPromptField(
+      key: key,
+      label: label,
+      hint: LocalizedText.parseOptional(json['hint']),
+      defaultValue: !secret && json['defaultValue'] is String
+          ? json['defaultValue']! as String
+          : null,
+      options: Map.unmodifiable(options),
+      required: json['required'] == true,
+      secret: secret,
+      fullWidth: json['fullWidth'] == true,
+    );
+  }
+
+  final String key;
+  final LocalizedText label;
+  final LocalizedText? hint;
+  final String? defaultValue;
+  final Map<String, LocalizedText> options;
+  final bool required;
+  final bool secret;
+  final bool fullWidth;
+
+  Map<String, Object?> toJson() => {
+    'key': key,
+    'label': label.toJson(),
+    if (hint case final value?) 'hint': value.toJson(),
+    'defaultValue': ?defaultValue,
+    if (options.isNotEmpty)
+      'options': {for (final e in options.entries) e.key: e.value.toJson()},
+    if (required) 'required': true,
+    if (secret) 'secret': true,
+    if (fullWidth) 'fullWidth': true,
+  };
+}
+
 /// Input modal request received via `host/promptInput`.
 @immutable
 class PluginPromptRequest {
@@ -1311,12 +1380,30 @@ class PluginPromptRequest {
     this.defaultValue,
     this.secret = false,
     this.confirmLabel,
+    this.cancelLabel,
+    this.fields = const [],
   });
 
   factory PluginPromptRequest.fromJson(Map<Object?, Object?> json) {
     final title = LocalizedText.parse(json['title']);
     if (title.isEmpty) {
       throw const FormatException('host/promptInput requires a title.');
+    }
+    final rawFields = json['fields'];
+    final fields = <PluginPromptField>[];
+    if (rawFields != null) {
+      if (rawFields is! List || rawFields.isEmpty || rawFields.length > 24) {
+        throw const FormatException('A prompt form requires 1–24 fields.');
+      }
+      final keys = <String>{};
+      for (final raw in rawFields) {
+        if (raw is! Map) throw const FormatException('Invalid prompt field.');
+        final field = PluginPromptField.fromJson(raw);
+        if (!keys.add(field.key)) {
+          throw const FormatException('Prompt field keys must be unique.');
+        }
+        fields.add(field);
+      }
     }
     return PluginPromptRequest(
       title: title,
@@ -1327,6 +1414,8 @@ class PluginPromptRequest {
           : null,
       secret: json['secret'] == true,
       confirmLabel: LocalizedText.parseOptional(json['confirmLabel']),
+      cancelLabel: LocalizedText.parseOptional(json['cancelLabel']),
+      fields: List.unmodifiable(fields),
     );
   }
 
@@ -1336,6 +1425,8 @@ class PluginPromptRequest {
   final String? defaultValue;
   final bool secret;
   final LocalizedText? confirmLabel;
+  final LocalizedText? cancelLabel;
+  final List<PluginPromptField> fields;
 
   Map<String, Object?> toJson() => {
     'title': title.toJson(),
@@ -1344,126 +1435,311 @@ class PluginPromptRequest {
     'defaultValue': ?defaultValue,
     if (secret) 'secret': true,
     if (confirmLabel case final c?) 'confirmLabel': c.toJson(),
+    if (cancelLabel case final c?) 'cancelLabel': c.toJson(),
+    if (fields.isNotEmpty)
+      'fields': [for (final field in fields) field.toJson()],
   };
 }
 
-enum PluginPromptFormFieldType { text, select }
+/// Field value types supported by `host/promptForm`.
+enum PluginPromptFormFieldType {
+  string('string'),
+  number('number'),
+  boolean('boolean'),
+  enumeration('enum');
 
+  const PluginPromptFormFieldType(this.jsonName);
+
+  final String jsonName;
+
+  static PluginPromptFormFieldType? parse(Object? raw) => switch (raw) {
+    'string' => PluginPromptFormFieldType.string,
+    'number' => PluginPromptFormFieldType.number,
+    'boolean' => PluginPromptFormFieldType.boolean,
+    'enum' => PluginPromptFormFieldType.enumeration,
+    _ => null,
+  };
+}
+
+/// One selectable option in a `host/promptForm` enum field.
 @immutable
 class PluginPromptFormOption {
   const PluginPromptFormOption({required this.value, required this.label});
 
+  factory PluginPromptFormOption.fromJson(Map<Object?, Object?> json) {
+    final value = json['value'];
+    if (value is! String || value.isEmpty) {
+      throw const FormatException(
+        'host/promptForm enum option requires a non-empty string "value".',
+      );
+    }
+    final label = LocalizedText.parse(json['label']);
+    if (label.isEmpty) {
+      throw FormatException(
+        'host/promptForm enum option "$value" requires a non-empty "label".',
+      );
+    }
+    return PluginPromptFormOption(value: value, label: label);
+  }
+
   final String value;
   final LocalizedText label;
+
+  Map<String, Object?> toJson() => {'value': value, 'label': label.toJson()};
+
+  @override
+  bool operator ==(Object other) =>
+      other is PluginPromptFormOption &&
+      other.value == value &&
+      other.label == label;
+
+  @override
+  int get hashCode => Object.hash(value, label);
 }
 
-@immutable
-class PluginPromptFormCondition {
-  const PluginPromptFormCondition({required this.key, required this.anyOf});
-
-  final String key;
-  final List<String> anyOf;
-}
-
+/// One field definition inside a [PluginPromptFormRequest].
 @immutable
 class PluginPromptFormField {
   const PluginPromptFormField({
     required this.key,
+    required this.type,
     required this.label,
-    this.type = PluginPromptFormFieldType.text,
-    this.defaultValue,
+    this.description,
     this.placeholder,
+    this.defaultValue,
     this.required = false,
     this.secret = false,
+    this.multiline = false,
+    this.min,
+    this.max,
+    this.integer = false,
     this.options = const [],
-    this.showWhen = const [],
   });
 
-  factory PluginPromptFormField.fromJson(Map<Object?, Object?> json) {
-    final key = _optionalNonEmpty(json['key']);
-    final label = LocalizedText.parse(json['label']);
-    if (key == null || label.isEmpty) {
-      throw const FormatException(
-        'A prompt form field requires a key and label.',
-      );
-    }
-    final type = switch (json['type']) {
-      null || 'text' => PluginPromptFormFieldType.text,
-      'select' => PluginPromptFormFieldType.select,
-      _ => throw const FormatException('Invalid prompt form field type.'),
-    };
-    final defaultValue = json['defaultValue'] as String?;
-    final options = <PluginPromptFormOption>[];
-    final optionValues = <String>{};
-    for (final raw in (json['options'] as List? ?? const [])) {
-      if (raw case {'value': final String value, 'label': final rawLabel}) {
-        final label = LocalizedText.parse(rawLabel);
-        if (label.isNotEmpty && optionValues.add(value)) {
-          options.add(PluginPromptFormOption(value: value, label: label));
-          continue;
-        }
-      }
-      throw const FormatException('Invalid or duplicate prompt form option.');
-    }
-    if (type == PluginPromptFormFieldType.select &&
-        (options.isEmpty ||
-            (defaultValue != null && !optionValues.contains(defaultValue)))) {
-      throw const FormatException(
-        'A select field requires options and a matching default value, if supplied.',
-      );
-    }
+  static const Set<String> _forbiddenKeys = {
+    '__proto__',
+    'constructor',
+    'prototype',
+  };
+  static final RegExp _controlChars = RegExp(r'[\x00-\x1f\x7f]');
 
-    final showWhen = <PluginPromptFormCondition>[];
-    for (final raw in (json['showWhen'] as List? ?? const [])) {
-      if (raw case {'key': final String key, 'anyOf': final List anyOf}
-          when anyOf.every((value) => value is String)) {
-        showWhen.add(
-          PluginPromptFormCondition(
-            key: key,
-            anyOf: List<String>.unmodifiable(anyOf),
-          ),
-        );
-      } else {
-        throw const FormatException('Invalid prompt form condition.');
-      }
+  factory PluginPromptFormField.fromJson(Map<Object?, Object?> json) {
+    final rawKey = json['key'];
+    if (rawKey is! String ||
+        rawKey.trim().isEmpty ||
+        _controlChars.hasMatch(rawKey)) {
+      throw const FormatException(
+        'host/promptForm field requires a valid non-empty "key".',
+      );
     }
-    return PluginPromptFormField(
-      key: key,
-      label: label,
-      type: type,
-      defaultValue: defaultValue,
-      placeholder: LocalizedText.parseOptional(json['placeholder']),
-      required: json['required'] == true,
-      secret: json['secret'] == true,
-      options: List.unmodifiable(options),
-      showWhen: List.unmodifiable(showWhen),
-    );
+    if (_forbiddenKeys.contains(rawKey)) {
+      throw FormatException(
+        'host/promptForm field key "$rawKey" is not allowed.',
+      );
+    }
+    final type = PluginPromptFormFieldType.parse(json['type']);
+    if (type == null) {
+      throw FormatException(
+        'host/promptForm field "$rawKey" has unsupported type "${json['type']}".',
+      );
+    }
+    final label = LocalizedText.parse(json['label']);
+    if (label.isEmpty) {
+      throw FormatException(
+        'host/promptForm field "$rawKey" requires a non-empty "label".',
+      );
+    }
+    final description = LocalizedText.parseOptional(json['description']);
+    final placeholder = LocalizedText.parseOptional(json['placeholder']);
+    final required = json['required'] == true;
+
+    switch (type) {
+      case PluginPromptFormFieldType.string:
+        final rawDefault = json['defaultValue'];
+        if (rawDefault != null && rawDefault is! String) {
+          throw FormatException(
+            'host/promptForm string field "$rawKey" defaultValue must be a string.',
+          );
+        }
+        final secret = json['secret'] == true;
+        final multiline = !secret && json['multiline'] == true;
+        return PluginPromptFormField(
+          key: rawKey,
+          type: type,
+          label: label,
+          description: description,
+          placeholder: placeholder,
+          defaultValue: rawDefault as String?,
+          required: required,
+          secret: secret,
+          multiline: multiline,
+        );
+
+      case PluginPromptFormFieldType.number:
+        num? parseFinite(Object? value, String name) {
+          if (value == null) return null;
+          if (value is! num || !value.isFinite) {
+            throw FormatException(
+              'host/promptForm number field "$rawKey" $name must be a finite number.',
+            );
+          }
+          return value;
+        }
+
+        final defaultValue = parseFinite(json['defaultValue'], 'defaultValue');
+        final min = parseFinite(json['min'], 'min');
+        final max = parseFinite(json['max'], 'max');
+        if (min != null && max != null && min > max) {
+          throw FormatException(
+            'host/promptForm number field "$rawKey" min cannot exceed max.',
+          );
+        }
+        return PluginPromptFormField(
+          key: rawKey,
+          type: type,
+          label: label,
+          description: description,
+          placeholder: placeholder,
+          defaultValue: defaultValue,
+          required: required,
+          min: min,
+          max: max,
+          integer: json['integer'] == true,
+        );
+
+      case PluginPromptFormFieldType.boolean:
+        final rawDefault = json['defaultValue'];
+        if (rawDefault != null && rawDefault is! bool) {
+          throw FormatException(
+            'host/promptForm boolean field "$rawKey" defaultValue must be a boolean.',
+          );
+        }
+        return PluginPromptFormField(
+          key: rawKey,
+          type: type,
+          label: label,
+          description: description,
+          defaultValue: rawDefault as bool?,
+        );
+
+      case PluginPromptFormFieldType.enumeration:
+        final rawOptions = json['options'];
+        if (rawOptions is! List || rawOptions.isEmpty) {
+          throw FormatException(
+            'host/promptForm enum field "$rawKey" requires non-empty "options".',
+          );
+        }
+        final seen = <String>{};
+        final options = <PluginPromptFormOption>[];
+        for (final item in rawOptions) {
+          if (item is! Map) {
+            throw FormatException(
+              'host/promptForm enum field "$rawKey" options must be objects.',
+            );
+          }
+          final opt = PluginPromptFormOption.fromJson(item);
+          if (!seen.add(opt.value)) {
+            throw FormatException(
+              'host/promptForm enum field "$rawKey" has duplicate option "${opt.value}".',
+            );
+          }
+          options.add(opt);
+        }
+        final rawDefault = json['defaultValue'];
+        if (rawDefault != null && rawDefault is! String) {
+          throw FormatException(
+            'host/promptForm enum field "$rawKey" defaultValue must be a string.',
+          );
+        }
+        return PluginPromptFormField(
+          key: rawKey,
+          type: type,
+          label: label,
+          description: description,
+          defaultValue: rawDefault as String?,
+          required: required,
+          options: List.unmodifiable(options),
+        );
+    }
   }
 
   final String key;
-  final LocalizedText label;
   final PluginPromptFormFieldType type;
-  final String? defaultValue;
+  final LocalizedText label;
+  final LocalizedText? description;
   final LocalizedText? placeholder;
+  final Object? defaultValue;
   final bool required;
   final bool secret;
+  final bool multiline;
+  final num? min;
+  final num? max;
+  final bool integer;
   final List<PluginPromptFormOption> options;
-  final List<PluginPromptFormCondition> showWhen;
+
+  Map<String, Object?> toJson() => {
+    'key': key,
+    'type': type.jsonName,
+    'label': label.toJson(),
+    if (description case final d?) 'description': d.toJson(),
+    if (placeholder case final p?) 'placeholder': p.toJson(),
+    if (defaultValue != null) 'defaultValue': defaultValue,
+    if (required) 'required': true,
+    if (secret) 'secret': true,
+    if (multiline) 'multiline': true,
+    if (min != null) 'min': min,
+    if (max != null) 'max': max,
+    if (integer) 'integer': true,
+    if (options.isNotEmpty) 'options': [for (final o in options) o.toJson()],
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is PluginPromptFormField &&
+      other.key == key &&
+      other.type == type &&
+      other.label == label &&
+      other.description == description &&
+      other.placeholder == placeholder &&
+      other.defaultValue == defaultValue &&
+      other.required == required &&
+      other.secret == secret &&
+      other.multiline == multiline &&
+      other.min == min &&
+      other.max == max &&
+      other.integer == integer &&
+      listEquals(other.options, options);
+
+  @override
+  int get hashCode => Object.hash(
+    key,
+    type,
+    label,
+    description,
+    placeholder,
+    defaultValue,
+    required,
+    secret,
+    multiline,
+    min,
+    max,
+    integer,
+    Object.hashAll(options),
+  );
 }
 
-typedef PluginPromptFormHandler = Future<Map<String, String>?> Function(
-  PluginPromptFormRequest request,
-);
-
-/// Structured modal request received via `host/promptForm`.
+/// Multi-field modal form request received via `host/promptForm`.
 @immutable
 class PluginPromptFormRequest {
   const PluginPromptFormRequest({
     required this.title,
     this.message,
-    this.submitLabel,
     required this.fields,
+    this.confirmLabel,
+    this.cancelLabel,
   });
+
+  static const int maxFields = 50;
 
   factory PluginPromptFormRequest.fromJson(Map<Object?, Object?> json) {
     final title = LocalizedText.parse(json['title']);
@@ -1471,33 +1747,72 @@ class PluginPromptFormRequest {
       throw const FormatException('host/promptForm requires a title.');
     }
     final rawFields = json['fields'];
-    if (rawFields is! List || rawFields.isEmpty || rawFields.length > 24) {
-      throw const FormatException('A prompt form requires 1–24 fields.');
+    if (rawFields is! List || rawFields.isEmpty) {
+      throw const FormatException(
+        'host/promptForm requires a non-empty "fields" array.',
+      );
     }
+    if (rawFields.length > maxFields) {
+      throw const FormatException(
+        'host/promptForm supports at most $maxFields fields.',
+      );
+    }
+    final seenKeys = <String>{};
     final fields = <PluginPromptFormField>[];
-    final keys = <String>{};
-    for (final raw in rawFields) {
-      if (raw is! Map) {
-        throw const FormatException('Invalid prompt form field.');
+    for (final item in rawFields) {
+      if (item is! Map) {
+        throw const FormatException(
+          'host/promptForm fields entries must be objects.',
+        );
       }
-      final field = PluginPromptFormField.fromJson(raw);
-      if (!keys.add(field.key)) {
-        throw const FormatException('Prompt form field keys must be unique.');
+      final field = PluginPromptFormField.fromJson(item);
+      if (!seenKeys.add(field.key)) {
+        throw FormatException(
+          'Duplicate host/promptForm field key "${field.key}".',
+        );
       }
       fields.add(field);
     }
     return PluginPromptFormRequest(
       title: title,
       message: LocalizedText.parseOptional(json['message']),
-      submitLabel: LocalizedText.parseOptional(json['submitLabel']),
       fields: List.unmodifiable(fields),
+      confirmLabel: LocalizedText.parseOptional(json['confirmLabel']),
+      cancelLabel: LocalizedText.parseOptional(json['cancelLabel']),
     );
   }
 
   final LocalizedText title;
   final LocalizedText? message;
-  final LocalizedText? submitLabel;
   final List<PluginPromptFormField> fields;
+  final LocalizedText? confirmLabel;
+  final LocalizedText? cancelLabel;
+
+  Map<String, Object?> toJson() => {
+    'title': title.toJson(),
+    if (message case final m?) 'message': m.toJson(),
+    'fields': [for (final f in fields) f.toJson()],
+    if (confirmLabel case final c?) 'confirmLabel': c.toJson(),
+    if (cancelLabel case final c?) 'cancelLabel': c.toJson(),
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is PluginPromptFormRequest &&
+      other.title == title &&
+      other.message == message &&
+      listEquals(other.fields, fields) &&
+      other.confirmLabel == confirmLabel &&
+      other.cancelLabel == cancelLabel;
+
+  @override
+  int get hashCode => Object.hash(
+    title,
+    message,
+    Object.hashAll(fields),
+    confirmLabel,
+    cancelLabel,
+  );
 }
 
 /// Asset download-and-upload request received via `host/downloadAsset`.

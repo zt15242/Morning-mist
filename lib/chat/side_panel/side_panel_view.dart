@@ -64,6 +64,8 @@ import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../usage/ui/conversation_usage_view.dart';
 import '../../usage/usage_ledger.dart';
+import '../../orchestrator/orchestrator_board.dart' show OrchestratorMemberView;
+import '../../orchestrator/ui/orchestrator_side_panel.dart';
 import '../chat_session.dart';
 import '../widgets/code_citation.dart' show CodeColorizer;
 import '../widgets/plan_start.dart';
@@ -575,6 +577,8 @@ class AgentSidePanelView extends StatelessWidget {
     this.worktreesOf,
     this.onAddFolder,
     this.onRemoveFolder,
+    this.onOpenOrchestratorMember,
+    this.onOpenOrchestratorCoordinator,
     this.titleBarInset = 0,
     this.leading,
     this.onManagePlugins,
@@ -624,6 +628,15 @@ class AgentSidePanelView extends StatelessWidget {
   /// IDE's explorer has them.
   final VoidCallback? onAddFolder;
   final ValueChanged<String>? onRemoveFolder;
+
+  /// Opens an orchestrator worker conversation (for example as a second-level
+  /// conversation inside the coordinator pane without switching or refreshing
+  /// the side panel). Falls back to [SessionLinks] when omitted.
+  final ValueChanged<OrchestratorMemberView>? onOpenOrchestratorMember;
+
+  /// Returns to the coordinator conversation when the coordinator itself is
+  /// clicked in the Orchestrator board or graph.
+  final VoidCallback? onOpenOrchestratorCoordinator;
 
   bool get _isWorkspace => workspaceName != null;
 
@@ -737,29 +750,41 @@ class AgentSidePanelView extends StatelessWidget {
     ]),
     builder: (context, _) {
       final tabs = panel.tabsOf(session);
+      final shown = panel.effectiveSection(
+        session,
+        orchestratorAvailable: isOrchestratorSectionOffered(session),
+      );
       // Its pages' tabs on the window's color, along its top as the
       // conversation's title bar is; the page on a card under them.
       return IslandTabbedCard(
         tabsHeight: AppMetrics.titleBarHeight,
         color: AppColors.code,
         // The Git log its own cards.
-        card: tabs.shown != SidePanelSection.changes || _git == null,
+        card: shown != SidePanelSection.changes || _git == null,
         tabs: _SectionBar(
           panel: panel,
           session: session,
           tabs: tabs,
+          shown: shown,
           changes: _gits.fold(0, (sum, git) => sum + (git.state?.count ?? 0)),
           inset: titleBarInset,
           leading: leading,
           windowTitleBar: windowTitleBar,
         ),
-        body: switch (tabs.shown) {
+        body: switch (shown) {
           SidePanelSection.files => _filesPage(context, tabs),
           SidePanelSection.changes => _changesPage(context, tabs),
           SidePanelSection.terminal => _terminalPage(context, tabs),
           SidePanelSection.usage => ConversationUsageView(
             key: ValueKey(('page', SidePanelSection.usage, session)),
             session: session,
+          ),
+          SidePanelSection.orchestrator => OrchestratorSidePanel(
+            key: ValueKey(('page', SidePanelSection.orchestrator, session)),
+            runtime: session.orchestratorOrNull,
+            stateKey: session,
+            onOpenMember: onOpenOrchestratorMember,
+            onOpenCoordinator: onOpenOrchestratorCoordinator,
           ),
           SidePanelSection.plugins => ChatPluginsPanel(
             key: ValueKey(('plugin-page', tabs.pluginId, session)),
@@ -1552,18 +1577,20 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.changes => Codicons.sourceControl,
     SidePanelSection.terminal => Codicons.terminal,
     SidePanelSection.usage => SvgIcons.usage,
+    SidePanelSection.orchestrator => SvgIcons.swarm,
     SidePanelSection.plan => Codicons.checklist,
     SidePanelSection.ports => Codicons.plug,
     SidePanelSection.plugins => Codicons.extensions,
   };
 
-  /// The command that shows it; none for the plan's, there only at times.
+  /// The command that shows it; none for dynamic sections, there only at times.
   String? get command => switch (this) {
     SidePanelSection.files => ChatCommandIds.sidePanelFiles,
     SidePanelSection.changes => ChatCommandIds.sidePanelChanges,
     SidePanelSection.terminal => ChatCommandIds.sidePanelTerminal,
     SidePanelSection.usage => ChatCommandIds.sidePanelUsage,
     SidePanelSection.plan ||
+    SidePanelSection.orchestrator ||
     SidePanelSection.ports ||
     SidePanelSection.plugins => null,
   };
@@ -1573,11 +1600,19 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.changes => context.l10n.sidePanelChanges,
     SidePanelSection.terminal => context.l10n.sidePanelTerminal,
     SidePanelSection.usage => context.l10n.sidePanelUsage,
+    SidePanelSection.orchestrator => context.l10n.sidePanelOrchestrator,
     SidePanelSection.plan => context.l10n.sidePanelPlan,
     SidePanelSection.ports => context.l10n.sidePanelPorts,
     SidePanelSection.plugins => context.l10n.sidebarPlugins,
   };
 }
+
+/// Whether [session]'s Orchestrator board page is offered: whenever the
+/// conversation is in Orchestrator mode or has recorded/live orchestration
+/// activity.
+bool isOrchestratorSectionOffered(ChatSession? session) =>
+    session != null &&
+    (session.isOrchestratorSwarmActive || session.isOrchestratorMode);
 
 /// The SSH host of [session]'s project, whose ports its ports page lists;
 /// null for one of this machine's (or of WSL, whose are this machine's).
@@ -1673,6 +1708,8 @@ class SidePanelRail extends StatelessWidget {
               .where((task) => task.status == CommandStatus.running)
               .length ??
           0,
+    SidePanelSection.orchestrator =>
+      session?.runningOrchestratorMemberCount ?? 0,
     SidePanelSection.files ||
     SidePanelSection.usage ||
     SidePanelSection.plan ||
@@ -1713,6 +1750,8 @@ class SidePanelRail extends StatelessWidget {
             for (final section in alwaysShownSections)
               if (section != SidePanelSection.usage || _usageOffered(session))
                 _sectionEntry(context, section),
+            if (isOrchestratorSectionOffered(session))
+              _sectionEntry(context, SidePanelSection.orchestrator),
             if (panel case final panel?)
               if (onSelectPlugin case final select?)
                 for (final plugin in panel.chatPlugins)
@@ -1783,6 +1822,7 @@ class _SectionBar extends StatefulWidget {
     required this.panel,
     required this.session,
     required this.tabs,
+    required this.shown,
     required this.changes,
     this.inset = 0,
     this.leading,
@@ -1791,6 +1831,7 @@ class _SectionBar extends StatefulWidget {
   final AgentSidePanel panel;
   final ChatSession session;
   final SidePanelTabs tabs;
+  final SidePanelSection shown;
 
   /// See [AgentSidePanelView.windowTitleBar].
   final bool windowTitleBar;
@@ -1839,6 +1880,7 @@ class _SectionBarState extends State<_SectionBar> {
       command: section.command,
       count: switch (section) {
         SidePanelSection.changes => widget.changes,
+        SidePanelSection.orchestrator => session.runningOrchestratorMemberCount,
         SidePanelSection.terminal => running,
         _ => 0,
       },
@@ -1856,6 +1898,8 @@ class _SectionBarState extends State<_SectionBar> {
           plugin,
           () => widget.panel.showPlugin(session, plugin.id),
         ),
+      if (isOrchestratorSectionOffered(session))
+        builtin(SidePanelSection.orchestrator),
       if (widget.tabs.plan != null) builtin(SidePanelSection.plan),
       if (_portsHost(session) != null) builtin(SidePanelSection.ports),
     ];
@@ -1912,7 +1956,6 @@ class _SectionBarState extends State<_SectionBar> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final panel = widget.panel;
     final session = widget.session;
     final tabs = widget.tabs;
     final inset = widget.inset;
@@ -1924,7 +1967,7 @@ class _SectionBarState extends State<_SectionBar> {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final entries = _sections(context);
-          final Object shown = tabs.pluginId ?? tabs.shown;
+          final Object shown = tabs.pluginId ?? widget.shown;
           final atStart = inset == 0 && leading == null;
           final available =
               constraints.maxWidth -
@@ -2002,7 +2045,7 @@ class _SectionBarState extends State<_SectionBar> {
                         showChatLayoutPicker(
                           context,
                           anchor: box.localToGlobal(Offset.zero) & box.size,
-                          panel: panel,
+                          panel: widget.panel,
                         ),
                       );
                     },
@@ -2017,7 +2060,7 @@ class _SectionBarState extends State<_SectionBar> {
                     l10n.sidePanelHide,
                     ChatCommandIds.toggleSidePanel,
                   ),
-                  onPressed: () => panel.hideFor(session),
+                  onPressed: () => widget.panel.hideFor(widget.session),
                 ),
               ),
               const SizedBox(width: 2),

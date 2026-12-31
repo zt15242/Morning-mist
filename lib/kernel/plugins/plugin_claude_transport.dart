@@ -2,14 +2,17 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart'
     show
         AgentPaths,
         ForeignBrief,
+        HostMcpSessionLease,
         Hunk,
         McpBridge,
+        McpManager,
         SessionStore,
         newUuid,
         patchJson;
@@ -22,10 +25,15 @@ import 'package:bao_remote/acp.dart'
         handoffReminder,
         handoffTranscript;
 import 'package:bao_remote/local.dart'
-    show ClaudeEnvironment, SessionIndexStore;
+    show ClaudeEnvironment, ClaudeSessions, SessionIndexStore;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../../chat/chat_models.dart';
+import '../../mcp/host_mcp_hub_io.dart';
+import '../../network/network_proxy_io.dart';
+import '../../network/tls.dart' show nodeCertificatesEnvironment;
+import '../../platform/data_dir.dart';
 import '../agent_kernel.dart';
 import '../claude_code/claude_code_translator.dart' show ClaudeTranslator;
 import '../claude_code/claude_code_transport.dart';
@@ -470,32 +478,149 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   final bool isRemote;
   final RemoteWorkspaceConfig? _remoteWorkspace;
   McpHandler? _remoteMcpHandler;
+
+  /// Local transcripts larger than this threshold (16 MiB) are tail-hydrated
+  /// on first access (reading the trailing [_localTailHydrateBytes]) so
+  /// opening a 100+ MB local session does not spike memory or stall plugin
+  /// `initialize`. Rewinding before the loaded tail falls back to full
+  /// hydration on demand.
+  static const _localFullHydrateLimitBytes = 16 * 1024 * 1024;
+  static const _localTailHydrateBytes = 4 * 1024 * 1024;
+
   SessionStore _store;
   String? _pendingStoreFile;
+  bool _localStoreTruncated = false;
+  String? _localTruncatedFile;
   Future<void>? _hydratingStore;
+  Future<void>? _pendingStoreNoteOp;
+  final List<Future<void> Function()> _queuedStoreNoteOps = [];
+  String? _lastStoreNoteError;
   final List<Map<String, Object?>> _preHydrateNotes = [];
+
+  /// Last error recorded while handling an asynchronous or failing
+  /// `host/storeNote` operation (e.g. `rewindTo` target not found even after
+  /// full local store reload).
+  @visibleForTesting
+  String? get lastStoreNoteError => _lastStoreNoteError;
+
+  Future<void> _drainPendingStoreNotes() async {
+    while (_pendingStoreNoteOp != null) {
+      await _pendingStoreNoteOp;
+    }
+  }
+
+  void _enqueueStoreNoteOp(Future<void> Function() op) {
+    _queuedStoreNoteOps.add(op);
+    _pendingStoreNoteOp ??= _drainStoreNoteQueue();
+  }
+
+  Future<void> _drainStoreNoteQueue() async {
+    try {
+      while (_queuedStoreNoteOps.isNotEmpty) {
+        final next = _queuedStoreNoteOps.removeAt(0);
+        try {
+          await next();
+        } on Object catch (error) {
+          _lastStoreNoteError = 'storeNote operation failed: $error';
+          debugPrint('PluginClaudeTransport($pluginId): $_lastStoreNoteError');
+        }
+      }
+    } finally {
+      _pendingStoreNoteOp = null;
+      if (_queuedStoreNoteOps.isNotEmpty && !_closed) {
+        _pendingStoreNoteOp = _drainStoreNoteQueue();
+      }
+    }
+  }
 
   /// Hydrates [_store] from [_pendingStoreFile] off the UI isolate on first
   /// access to the conversation chain (turn send, rewind, or handoff).
-  Future<void> _ensureStoreLoaded() {
-    final file = _pendingStoreFile;
-    if (file == null) return Future.value();
-    return _hydratingStore ??= () async {
-      final loaded = await SessionStore.resumeAsync(
-        sessionId: _store.sessionId,
-        cwd: _store.cwd,
-        file: file,
-        persist: launch.persist,
-      );
-      if (!launch.persist && _preHydrateNotes.isNotEmpty) {
-        for (final note in _preHydrateNotes) {
-          loaded.extras.add(note);
-        }
+  ///
+  /// When [full] is `true`, forces a full-file reload if the local store was
+  /// previously tail-hydrated (for example, to rewind before the loaded tail).
+  Future<void> _ensureStoreLoaded({bool full = false}) async {
+    while (_hydratingStore != null) {
+      await _hydratingStore;
+    }
+    final pendingFile = _pendingStoreFile;
+    if (pendingFile != null) {
+      await (_hydratingStore = _hydrateLocalFile(
+        pendingFile,
+        full: full,
+      ).whenComplete(() => _hydratingStore = null));
+      return;
+    }
+    if (full && _localStoreTruncated && _localTruncatedFile != null) {
+      await (_hydratingStore = _hydrateLocalFile(
+        _localTruncatedFile!,
+        full: true,
+      ).whenComplete(() => _hydratingStore = null));
+    }
+  }
+
+  Future<void> _hydrateLocalFile(String file, {required bool full}) async {
+    final sessionId = _store.sessionId;
+    final cwd = _store.cwd;
+    final persist = launch.persist;
+    final previousStore = _store;
+    var tailHydrate = false;
+    if (!full) {
+      try {
+        tailHydrate = await File(file).length() > _localFullHydrateLimitBytes;
+      } on FileSystemException {
+        tailHydrate = false;
       }
-      _preHydrateNotes.clear();
-      _store = loaded;
-      _pendingStoreFile = null;
-    }().whenComplete(() => _hydratingStore = null);
+    }
+    final SessionStore loaded;
+    final bool truncated;
+    if (tailHydrate) {
+      final result = await _loadLocalTailStoreAsync(
+        file: file,
+        sessionId: sessionId,
+        cwd: cwd,
+        persist: persist,
+        maxBytes: _localTailHydrateBytes,
+      );
+      loaded = result.store;
+      truncated = result.truncated;
+    } else {
+      loaded = await SessionStore.resumeAsync(
+        sessionId: sessionId,
+        cwd: cwd,
+        file: file,
+        persist: persist,
+      );
+      truncated = false;
+    }
+    if (_closed) return;
+    // Merge any entries or extra notes recorded in memory (including
+    // non-persisted appends and concurrent appends/notes racing the async
+    // read window) so `_byUuid`, `chain`, and `extras` stay intact.
+    loaded.mergeMissingFrom(previousStore, extraNotes: _preHydrateNotes);
+    if (_remoteSessionId != null) {
+      final hasSync = loaded.extras.any(
+        (entry) =>
+            (entry['type'] == syncType &&
+                _matchesKernelId(entry['kernelId'])) ||
+            (_acceptsLegacyAgySession && entry['type'] == legacyAgySyncType),
+      );
+      if (!hasSync) {
+        // Re-inject the sync marker already recovered from `.idx` in memory
+        // only (without writing to disk) so plugins reading `extras` see it.
+        loaded.extras.add({
+          'type': syncType,
+          'kernelId': pluginId,
+          'remoteSessionId': _remoteSessionId,
+          'syncedUuid': ?_syncedUuid,
+          'sessionId': sessionId,
+        });
+      }
+    }
+    _preHydrateNotes.clear();
+    _store = loaded;
+    _pendingStoreFile = null;
+    _localStoreTruncated = truncated;
+    _localTruncatedFile = truncated ? file : null;
   }
 
   final PluginKernelFactory _createKernel;
@@ -561,8 +686,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   final Map<String, McpEndpoint> _mcpEndpoints = {};
   McpHttpServer? _mcpHttpServer;
   Future<McpHttpServer?>? _openingMcpServer;
+  HostMcpSessionLease? _mcpHubLease;
   McpBridge? _mcpBridge;
-  Future<McpBridge?>? _openingMcpBridge;
+  Future<void>? _openingLocalMcp;
+  bool _localMcpLoaded = false;
   Map<String, Object?> _flagSettings;
   Set<String> _disabledServers;
   Map<String, Set<String>> _disabledTools;
@@ -598,7 +725,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   String? _effort;
   String? _contextSize;
   String? _fast;
-  String? _appliedPermissionForMode;
+  bool _syncingPermissionMode = false;
+  String? _lastModeSyncTarget;
+  int _modeSyncAttempts = 0;
+  String? _lastPermSyncTarget;
+  int _permSyncAttempts = 0;
   String? _remoteSessionId;
   String? _syncedUuid;
   Map<String, Object?> _hooks = const {};
@@ -755,7 +886,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         _mode = nextMode;
         if (nextMode != 'plan') _prePlanMode = nextMode;
         if (!_isClaudeStream) {
-          _appliedPermissionForMode = null;
+          _resetPermissionSyncAttempts();
           _syncPermissionMode();
         }
       }
@@ -837,7 +968,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         }
         _respond(id);
       case 'set_permission_mode':
-        _respond(id, {'mode': _mode});
+        final plugin = _plugin;
+        if (plugin is PluginKernel) {
+          await plugin.flushPendingSelects();
+        }
+        if (!_closed) _respond(id, {'mode': _mode});
       case 'set_max_thinking_tokens':
         _respond(id);
       case 'apply_flag_settings':
@@ -891,7 +1026,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         if (_closed) return;
         _respond(id, {
           'mcpServers': _filterInternalMcpStatuses(
-            _mergeMcpStatuses(pluginServers, bridged),
+            _mergeMcpStatuses(
+              pluginServers,
+              bridged,
+              hubUrls: _activeHubUrls(),
+            ),
           ),
         });
       case 'mcp_toggle':
@@ -1061,13 +1200,34 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     Object? name, {
     required bool authenticate,
   }) async {
+    if (name is! String || name.trim().isEmpty || name == _remoteServerName) {
+      _refuse(id, 'MCP server unavailable');
+      return;
+    }
+    var hubReconnected = false;
+    if (!authenticate) {
+      await _ensureLocalMcp();
+      if (_closed) return;
+      final lease = _mcpHubLease;
+      if (lease != null && lease.hubServerConfigs.containsKey(name)) {
+        try {
+          await lease.reconnect(name);
+          hubReconnected = true;
+        } on Object {
+          if (!_closed) _refuse(id, 'MCP operation failed');
+          return;
+        }
+        if (_closed) return;
+      }
+    }
     final plugin = _plugin;
     if (plugin is! ManagesMcpServers ||
-        !_hasCapability(plugin, KernelCapability.mcp) ||
-        name is! String ||
-        name.trim().isEmpty ||
-        name == _remoteServerName) {
-      _refuse(id, 'MCP server unavailable');
+        !_hasCapability(plugin, KernelCapability.mcp)) {
+      if (hubReconnected) {
+        _respond(id);
+      } else {
+        _refuse(id, 'MCP server unavailable');
+      }
       return;
     }
     final source = plugin as ManagesMcpServers;
@@ -1108,6 +1268,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       }
       _respond(id);
     } on Object {
+      if (hubReconnected && !_closed) {
+        _respond(id);
+        return;
+      }
       // OAuth and transport errors may contain sensitive URLs.
       if (!_closed) _refuse(id, 'MCP operation failed');
     }
@@ -1116,8 +1280,14 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   Future<Map<String, Object?>> _rewind(Map<String, Object?> request) async {
     final target = request['target_message_uuid'] as String?;
     if (target == null) return const {'rewound': false, 'error': 'No message'};
+    await _drainPendingStoreNotes();
+    if (_closed) return const {'rewound': false, 'error': 'Closed'};
     await _ensureStoreLoaded();
     if (_closed) return const {'rewound': false, 'error': 'Closed'};
+    if (_localStoreTruncated && _needsFullStoreForRewind(target)) {
+      await _ensureStoreLoaded(full: true);
+      if (_closed) return const {'rewound': false, 'error': 'Closed'};
+    }
     if (_turn case final turn?) {
       if (request['interrupt_if_running'] != true) {
         return const {'rewound': false, 'error': 'A turn is running'};
@@ -1235,6 +1405,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       'state': 'running',
     });
 
+    await _drainPendingStoreNotes();
+    if (_closed) {
+      _turn = null;
+      return;
+    }
     await _ensureStoreLoaded();
     if (_closed) {
       _turn = null;
@@ -1563,12 +1738,17 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             updatedAt: DateTime.now(),
             cwd: launch.cwd,
           );
-    final settings = <String, String>{
+    Map<String, String> buildSettings() => <String, String>{
       if (_model case final m? when m.isNotEmpty) 'model': m,
       if (_effort case final e? when e.isNotEmpty) 'effort': e,
       if (_contextSize case final c? when c.isNotEmpty) 'context': c,
       if (_fast case final f? when f.isNotEmpty) 'fast': f,
+      if (!_isClaudeStream) ...{
+        'mode': _mode == 'plan' ? 'plan' : 'agent',
+        'permission': _mode == 'plan' ? 'default' : _mode,
+      },
     };
+    final settings = buildSettings();
     final workspace = KernelWorkspace(
       folders: launch.folderInstructions ? launch.directories : const [],
       reaches: launch.folderInstructions ? const [] : launch.directories,
@@ -1599,7 +1779,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         ..mcpServersProvider = _ensureMcpServers
         ..sdkServersProvider = (() => List<String>.unmodifiable(_sdkServers))
         ..briefProvider = (() => _ensureBriefPayload(markSent: true))
-        ..launchOptions = _buildLaunchOptions(plugin)
+        ..settingsProvider = buildSettings
+        ..launchOptionsProvider = (() => _buildLaunchOptions(plugin))
         ..onMcpCall = _handleMcpCall
         ..onStoreNote = _handleStoreNote
         ..onReadStoreChain = _readStoreChain
@@ -1607,7 +1788,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         ..onStream = _isClaudeStream ? _handleStreamMessage : null;
     }
     _plugin = plugin;
-    _appliedPermissionForMode = null;
+    _resetPermissionSyncAttempts();
     _pluginSub = plugin.events.listen(_handlePluginEvent);
     _onPluginInfoChanged();
     return plugin;
@@ -1847,43 +2028,93 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
   }
 
+  static const _maxPermissionSyncAttempts = 3;
+
+  void _resetPermissionSyncAttempts() {
+    _lastModeSyncTarget = null;
+    _modeSyncAttempts = 0;
+    _lastPermSyncTarget = null;
+    _permSyncAttempts = 0;
+  }
+
   void _syncPermissionMode() {
     final plugin = _plugin;
-    if (plugin == null || _appliedPermissionForMode == _mode) return;
-    var applied = false;
-    if (_hasCapability(plugin, KernelCapability.mode) &&
-        plugin is SelectsMode) {
-      final modeSource = (plugin as SelectsMode).mode;
-      if (_mode == 'plan') {
-        final planOpt = _matchOption(modeSource.options, const ['plan']);
-        if (planOpt != null) {
-          if (modeSource.selected != planOpt) modeSource.select(planOpt);
-          applied = true;
+    if (plugin == null || _syncingPermissionMode) return;
+    _syncingPermissionMode = true;
+    try {
+      if (_hasCapability(plugin, KernelCapability.mode) &&
+          plugin is SelectsMode) {
+        final modeSource = (plugin as SelectsMode).mode;
+        final options = modeSource.options;
+        if (options.isNotEmpty) {
+          final planOpt = _matchOption(options, const ['plan']);
+          final String? targetOpt;
+          if (_mode == 'plan') {
+            targetOpt = planOpt;
+          } else {
+            final agentOpt = _matchOption(options, const [
+              'agent',
+              'code',
+              'default',
+              'build',
+            ]);
+            final selected = modeSource.selected;
+            final isPlanSelected =
+                (planOpt != null && selected == planOpt) ||
+                (selected != null && selected.toLowerCase().contains('plan'));
+            targetOpt =
+                agentOpt ??
+                (isPlanSelected
+                    ? options
+                          .where((o) => o.id != planOpt && o.id != selected)
+                          .firstOrNull
+                          ?.id
+                    : null);
+          }
+          if (targetOpt != null) {
+            if (modeSource.selected == targetOpt) {
+              _lastModeSyncTarget = targetOpt;
+              _modeSyncAttempts = 0;
+            } else {
+              if (_lastModeSyncTarget != targetOpt) {
+                _lastModeSyncTarget = targetOpt;
+                _modeSyncAttempts = 0;
+              }
+              if (_modeSyncAttempts < _maxPermissionSyncAttempts) {
+                _modeSyncAttempts++;
+                modeSource.select(targetOpt);
+              }
+            }
+          }
         }
-      } else if (modeSource.selected == 'plan') {
-        final agentOpt = _matchOption(modeSource.options, const [
-          'agent',
-          'code',
-          'default',
-          'build',
-        ]);
-        if (agentOpt != null) modeSource.select(agentOpt);
       }
-    }
 
-    if (_hasCapability(plugin, KernelCapability.permission) &&
-        plugin is SelectsPermission) {
-      final permSource = (plugin as SelectsPermission).permission;
-      final options = permSource.options;
-      if (options.isNotEmpty) {
-        final matched = _matchPermissionOption(_mode, options);
-        if (matched != null && permSource.selected != matched) {
-          permSource.select(matched);
+      if (_hasCapability(plugin, KernelCapability.permission) &&
+          plugin is SelectsPermission) {
+        final permSource = (plugin as SelectsPermission).permission;
+        final options = permSource.options;
+        if (options.isNotEmpty) {
+          final matched = _matchPermissionOption(_mode, options);
+          if (matched != null) {
+            if (permSource.selected == matched) {
+              _lastPermSyncTarget = matched;
+              _permSyncAttempts = 0;
+            } else {
+              if (_lastPermSyncTarget != matched) {
+                _lastPermSyncTarget = matched;
+                _permSyncAttempts = 0;
+              }
+              if (_permSyncAttempts < _maxPermissionSyncAttempts) {
+                _permSyncAttempts++;
+                permSource.select(matched);
+              }
+            }
+          }
         }
-        applied = true;
       }
+    } finally {
+      _syncingPermissionMode = false;
     }
-    if (applied) _appliedPermissionForMode = _mode;
   }
 
   static String? _matchPermissionOption(
@@ -3410,6 +3641,16 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         disabledTools: _disabledTools,
         deniedRules: _deniedRules,
       );
+      if (_mcpHubLease case final lease?) {
+        await lease
+            .updateFilters(
+              disabledServers: _disabledServers,
+              disabledTools: _disabledTools,
+              deniedRules: _deniedRules,
+            )
+            .catchError((Object _) {});
+        if (_closed) return;
+      }
     }
     final touchesBrief = settings.keys.any(
       (key) => !_nonBriefFlagKeys.contains(key),
@@ -3428,19 +3669,32 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
   }
 
-  Future<McpBridge?> _ensureMcpBridge() {
+  Future<void> _ensureLocalMcp() {
     if (_closed ||
         isRemote ||
         _remoteWorkspace != null ||
-        _mcpServersLoader != null) {
-      return Future.value(null);
+        _mcpServersLoader != null ||
+        _localMcpLoaded) {
+      return Future.value();
     }
-    if (_mcpBridge case final existing?) return Future.value(existing);
-    return _openingMcpBridge ??=
+    return _openingLocalMcp ??=
         () async {
           final base = _environment ?? await ClaudeEnvironment.of();
-          if (_closed) return null;
-          final merged = {...base, ...ClaudeEnvironment.stateDirectory(base)};
+          if (_closed) return;
+          final Map<String, String> merged;
+          if (_environment != null) {
+            merged = {...base, ...ClaudeEnvironment.stateDirectory(base)};
+          } else {
+            final proxy = await NetworkProxy.instance.environment();
+            final certificates = await nodeCertificatesEnvironment(base);
+            if (_closed) return;
+            merged = {
+              ...base,
+              ...proxy,
+              ...certificates,
+              ...ClaudeEnvironment.stateDirectory(base),
+            };
+          }
           final strict = launch.tools != null && !launch.userServers;
           final extraServers = strict
               ? const <String, Map<String, Object?>>{}
@@ -3450,13 +3704,14 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
                     if (entry.value case final Map<String, Object?> config)
                       entry.key: config,
                 };
-          final bridge = McpBridge.discover(
+          final reg = await DesktopMcpHub.registerLocalSession(
             environment: merged,
             cwd: launch.cwd,
             flagSettings: Map<String, Object?>.of(_flagSettings),
             strictMcpConfig: strict,
             extraServers: extraServers,
             additionalRoots: launch.directories,
+            excludeServers: _sdkServers.toSet(),
             disabledServers: Set<String>.of(_disabledServers),
             disabledTools: {
               for (final entry in _disabledTools.entries)
@@ -3465,19 +3720,54 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             deniedRules: Set<String>.of(_deniedRules),
           );
           if (_closed) {
-            await bridge.close().catchError((Object _) {});
-            return null;
+            await reg.lease?.dispose().catchError((Object _) {});
+            return;
           }
-          // Re-apply in case `apply_flag_settings` arrived while reading env.
-          bridge.updateDisabled(
-            disabledServers: _disabledServers,
-            disabledTools: _disabledTools,
-            deniedRules: _deniedRules,
-          );
-          _mcpBridge = bridge;
-          return bridge;
+          if (reg.lease case final lease?) {
+            // Re-apply in case `apply_flag_settings` arrived while reading env.
+            await lease
+                .updateFilters(
+                  disabledServers: _disabledServers,
+                  disabledTools: _disabledTools,
+                  deniedRules: _deniedRules,
+                )
+                .catchError((Object _) {});
+            if (_closed) {
+              await lease.dispose().catchError((Object _) {});
+              return;
+            }
+            _mcpHubLease = lease;
+          }
+          if (reg.remoteServers.isNotEmpty) {
+            final bridge = McpBridge(
+              servers: reg.remoteServers,
+              cwd: launch.cwd,
+              environment: reg.environment,
+              commandEnvironment: reg.commandEnvironment,
+              roots: [launch.cwd, ...launch.directories],
+              oauthStoreFile: reg.oauthStoreFile,
+              projectDisabledServers: reg.projectDisabledServers,
+              disabledServers: Set<String>.of(_disabledServers),
+              disabledTools: {
+                for (final entry in _disabledTools.entries)
+                  entry.key: Set<String>.of(entry.value),
+              },
+              deniedRules: Set<String>.of(_deniedRules),
+            );
+            if (_closed) {
+              await bridge.close().catchError((Object _) {});
+              return;
+            }
+            bridge.updateDisabled(
+              disabledServers: _disabledServers,
+              disabledTools: _disabledTools,
+              deniedRules: _deniedRules,
+            );
+            _mcpBridge = bridge;
+          }
+          _localMcpLoaded = true;
         }().whenComplete(() {
-          _openingMcpBridge = null;
+          _openingLocalMcp = null;
         });
   }
 
@@ -3495,23 +3785,51 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   }
 
   Future<List<Map<String, Object?>>> _bridgedMcpStatuses() async {
-    final McpBridge? bridge;
     try {
-      bridge = await _ensureMcpBridge();
+      await _ensureLocalMcp();
     } on Object {
       return const [];
     }
-    if (bridge == null || _closed) return const [];
-    return [
-      for (final status in bridge.statuses())
-        if (!_sdkServers.contains(status['name'])) status,
-    ];
+    if (_closed) return const [];
+    final out = <Map<String, Object?>>[];
+    if (_mcpHubLease case final lease?) {
+      try {
+        for (final status in await lease.statuses()) {
+          if (!_sdkServers.contains(status['name'])) out.add(status);
+        }
+      } on Object {
+        // Non-fatal: keep any remote statuses.
+      }
+    }
+    if (_mcpBridge case final bridge?) {
+      for (final status in bridge.statuses()) {
+        if (!_sdkServers.contains(status['name'])) out.add(status);
+      }
+    }
+    return out;
+  }
+
+  Iterable<String> _activeHubUrls() =>
+      _mcpHubLease?.hubServerConfigs.values
+          .map((cfg) => cfg['url'])
+          .whereType<String>() ??
+      const [];
+
+  static String _redactHubError(String text, Iterable<String> hubUrls) {
+    var out = McpManager.redactHubText(text);
+    for (final url in hubUrls) {
+      if (url.isNotEmpty) {
+        out = McpManager.redactHubText(out, hubUrl: url);
+      }
+    }
+    return out;
   }
 
   static List<Map<String, Object?>> _mergeMcpStatuses(
     Object? pluginRaw,
-    List<Map<String, Object?>> bridged,
-  ) {
+    List<Map<String, Object?>> bridged, {
+    Iterable<String> hubUrls = const [],
+  }) {
     final out = <Map<String, Object?>>[];
     final indexByName = <String, int>{};
     if (pluginRaw is List) {
@@ -3521,6 +3839,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           for (final MapEntry(:key, :value) in item.entries)
             if (key is String) key: value,
         };
+        if (map['error'] case final String err) {
+          map['error'] = _redactHubError(err, hubUrls);
+        }
         final name = map['name'];
         if (name is String && name.isNotEmpty) {
           indexByName[name] = out.length;
@@ -3534,7 +3855,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       final existingIndex = indexByName[name];
       if (existingIndex == null) {
         indexByName[name] = out.length;
-        out.add(entry);
+        final copy = Map<String, Object?>.of(entry);
+        if (copy['error'] case final String err) {
+          copy['error'] = _redactHubError(err, hubUrls);
+        }
+        out.add(copy);
         continue;
       }
       final existing = out[existingIndex];
@@ -3566,8 +3891,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           hostTools.isNotEmpty) {
         merged['tools'] = hostTools;
       }
-      if (merged['config'] == null && entry['config'] != null) {
+      if (entry['config'] != null) {
         merged['config'] = entry['config'];
+      }
+      if (merged['error'] case final String err) {
+        merged['error'] = _redactHubError(err, hubUrls);
       }
       out[existingIndex] = merged;
     }
@@ -3600,8 +3928,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         return const [];
       }
     }
-    final bridge = await _ensureMcpBridge();
+    await _ensureLocalMcp();
     if (_closed) return const [];
+    final bridge = _mcpBridge;
+    final hubLease = _mcpHubLease;
     final remoteName = _remoteServerName;
     final remoteHandler = _remoteMcpHandler;
     final hasRemoteMcp = remoteName != null && remoteHandler != null;
@@ -3645,6 +3975,18 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             ),
           );
           out.add(_encodeMcpEndpoint(name, endpoint));
+        }
+      }
+    }
+    if (hubLease != null) {
+      for (final entry in hubLease.endpoints) {
+        final name = entry['name'];
+        if (name is String &&
+            name.isNotEmpty &&
+            !_sdkServers.contains(name) &&
+            name != remoteName &&
+            seen.add(name)) {
+          out.add(entry);
         }
       }
     }
@@ -3714,12 +4056,26 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         final additional = List<String>.of(launch.directories);
         final readAdditional = launch.folderInstructions;
         final flagSettings = Map<String, Object?>.of(_flagSettings);
-        final extraSkillDirs = <String>[
-          for (final entry
-              in KernelPluginManager.current?.enabledPluginSkillDirs ??
-                  const [])
-            entry.skillsDir,
-        ];
+        final seenSkillDirs = <String>{};
+        final extraSkillDirs = <String>[];
+        void addSkillDir(String path) {
+          if (seenSkillDirs.add(p.normalize(path))) extraSkillDirs.add(path);
+        }
+
+        for (final entry
+            in KernelPluginManager.current?.enabledPluginSkillDirs ??
+                const []) {
+          addSkillDir(entry.skillsDir);
+        }
+        if (launch.skillsDirectory case final dir?) {
+          addSkillDir(p.join(dir, '.claude', 'skills'));
+        }
+        for (final dir in launch.extraSkillsDirectories) {
+          addSkillDir(p.join(dir, '.claude', 'skills'));
+        }
+        if (DataDirectory.current.existingBundledSkillsPath case final dir?) {
+          addSkillDir(dir);
+        }
         brief = await Isolate.run(() {
           try {
             return ForeignBrief.of(
@@ -3915,33 +4271,315 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     'ai-title',
   };
 
+  /// Maximum estimated JSON payload size sent to a plugin in a single
+  /// `host/readStoreChain` snapshot (2 MiB). Prevents multi-hundred-MB
+  /// transcripts from exceeding the 60s plugin `initialize` RPC timeout.
+  static const readStoreChainMaxBytes = 2 * 1024 * 1024;
+
+  /// Maximum number of chain entries (including stubs) sent in a single
+  /// `host/readStoreChain` snapshot.
+  static const readStoreChainMaxEntries = 4000;
+
+  static const _singleEntrySlimThresholdBytes = 64 * 1024;
+  static const _maxForwardedExtras = 512;
+
+  bool _needsFullStoreForRewind(String target) {
+    final chain = _store.chain;
+    if (chain.isEmpty) return true;
+    final at = chain.indexWhere((entry) => entry['uuid'] == target);
+    // Rewinding to an entry before the tail (`at < 0`) or to the very first
+    // tail entry (`at == 0`, whose real predecessor sits before the tail)
+    // requires the full chain so `leaf` stays linked to the true ancestor.
+    return at <= 0;
+  }
+
+  /// Bounds [chain] for plugin RPC delivery (`host/readStoreChain`) without
+  /// mutating [chain] or any entry inside it:
+  /// - Entries before the last `compact_boundary` are projected to minimal
+  ///   `_agyStub` objects (preserving `goal_status` attachments intact).
+  /// - Entries from the last `compact_boundary` onward strip `toolUseResult`.
+  /// - When the active chain fits within [maxBytes] and [maxEntries], returns
+  ///   every active entry untouched.
+  /// - When oversized, caps total entries to [maxEntries] (retaining
+  ///   `goal_status` attachments from any dropped prefix), slims individual
+  ///   oversized blobs (base64 images, giant tool outputs), and upgrades the
+  ///   newest contiguous suffix of active entries within [maxBytes] while
+  ///   leaving older active entries as minimal `_agyStub` entries.
+  @visibleForTesting
+  static List<Map<String, Object?>> boundStoreChainForPlugin(
+    List<Map<String, Object?>> chain, {
+    int maxBytes = readStoreChainMaxBytes,
+    int maxEntries = readStoreChainMaxEntries,
+  }) {
+    if (chain.isEmpty) return const <Map<String, Object?>>[];
+    final effectiveMaxBytes = math.max(256, maxBytes);
+    final effectiveMaxEntries = math.max(1, maxEntries);
+
+    var lastBoundary = -1;
+    for (var i = chain.length - 1; i >= 0; i--) {
+      if (_isCompactBoundaryEntry(chain[i])) {
+        lastBoundary = i;
+        break;
+      }
+    }
+    final activeStart = lastBoundary >= 0 ? lastBoundary : 0;
+
+    // Fast path: when entry count and stripped active payload already fit
+    // within bounds, preserve exact standard projection with zero slimming.
+    if (chain.length <= effectiveMaxEntries) {
+      final activeStripped = List<Map<String, Object?>>.filled(
+        chain.length - activeStart,
+        const <String, Object?>{},
+      );
+      var total = 0;
+      var fits = true;
+      for (var i = 0; i < activeStart; i++) {
+        final entry = chain[i];
+        final projected = _isGoalStatusEntry(entry)
+            ? entry
+            : _stubStoreChainEntry(entry);
+        total += _estimateJsonBytes(
+          projected,
+          cap: effectiveMaxBytes - total + 1,
+        );
+        if (total > effectiveMaxBytes) {
+          fits = false;
+          break;
+        }
+      }
+      if (fits) {
+        for (var i = chain.length - 1; i >= activeStart; i--) {
+          final stripped = _stripToolUseResultEntry(chain[i]);
+          activeStripped[i - activeStart] = stripped;
+          total += _estimateJsonBytes(
+            stripped,
+            cap: effectiveMaxBytes - total + 1,
+          );
+          if (total > effectiveMaxBytes) {
+            fits = false;
+            break;
+          }
+        }
+      }
+      if (fits) {
+        return [
+          for (var i = 0; i < activeStart; i++)
+            _isGoalStatusEntry(chain[i])
+                ? chain[i]
+                : _stubStoreChainEntry(chain[i]),
+          ...activeStripped,
+        ];
+      }
+    }
+
+    // Slow/oversized path: cap total entries first, preserving `goal_status`
+    // attachments from the entire dropped prefix so `/goal` recovery stays
+    // intact even when keeping goals shifts `tailStart` rightward.
+    final List<Map<String, Object?>> working;
+    final int workingActiveStart;
+    if (chain.length > effectiveMaxEntries) {
+      if (effectiveMaxEntries == 1) {
+        working = [chain.last];
+        workingActiveStart = 0;
+      } else {
+        final maxDroppedGoals = math.min(
+          effectiveMaxEntries - 1,
+          math.max(1, effectiveMaxEntries ~/ 4),
+        );
+        var tailStart = chain.length - effectiveMaxEntries;
+        var scanCursor = 0;
+        final droppedGoals = <Map<String, Object?>>[];
+        while (scanCursor < tailStart) {
+          if (_isGoalStatusEntry(chain[scanCursor])) {
+            droppedGoals.add(chain[scanCursor]);
+            if (droppedGoals.length <= maxDroppedGoals) {
+              tailStart++;
+            }
+          }
+          scanCursor++;
+        }
+        final keptGoals = droppedGoals.length > maxDroppedGoals
+            ? droppedGoals.sublist(droppedGoals.length - maxDroppedGoals)
+            : droppedGoals;
+        working = [...keptGoals, ...chain.sublist(tailStart)];
+        var wb = -1;
+        for (var i = working.length - 1; i >= 0; i--) {
+          if (_isCompactBoundaryEntry(working[i])) {
+            wb = i;
+            break;
+          }
+        }
+        workingActiveStart = wb >= 0 ? wb : keptGoals.length;
+      }
+    } else {
+      working = chain;
+      workingActiveStart = activeStart;
+    }
+
+    // Start with every non-goal entry budgeted as a compact `_agyStub`, then
+    // upgrade the newest contiguous active entries from tail backward while
+    // staying inside `effectiveMaxBytes`.
+    final n = working.length;
+    final result = List<Map<String, Object?>>.filled(
+      n,
+      const <String, Object?>{},
+    );
+    final itemBytes = List<int>.filled(n, 0);
+    var totalBytes = 0;
+    for (var i = 0; i < n; i++) {
+      final entry = working[i];
+      final base = _isGoalStatusEntry(entry) || _isCompactBoundaryEntry(entry)
+          ? _stripToolUseResultEntry(entry)
+          : _stubStoreChainEntry(entry);
+      result[i] = base;
+      final b = _estimateJsonBytes(base, cap: effectiveMaxBytes + 1);
+      itemBytes[i] = b;
+      totalBytes += b;
+    }
+
+    var budgetHit = false;
+    final slimThreshold = math.min(
+      _singleEntrySlimThresholdBytes,
+      effectiveMaxBytes,
+    );
+    for (var i = n - 1; i >= workingActiveStart; i--) {
+      final entry = working[i];
+      if (_isGoalStatusEntry(entry) || _isCompactBoundaryEntry(entry)) {
+        continue;
+      }
+      if (budgetHit) break;
+      var candidate = _stripToolUseResultEntry(entry);
+      var size = _estimateJsonBytes(candidate, cap: slimThreshold + 1);
+      if (size > slimThreshold) {
+        candidate = _slimStoreChainEntry(candidate, aggressive: false);
+        size = _estimateJsonBytes(candidate, cap: effectiveMaxBytes + 1);
+      }
+      final nextTotal = totalBytes - itemBytes[i] + size;
+      if (nextTotal <= effectiveMaxBytes) {
+        result[i] = candidate;
+        totalBytes = nextTotal;
+        itemBytes[i] = size;
+      } else if (i == n - 1) {
+        // Never stub the latest leaf entry: slim aggressively so `leaf` and
+        // the most recent turn stay usable even under tight budgets.
+        final aggressive = _slimStoreChainEntry(candidate, aggressive: true);
+        final aggressiveSize = _estimateJsonBytes(
+          aggressive,
+          cap: effectiveMaxBytes + 1,
+        );
+        result[i] = aggressive;
+        totalBytes = totalBytes - itemBytes[i] + aggressiveSize;
+        itemBytes[i] = aggressiveSize;
+        budgetHit = true;
+      } else {
+        budgetHit = true;
+      }
+    }
+
+    // Never leave the active suffix starting with an orphaned `tool_result`
+    // whose paired `assistant(tool_use)` was stubbed or trimmed by the budget
+    // (preserving the final `n - 1` leaf entry).
+    if (budgetHit || chain.length > working.length) {
+      final availableToolUseIds = <String>{};
+      final stubbedToolUseIds = <String>{
+        for (var i = workingActiveStart; i < n; i++)
+          if (result[i]['_agyStub'] == true) ..._toolUseIdsOfEntry(working[i]),
+      };
+      var inLeadingOrphanWindow = true;
+      for (var i = workingActiveStart; i < n - 1; i++) {
+        final entry = result[i];
+        if (entry['_agyStub'] == true ||
+            _isGoalStatusEntry(entry) ||
+            _isCompactBoundaryEntry(entry)) {
+          continue;
+        }
+        final resultIds = _toolResultIdsOfEntry(entry);
+        final hasUnpairedResult =
+            resultIds.isNotEmpty &&
+            resultIds.any(
+              (id) =>
+                  !availableToolUseIds.contains(id) &&
+                  (inLeadingOrphanWindow || stubbedToolUseIds.contains(id)),
+            );
+        if (hasUnpairedResult) {
+          result[i] = _stubStoreChainEntry(working[i]);
+          continue;
+        }
+        final toolUses = _toolUseIdsOfEntry(entry);
+        availableToolUseIds.addAll(toolUses);
+        if (toolUses.isEmpty) {
+          inLeadingOrphanWindow = false;
+        }
+      }
+    }
+    return result;
+  }
+
+  static List<Map<String, Object?>> _boundExtrasForPlugin(
+    List<Map<String, Object?>> filteredExtras,
+  ) {
+    if (filteredExtras.length <= _maxForwardedExtras) return filteredExtras;
+    // Keep the latest occurrence of each distinct sync marker / title so
+    // session resume and linked-plugin cleanup stay accurate, capped to the
+    // most recent `_maxForwardedExtras` entries.
+    final seenKeys = <String>{};
+    final keptReversed = <Map<String, Object?>>[];
+    for (var i = filteredExtras.length - 1; i >= 0; i--) {
+      final entry = filteredExtras[i];
+      final type = entry['type'];
+      final String key;
+      if (type == syncType) {
+        key =
+            'sync:${entry['kernelId'] ?? ''}:${entry['remoteSessionId'] ?? ''}';
+      } else if (type == legacyAgySyncType) {
+        key = 'agy:${entry['agySessionId'] ?? ''}';
+      } else {
+        key = 'title:$type';
+      }
+      if (seenKeys.add(key)) {
+        keptReversed.add(entry);
+        if (keptReversed.length >= _maxForwardedExtras) break;
+      }
+    }
+    return keptReversed.reversed.toList();
+  }
+
   Future<PluginStoreChainSnapshot> _readStoreChain() async {
+    await _drainPendingStoreNotes();
     await _ensureStoreLoaded();
+    final filteredExtras = [
+      for (final entry in _store.extras)
+        if (_forwardedExtraTypes.contains(entry['type'])) entry,
+    ];
     return (
-      chain: List<Map<String, Object?>>.of(_store.chain),
-      extras: [
-        for (final entry in _store.extras)
-          if (_forwardedExtraTypes.contains(entry['type'])) entry,
-      ],
+      chain: boundStoreChainForPlugin(_store.chain),
+      extras: _boundExtrasForPlugin(filteredExtras),
       file: _remoteWorkspace != null ? null : _store.file,
       sessionId: _store.sessionId,
       leaf: _store.leaf,
     );
   }
 
-  void _handleStoreNote(String op, Map<String, Object?> entry) {
-    if (op == 'rewindTo') {
-      final uuid = entry['uuid'];
-      if (uuid is String && uuid.isNotEmpty) {
-        _store.rewindTo(uuid);
-        if (_syncedUuid != null &&
-            !_store.chain.any((item) => item['uuid'] == _syncedUuid)) {
-          _syncedUuid = null;
-          _remoteSessionId = null;
-        }
-      }
+  void _reportStoreNoteRewindError(String uuid) {
+    _lastStoreNoteError = 'storeNote rewindTo target not found: $uuid';
+    debugPrint('PluginClaudeTransport($pluginId): $_lastStoreNoteError');
+  }
+
+  void _applyRewindStoreNote(String uuid) {
+    final rewound = _store.rewindTo(uuid);
+    if (!rewound) {
+      _reportStoreNoteRewindError(uuid);
       return;
     }
+    _lastStoreNoteError = null;
+    if (_syncedUuid != null &&
+        !_store.chain.any((item) => item['uuid'] == _syncedUuid)) {
+      _syncedUuid = null;
+      _remoteSessionId = null;
+    }
+  }
+
+  void _applyNonRewindStoreNote(String op, Map<String, Object?> entry) {
     if (op == 'append') {
       var toWrite =
           entry['type'] == 'assistant' && !entry.containsKey('kernelId')
@@ -3973,6 +4611,46 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         _syncedUuid = synced is String && synced.isNotEmpty ? synced : null;
       }
     }
+  }
+
+  void _handleStoreNote(String op, Map<String, Object?> entry) {
+    if (_closed) return;
+    if (op == 'rewindTo') {
+      final uuid = entry['uuid'];
+      if (uuid is! String || uuid.isEmpty) return;
+      final needsAsync =
+          _pendingStoreNoteOp != null ||
+          _hydratingStore != null ||
+          _pendingStoreFile != null ||
+          (_localStoreTruncated && _needsFullStoreForRewind(uuid));
+      if (!needsAsync) {
+        _applyRewindStoreNote(uuid);
+        return;
+      }
+      _enqueueStoreNoteOp(() async {
+        if (_closed) return;
+        if (_pendingStoreFile != null ||
+            (_localStoreTruncated && _needsFullStoreForRewind(uuid))) {
+          await _ensureStoreLoaded(full: true);
+        } else {
+          await _ensureStoreLoaded();
+        }
+        if (_closed) return;
+        _applyRewindStoreNote(uuid);
+      });
+      return;
+    }
+    if (_pendingStoreNoteOp != null || _hydratingStore != null) {
+      final copy = Map<String, Object?>.of(entry);
+      _enqueueStoreNoteOp(() async {
+        if (_closed) return;
+        await _ensureStoreLoaded();
+        if (_closed) return;
+        _applyNonRewindStoreNote(op, copy);
+      });
+      return;
+    }
+    _applyNonRewindStoreNote(op, entry);
   }
 
   void _handleStreamMessage(Map<String, Object?> message) {
@@ -4060,9 +4738,25 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       } else {
         toStore = out;
       }
-      final entry = _store.append(toStore);
-      if (!out.containsKey('uuid') && entry['uuid'] is String) {
-        out['uuid'] = entry['uuid'];
+      if (_pendingStoreNoteOp != null || _hydratingStore != null) {
+        final assignedUuid = toStore['uuid'] is String
+            ? toStore['uuid']! as String
+            : newUuid();
+        final queued = <String, Object?>{...toStore, 'uuid': assignedUuid};
+        if (!out.containsKey('uuid')) {
+          out['uuid'] = assignedUuid;
+        }
+        _enqueueStoreNoteOp(() async {
+          if (_closed) return;
+          await _ensureStoreLoaded();
+          if (_closed) return;
+          _store.append(queued);
+        });
+      } else {
+        final entry = _store.append(toStore);
+        if (!out.containsKey('uuid') && entry['uuid'] is String) {
+          out['uuid'] = entry['uuid'];
+        }
       }
     }
     if (out['type'] == 'system' && out['subtype'] == 'session_state_changed') {
@@ -4087,8 +4781,17 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       if (_closed) return;
     }
     if (subtype == 'rewind_conversation') {
+      await _drainPendingStoreNotes();
+      if (_closed) return;
       await _ensureStoreLoaded();
       if (_closed) return;
+      final target = request['target_message_uuid'];
+      if (target is String &&
+          _localStoreTruncated &&
+          _needsFullStoreForRewind(target)) {
+        await _ensureStoreLoaded(full: true);
+        if (_closed) return;
+      }
     }
     if (_plugin == null) {
       if (subtype == 'interrupt') {
@@ -4113,12 +4816,41 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       }
     }
     try {
+      var hubReconnected = false;
+      if (subtype == 'mcp_reconnect') {
+        final serverName = request['serverName'];
+        if (serverName is String &&
+            serverName.trim().isNotEmpty &&
+            serverName != _remoteServerName) {
+          await _ensureLocalMcp();
+          if (_closed) return;
+          final lease = _mcpHubLease;
+          if (lease != null && lease.hubServerConfigs.containsKey(serverName)) {
+            await lease.reconnect(serverName);
+            hubReconnected = true;
+            if (_closed) return;
+          }
+        }
+      }
       final plugin = _ensurePlugin();
       if (plugin is! PluginKernel) {
-        _refuse(id, 'Not supported by $label');
+        if (hubReconnected) {
+          _respond(id);
+        } else {
+          _refuse(id, 'Not supported by $label');
+        }
         return;
       }
-      final response = await plugin.rawControl(subtype, request, requestId: id);
+      Map<String, Object?>? response;
+      try {
+        response = await plugin.rawControl(subtype, request, requestId: id);
+      } on Object {
+        if (hubReconnected && !_closed) {
+          _respond(id);
+          return;
+        }
+        rethrow;
+      }
       if (_closed) return;
       if (subtype == 'mcp_status') {
         final bridged = await _bridgedMcpStatuses();
@@ -4137,7 +4869,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
                     )
                   : <String, Object?>{};
               payload['mcpServers'] = _filterInternalMcpStatuses(
-                _mergeMcpStatuses(payload['mcpServers'], bridged),
+                _mergeMcpStatuses(
+                  payload['mcpServers'],
+                  bridged,
+                  hubUrls: _activeHubUrls(),
+                ),
               );
               _emit({
                 ...response,
@@ -4148,7 +4884,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           } else {
             final payload = Map<String, Object?>.of(response);
             payload['mcpServers'] = _filterInternalMcpStatuses(
-              _mergeMcpStatuses(payload['mcpServers'], bridged),
+              _mergeMcpStatuses(
+                payload['mcpServers'],
+                bridged,
+                hubUrls: _activeHubUrls(),
+              ),
             );
             _respond(id, payload);
             return;
@@ -4169,6 +4909,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
 
   void _enqueueRawUserMessage(Map<String, Object?> message) {
     _rawMessageChain = _rawMessageChain.then((_) async {
+      if (_closed) return;
+      await _drainPendingStoreNotes();
       if (_closed) return;
       await _ensureStoreLoaded();
       if (_closed) return;
@@ -4255,6 +4997,21 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     if (_closed) return;
     switch (event['type']) {
       case 'accountSwitched':
+        if (!_isClaudeStream && event['resetThread'] == true) {
+          // Only reset sync pointers when the event-mode plugin explicitly
+          // signals that switching accounts invalidated its remote thread
+          // (e.g. Codex isolated per-account CODEX_HOME). Leaving other
+          // plugins untouched avoids spurious full-history re-injection when
+          // they resume an existing remote session.
+          _remoteSessionId = null;
+          _syncedUuid = null;
+          _store.note({
+            'type': syncType,
+            'kernelId': pluginId,
+            'remoteSessionId': null,
+            'syncedUuid': null,
+          });
+        }
         final account =
             event['account'] is String &&
                 (event['account']! as String).trim().isNotEmpty
@@ -5267,6 +6024,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     for (final endpoint in endpoints) {
       unawaited(endpoint.close().catchError((Object _) {}));
     }
+    final hubLease = _mcpHubLease;
+    _mcpHubLease = null;
+    if (hubLease != null) {
+      unawaited(hubLease.dispose().catchError((Object _) {}));
+    }
     final mcpBridge = _mcpBridge;
     _mcpBridge = null;
     if (mcpBridge != null) {
@@ -5535,4 +6297,347 @@ class _EditWatchBridge implements EditWatch {
     // Ignore unreadable/truncated tail; full history will be handed off.
   }
   return const (remoteSessionId: null, syncedUuid: null);
+}
+
+Future<({SessionStore store, bool truncated})> _loadLocalTailStoreAsync({
+  required String file,
+  required String sessionId,
+  required String cwd,
+  required bool persist,
+  required int maxBytes,
+}) => Isolate.run(
+  () => _loadLocalTailStore(
+    file: file,
+    sessionId: sessionId,
+    cwd: cwd,
+    persist: persist,
+    maxBytes: maxBytes,
+  ),
+);
+
+({SessionStore store, bool truncated}) _loadLocalTailStore({
+  required String file,
+  required String sessionId,
+  required String cwd,
+  required bool persist,
+  required int maxBytes,
+}) {
+  final raw = ClaudeSessions.readRawTailSync(file, maxBytes: maxBytes);
+  final truncated = raw?.truncated ?? false;
+  final store = SessionStore(
+    sessionId: sessionId,
+    cwd: cwd,
+    file: persist ? file : null,
+    truncated: truncated,
+  );
+  if (raw != null && raw.text.isNotEmpty) {
+    store.loadLines(
+      const LineSplitter().convert(raw.text),
+      truncated: truncated,
+    );
+  }
+  return (store: store, truncated: truncated);
+}
+
+List<String> _toolUseIdsOfEntry(Map<String, Object?> entry) {
+  if (entry['type'] != 'assistant') return const [];
+  final message = entry['message'];
+  if (message is! Map) return const [];
+  final content = message['content'];
+  if (content is! List) return const [];
+  final ids = <String>[];
+  for (final block in content) {
+    if (block is Map && block['type'] == 'tool_use') {
+      final id = block['id'];
+      if (id is String && id.isNotEmpty) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+List<String> _toolResultIdsOfEntry(Map<String, Object?> entry) {
+  final message = entry['message'];
+  if (message is! Map) return const [];
+  final content = message['content'];
+  if (content is! List) return const [];
+  final ids = <String>[];
+  for (final block in content) {
+    if (block is Map && block['type'] == 'tool_result') {
+      final id = block['tool_use_id'];
+      if (id is String && id.isNotEmpty) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+bool _isCompactBoundaryEntry(Map<String, Object?> entry) =>
+    entry['type'] == 'system' && entry['subtype'] == 'compact_boundary';
+
+bool _isGoalStatusEntry(Map<String, Object?> entry) =>
+    entry['type'] == 'attachment' &&
+    entry['attachment'] is Map &&
+    (entry['attachment']! as Map)['type'] == 'goal_status';
+
+Map<String, Object?> _stubStoreChainEntry(Map<String, Object?> entry) {
+  if (entry['_agyStub'] == true) return entry;
+  return <String, Object?>{
+    '_agyStub': true,
+    if (entry['uuid'] case final Object uuid) 'uuid': uuid,
+    if (entry['type'] case final Object type) 'type': type,
+    if (entry['subtype'] case final Object subtype) 'subtype': subtype,
+    if (entry['agyLocalOnly'] == true) 'agyLocalOnly': true,
+  };
+}
+
+Map<String, Object?> _stripToolUseResultEntry(Map<String, Object?> entry) {
+  if (!entry.containsKey('toolUseResult')) return entry;
+  return <String, Object?>{
+    for (final MapEntry(:key, :value) in entry.entries)
+      if (key != 'toolUseResult') key: value,
+  };
+}
+
+int _estimateJsonBytes(Object? value, {required int cap}) {
+  if (cap <= 0) return 0;
+  if (value == null) return 4;
+  if (value is bool) return value ? 4 : 5;
+  if (value is num) return 12;
+  if (value is String) {
+    if (value.length >= cap) return cap;
+    var bytes = 2;
+    for (var i = 0; i < value.length; i++) {
+      final u = value.codeUnitAt(i);
+      if (u < 0x80) {
+        bytes += 1;
+      } else if (u < 0x800) {
+        bytes += 2;
+      } else if (u >= 0xD800 && u <= 0xDFFF) {
+        bytes += 2;
+      } else {
+        bytes += 3;
+      }
+      if (bytes >= cap) return cap;
+    }
+    return bytes;
+  }
+  if (value is List) {
+    var bytes = 2;
+    for (var i = 0; i < value.length; i++) {
+      if (i > 0) bytes += 1;
+      if (bytes >= cap) return cap;
+      bytes += _estimateJsonBytes(value[i], cap: cap - bytes);
+      if (bytes >= cap) return cap;
+    }
+    return bytes;
+  }
+  if (value is Map) {
+    var bytes = 2;
+    var first = true;
+    for (final MapEntry(:key, :value) in value.entries) {
+      if (!first) bytes += 1;
+      first = false;
+      if (bytes >= cap) return cap;
+      bytes += _estimateJsonBytes('$key', cap: cap - bytes) + 1;
+      if (bytes >= cap) return cap;
+      bytes += _estimateJsonBytes(value, cap: cap - bytes);
+      if (bytes >= cap) return cap;
+    }
+    return bytes;
+  }
+  return 16;
+}
+
+String _truncateChainString(String text, int maxChars) =>
+    text.length <= maxChars ? text : '${text.substring(0, maxChars)}…';
+
+Object? _slimToolValue(
+  Object? value, {
+  required int maxStringChars,
+  int depth = 0,
+}) {
+  if (value == null || value is bool || value is num) return value;
+  if (value is String) return _truncateChainString(value, maxStringChars);
+  if (depth >= 4) return _truncateChainString('$value', maxStringChars);
+  if (value is List) {
+    final limit = math.min(value.length, 20);
+    return [
+      for (var i = 0; i < limit; i++)
+        _slimToolValue(
+          value[i],
+          maxStringChars: maxStringChars,
+          depth: depth + 1,
+        ),
+    ];
+  }
+  if (value is Map) {
+    final out = <String, Object?>{};
+    for (final MapEntry(:key, :value) in value.entries) {
+      final k = '$key';
+      if (k == 'data' && value is String && value.length > 1024) {
+        out[k] = '[base64 omitted: ${value.length} chars]';
+      } else {
+        out[k] = _slimToolValue(
+          value,
+          maxStringChars: maxStringChars,
+          depth: depth + 1,
+        );
+      }
+    }
+    return out;
+  }
+  return _truncateChainString('$value', maxStringChars);
+}
+
+Map<String, Object?> _slimMediaBlock(Map<Object?, Object?> block) {
+  final type = block['type'];
+  final source = block['source'];
+  String? mediaType;
+  if (source is Map && source['media_type'] is String) {
+    mediaType = source['media_type'] as String;
+  }
+  return <String, Object?>{
+    'type': type,
+    if (mediaType != null)
+      'source': <String, Object?>{'type': 'omitted', 'media_type': mediaType},
+  };
+}
+
+Object? _slimToolResultContent(Object? content, {required int maxChars}) {
+  if (content == null) return null;
+  if (content is String) return _truncateChainString(content, maxChars);
+  if (content is List) {
+    var remaining = maxChars;
+    final out = <Object?>[];
+    for (final item in content) {
+      if (item is Map) {
+        final type = item['type'];
+        if (type == 'image' || type == 'document') {
+          out.add(_slimMediaBlock(item));
+          continue;
+        }
+        if (type == 'text') {
+          final text = '${item['text'] ?? ''}';
+          if (remaining <= 0) continue;
+          final sliced = _truncateChainString(text, remaining);
+          remaining -= sliced.length;
+          out.add(<String, Object?>{'type': 'text', 'text': sliced});
+          continue;
+        }
+      }
+      if (remaining <= 0) continue;
+      final slimmed = _slimToolValue(
+        item,
+        maxStringChars: math.min(remaining, 512),
+      );
+      remaining -= 256;
+      out.add(slimmed);
+    }
+    return out;
+  }
+  return _slimToolValue(content, maxStringChars: maxChars);
+}
+
+Map<String, Object?> _slimMessageBlock(
+  Map<Object?, Object?> rawBlock, {
+  required bool aggressive,
+}) {
+  final maxText = aggressive ? 1024 : 16000;
+  final maxToolResult = aggressive ? 256 : 4000;
+  final maxToolInput = aggressive ? 200 : 2000;
+  final type = rawBlock['type'];
+  switch (type) {
+    case 'image':
+    case 'document':
+      return _slimMediaBlock(rawBlock);
+    case 'text':
+      return <String, Object?>{
+        'type': 'text',
+        'text': _truncateChainString('${rawBlock['text'] ?? ''}', maxText),
+      };
+    case 'thinking':
+      return <String, Object?>{
+        'type': 'thinking',
+        'thinking': _truncateChainString(
+          '${rawBlock['thinking'] ?? ''}',
+          aggressive ? 256 : 4000,
+        ),
+      };
+    case 'tool_use':
+      return <String, Object?>{
+        'type': 'tool_use',
+        if (rawBlock['id'] case final Object id) 'id': id,
+        if (rawBlock['name'] case final Object name) 'name': name,
+        if (rawBlock.containsKey('input'))
+          'input': _slimToolValue(
+            rawBlock['input'],
+            maxStringChars: maxToolInput,
+          ),
+      };
+    case 'tool_result':
+      return <String, Object?>{
+        'type': 'tool_result',
+        if (rawBlock['tool_use_id'] case final Object id) 'tool_use_id': id,
+        if (rawBlock['is_error'] == true) 'is_error': true,
+        if (rawBlock.containsKey('content'))
+          'content': _slimToolResultContent(
+            rawBlock['content'],
+            maxChars: maxToolResult,
+          ),
+      };
+    default:
+      final slimmed = _slimToolValue(
+        rawBlock,
+        maxStringChars: aggressive ? 256 : 2000,
+      );
+      return slimmed is Map<String, Object?>
+          ? slimmed
+          : <String, Object?>{'type': type};
+  }
+}
+
+Map<String, Object?> _slimStoreChainEntry(
+  Map<String, Object?> entry, {
+  required bool aggressive,
+}) {
+  final out = <String, Object?>{};
+  for (final MapEntry(:key, :value) in entry.entries) {
+    if (key == 'toolUseResult') continue;
+    if (key == 'message' && value is Map) {
+      final msg = <String, Object?>{};
+      for (final MapEntry(key: mk, value: mv) in value.entries) {
+        final mKey = '$mk';
+        if (mKey == 'content') {
+          if (mv is String) {
+            msg['content'] = _truncateChainString(
+              mv,
+              aggressive ? 1024 : 16000,
+            );
+          } else if (mv is List) {
+            final blocks = <Object?>[];
+            final limit = aggressive ? math.min(mv.length, 8) : mv.length;
+            for (var i = 0; i < limit; i++) {
+              final block = mv[i];
+              if (block is Map) {
+                blocks.add(_slimMessageBlock(block, aggressive: aggressive));
+              }
+            }
+            msg['content'] = blocks;
+          }
+        } else {
+          msg[mKey] = mv;
+        }
+      }
+      out['message'] = msg;
+      continue;
+    }
+    if (value is String && value.length > 4000) {
+      out[key] = _truncateChainString(value, aggressive ? 256 : 4000);
+    } else if ((value is Map || value is List) &&
+        _estimateJsonBytes(value, cap: 4097) > 4096) {
+      out[key] = _slimToolValue(value, maxStringChars: aggressive ? 200 : 1000);
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
 }

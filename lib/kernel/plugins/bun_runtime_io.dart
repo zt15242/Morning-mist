@@ -26,6 +26,7 @@ class IoBunRuntime extends BunRuntime {
     String? root,
     this.version = BunRuntime.pinnedVersion,
     String releaseBaseUrl = BunRuntime.defaultReleaseBaseUrl,
+    String? windowsMirrorBaseUrl,
     HttpClient Function()? client,
     CommandRunner? runner,
     Future<Map<String, String>> Function()? environment,
@@ -38,11 +39,25 @@ class IoBunRuntime extends BunRuntime {
        _releaseBaseUrl = releaseBaseUrl.endsWith('/')
            ? releaseBaseUrl.substring(0, releaseBaseUrl.length - 1)
            : releaseBaseUrl,
+       _windowsMirrorBaseUrl = windowsMirrorBaseUrl?.replaceFirst(
+         RegExp(r'/+$'),
+         '',
+       ),
        _client = client ?? _proxiedClient,
        _runner = runner ?? const ProcessCommandRunner(),
        _environment = environment ?? ClaudeEnvironment.of,
        _platform = platform ?? machinePlatform,
        _hasAvx2 = hasAvx2 ?? _detectAvx2;
+
+  static const _windowsMirror = 'https://registry.npmmirror.com/-/binary/bun';
+
+  // Official 1.4.2 SHASUMS256.txt values. The mirror supplies bytes, not trust.
+  static const _windowsRelease142Sha256 = {
+    'bun-windows-x64.zip':
+        'ce4c17497b2f29712a99d3d53f028de28cd42e3bacb8589599e7f000e49b6405',
+    'bun-windows-aarch64.zip':
+        'a7a16b876a305fd1029c66dbd27007b4f6112ae896532f675878731a21e50cfd',
+  };
 
   static HttpClient _proxiedClient() =>
       HttpClient()..findProxy = NetworkProxy.instance.findProxy;
@@ -50,6 +65,7 @@ class IoBunRuntime extends BunRuntime {
   final String? _rootOverride;
   final String version;
   final String _releaseBaseUrl;
+  final String? _windowsMirrorBaseUrl;
   final HttpClient Function() _client;
   final CommandRunner _runner;
   final Future<Map<String, String>> Function() _environment;
@@ -190,31 +206,60 @@ class IoBunRuntime extends BunRuntime {
     _emitProgress(0);
 
     final tag = 'bun-v$version';
-    final sumsUrl = Uri.parse('$_releaseBaseUrl/$tag/SHASUMS256.txt');
-    final assetUrl = Uri.parse('$_releaseBaseUrl/$tag/$asset');
+    final pinnedSha =
+        isWindows &&
+            version == '1.4.2' &&
+            _releaseBaseUrl == BunRuntime.defaultReleaseBaseUrl
+        ? _windowsRelease142Sha256[asset]
+        : null;
+    final mirror = isWindows
+        ? _windowsMirrorBaseUrl ?? (pinnedSha == null ? null : _windowsMirror)
+        : null;
     Directory? staging;
 
     try {
-      final sumsBytes = await _fetchBytes(sumsUrl);
-      final sums = BunRuntime.parseShaSums(utf8.decode(sumsBytes));
-      final expectedSha = sums[asset];
+      final expectedSha =
+          pinnedSha ??
+          BunRuntime.parseShaSums(
+            utf8.decode(
+              await _fetchBytes(
+                Uri.parse('$_releaseBaseUrl/$tag/SHASUMS256.txt'),
+              ),
+            ),
+          )[asset];
       if (expectedSha == null) {
         throw StateError(
           'Plugin runtime checksum manifest is missing an entry for this platform.',
         );
       }
 
-      final zipBytes = await _fetchBytes(
-        assetUrl,
-        onProgress: (fraction) {
-          _progress = fraction;
-          _notify();
-          _emitProgress(fraction);
-        },
-      );
+      Future<Uint8List?> fetchVerifiedArchive(String base) async {
+        final bytes = await _fetchBytes(
+          Uri.parse('$base/$tag/$asset'),
+          onProgress: (fraction) {
+            _progress = fraction;
+            _notify();
+            _emitProgress(fraction);
+          },
+        );
+        return await _sha256HexAside(bytes) == expectedSha ? bytes : null;
+      }
 
-      final actualSha = await _sha256HexAside(zipBytes);
-      if (actualSha != expectedSha) {
+      Uint8List? zipBytes;
+      if (mirror != null) {
+        try {
+          zipBytes = await fetchVerifiedArchive(mirror);
+        } on Exception {
+          // An unavailable mirror must not block the official source.
+        }
+        if (zipBytes == null) {
+          _progress = 0;
+          _notify();
+          _emitProgress(0);
+        }
+      }
+      zipBytes ??= await fetchVerifiedArchive(_releaseBaseUrl);
+      if (zipBytes == null) {
         throw StateError(
           'Plugin runtime checksum mismatch (SHA-256 verification failed).',
         );
@@ -235,6 +280,10 @@ class IoBunRuntime extends BunRuntime {
       }
       final toChmod = <String>{...executables, stagedExe}.toList();
       await makeExecutable(toChmod, runner: _runner, windows: isWindows);
+      final probedVersion = await _probeVersion(stagedExe);
+      if (probedVersion == null) {
+        throw StateError('The downloaded plugin runtime could not start.');
+      }
 
       final relativeExe = p.relative(stagedExe, from: staging.path);
       final targetDir = Directory(p.join(root, version));
@@ -266,7 +315,6 @@ class IoBunRuntime extends BunRuntime {
         jsonEncode({'version': version, 'executable': relativeExe}),
       );
 
-      final probedVersion = await _probeVersion(finalExe) ?? version;
       final install = BunInstall(
         executable: finalExe,
         version: probedVersion,
@@ -409,7 +457,6 @@ class IoBunRuntime extends BunRuntime {
       request.maxRedirects = 10;
       final response = await request.close().timeout(timeout);
       if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>();
         throw HttpException('HTTP ${response.statusCode}', uri: url);
       }
       final total = response.contentLength;

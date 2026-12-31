@@ -5,8 +5,9 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import '../chat/chat_models.dart' show ToolKind;
 import '../chat/chat_session.dart';
 import '../kernel/claude_code/claude_sdk_tools.dart';
-import '../kernel/plugins/plugin_model_ref.dart' show parsePluginModelRef;
-import '../models/model_provider.dart' show parseModelRef;
+import '../kernel/kernel_types.dart' show KernelOption;
+import '../kernel/plugins/plugin_model_ref.dart'
+    show parsePluginGroupId, parsePluginModelRef;
 import '../workspace/orchestrator_session_bridge.dart';
 import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
@@ -60,7 +61,10 @@ abstract final class OrchestratorTools {
     OrchestratorSessionBridge? bridge,
   }) {
     bool offeredIn(String cwd) =>
-        workspace == null || !workspace.isAppFolder(cwd);
+        (workspace == null || !workspace.isAppFolder(cwd)) &&
+        (SessionToolsSetting.current() ||
+            (SessionTools.orchestratorBridge?.isOrchestratorActiveInCwd(cwd) ??
+                false));
 
     for (final tool in buildTools(
       workspace: workspace,
@@ -139,6 +143,7 @@ abstract final class OrchestratorTools {
         summary: (input, _) => _truncate(_nonEmpty(input['text']) ?? '', 48),
         run: (input, call) async {
           final runtime = resolveRuntime(call);
+          _ensureActiveForAdoptedCall(runtime, call);
           final text = _nonEmpty(input['text']);
           if (text == null) {
             throw ArgumentError('text is required and must not be empty.');
@@ -186,6 +191,7 @@ abstract final class OrchestratorTools {
         },
         run: (input, call) async {
           final runtime = resolveRuntime(call);
+          _ensureActiveForAdoptedCall(runtime, call);
           final reader = _resolveAuthor(runtime, call);
           final since = (input['since'] as num?)?.toInt() ?? 0;
           final limit = (input['limit'] as num?)?.toInt() ?? 50;
@@ -225,15 +231,20 @@ abstract final class OrchestratorTools {
         },
         run: (input, call) async {
           final runtime = resolveRuntime(call);
-          final isWorker =
-              runtime.isWorkerSessionId(call.sessionId) ||
-              OrchestratorRuntimeRegistry.isWorkerSession(call.sessionId);
-          if (isWorker) {
+          final callSid = call.sessionId?.trim();
+          final isCoordinator =
+              runtime.isScopeActive &&
+              callSid != null &&
+              callSid.isNotEmpty &&
+              runtime.sessionId == callSid &&
+              !runtime.isWorkerSessionId(callSid) &&
+              !OrchestratorRuntimeRegistry.isWorkerSession(callSid);
+          if (!isCoordinator) {
             throw const OrchestratorGateException(
               code: 'coordinator_only',
               message:
                   'Blocked orchestrator_control: this tool is coordinator-only '
-                  'and cannot be called by worker nodes.',
+                  'and requires an active coordinator session.',
               nextAction: 'Coordinate with @指挥官 via board_post instead.',
             );
           }
@@ -383,6 +394,36 @@ abstract final class OrchestratorTools {
     ];
   }
 
+  static void _ensureActiveForAdoptedCall(
+    OrchestratorRuntime runtime,
+    ClaudeSdkCall call,
+  ) {
+    if (runtime.isScopeActive) return;
+    final sid = call.sessionId?.trim();
+    if (sid != null && sid.isNotEmpty) {
+      if (sid == runtime.sessionId) return;
+      if (runtime.isAdoptedMemberSessionId(sid)) {
+        throw const OrchestratorGateException(
+          code: 'no_orchestrator_runtime',
+          message:
+              'This conversation is no longer part of an active orchestration.',
+          nextAction: 'Orchestrator Mode has exited; continue as a regular conversation.',
+        );
+      }
+    }
+    if (call.cwd.isNotEmpty && call.cwd != runtime.cwd) {
+      for (final m in runtime.snapshot.members) {
+        if (m.adopted && m.worktreePath != null && m.worktreePath == call.cwd) {
+          throw const OrchestratorGateException(
+            code: 'no_orchestrator_runtime',
+            message: 'This conversation is no longer part of an active orchestration.',
+            nextAction: 'Orchestrator Mode has exited; continue as a regular conversation.',
+          );
+        }
+      }
+    }
+  }
+
   static String _resolveAuthor(
     OrchestratorRuntime runtime,
     ClaudeSdkCall call,
@@ -439,6 +480,7 @@ abstract final class OrchestratorTools {
       if (cwd != null && cwd.isNotEmpty) {
         for (final rt in OrchestratorRuntimeRegistry.allRuntimes) {
           for (final m in rt.snapshot.members) {
+            if (m.adopted && !rt.isScopeActive) continue;
             if (m.worktreePath != null &&
                 m.worktreePath == cwd &&
                 m.worktreePath != rt.cwd) {
@@ -645,11 +687,14 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
   @override
   bool isOrchestratorMember(String? sessionId) {
     if (sessionId == null || sessionId.isEmpty) return false;
+    if (OrchestratorRuntimeRegistry.isHiddenWorkerSession(sessionId)) {
+      return true;
+    }
     if (OrchestratorRuntimeRegistry.isWorkerSession(sessionId)) return true;
     final runtime = _resolve(sessionId);
-    return runtime != null &&
-        (runtime.isEnabled || runtime.hasActivity) &&
-        _belongsToRuntime(runtime, sessionId);
+    if (runtime == null) return false;
+    if (runtime.isWorkerSessionId(sessionId)) return true;
+    return runtime.isScopeActive && runtime.sessionId == sessionId;
   }
 
   @override
@@ -660,7 +705,17 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     }
     final runtime = _resolve(sessionId);
     return runtime != null &&
-        (runtime.isEnabled || runtime.hasActivity) &&
+        runtime.isScopeActive &&
+        runtime.sessionId == sessionId;
+  }
+
+  @override
+  bool isImplicitCoordinator(String? sessionId) {
+    if (sessionId == null || sessionId.isEmpty) return false;
+    final runtime = _resolve(sessionId);
+    return runtime != null &&
+        !runtime.isEnabled &&
+        runtime.isImplicitBoardActive &&
         runtime.sessionId == sessionId;
   }
 
@@ -680,8 +735,7 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
         _belongsToRuntime(rtA, sessionB);
   }
 
-  static String _normalizePath(String path) =>
-      path.trim().replaceAll('\\', '/').replaceAll(RegExp(r'/+$'), '');
+  static String _normalizePath(String path) => canonicalizeScopeRoot(path);
 
   @override
   bool isOrchestratorActiveInCwd(String cwd) {
@@ -698,11 +752,20 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
             _normalizePath(thread.project.path) == target;
         if (!matchesCwd) continue;
         final rt = thread.session.orchestratorOrNull;
-        if (rt != null && (rt.isEnabled || rt.hasActivity)) {
+        if (rt != null && rt.isExplicitCwdScoped && rt.isScopeActive) {
           return true;
         }
         if (ws.isOrchestratorWorkerThread(thread)) {
-          return true;
+          final workerRt =
+              OrchestratorRuntimeRegistry.resolveBySession(thread.id) ??
+              OrchestratorRuntimeRegistry.resolveBySession(
+                SessionTools.idOf(thread),
+              );
+          if (workerRt != null
+              ? (workerRt.isExplicitCwdScoped && workerRt.isScopeActive)
+              : thread.session.isStreaming) {
+            return true;
+          }
         }
       }
     }
@@ -721,27 +784,110 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     String? requestedEffort,
     String? requestedWorktree,
     bool fork = false,
+    bool activateImplicit = false,
   }) async {
-    final runtime = _resolve(callerSessionId, callerCwd);
-    if (runtime == null || !runtime.isEnabled) return null;
+    var runtime = _resolve(callerSessionId, callerCwd);
+    final ws = workspace;
+    if (runtime == null &&
+        activateImplicit &&
+        callerSessionId.trim().isNotEmpty &&
+        ws != null &&
+        !ws.isAppFolder(callerCwd)) {
+      final callerThread = ws.threads
+          .where(
+            (t) =>
+                t.id == callerSessionId ||
+                (t.isOpen && t.session.sessionId == callerSessionId) ||
+                SessionTools.idOf(t) == callerSessionId,
+          )
+          .firstOrNull;
+      if (callerThread != null &&
+          callerThread.isOpen &&
+          !ws.isAppFolder(callerThread.project.path) &&
+          !ws.isOrchestratorWorkerThread(callerThread)) {
+        runtime = callerThread.session.orchestrator;
+        runtime.bindSession(sessionId: callerSessionId, cwd: callerCwd);
+      }
+    }
+    if (runtime == null) return null;
+    final newlyImplicit = !runtime.isEnabled && !runtime.isImplicitBoardActive;
+    if (newlyImplicit) {
+      if (!activateImplicit ||
+          runtime.isExplicitlyExited ||
+          callerSessionId.trim().isEmpty ||
+          (ws != null && ws.isAppFolder(callerCwd)) ||
+          runtime.isWorkerSessionId(callerSessionId) ||
+          OrchestratorRuntimeRegistry.isWorkerSession(callerSessionId)) {
+        return null;
+      }
+    }
+
+    final trimmedAgent = requestedAgent?.trim() ?? '';
+    final trimmedModel = requestedModel?.trim() ?? '';
+    final trimmedEffort = requestedEffort?.trim() ?? '';
+    final explicitPlugin = parsePluginModelRef(trimmedModel);
+    final defaults = runtime.host.coordinatorDefaults();
+    final catalog = runtime.host.discoverModels();
+
+    final callerThread = ws?.threads
+        .where(
+          (t) =>
+              t.isOpen &&
+              (t.id == callerSessionId ||
+                  t.record?.id == callerSessionId ||
+                  t.session.sessionId == callerSessionId),
+        )
+        .firstOrNull;
+    final callerOptions = callerThread?.session.models?.options ?? const [];
+
+    // Fail fast on unknown/unavailable agent, invalid @plugin:<id>/<model>, or
+    // unknown bare model name BEFORE activating an implicit board, reserving
+    // locks, or creating a worktree.
+    SessionTools.validateRequestedModelForSpawn(
+      requestedAgent: trimmedAgent.isEmpty ? null : trimmedAgent,
+      requestedModel: trimmedModel.isEmpty ? null : trimmedModel,
+      catalog: catalog,
+      availableKernelIds: ws == null
+          ? const <String>[]
+          : [for (final k in ws.kernels) k.id],
+      callerOptions: callerOptions,
+    );
+
+    // Check bidirectional conflict with plain-mode locks before activating an
+    // implicit board (when inheriting cwd).
+    if (filesOwned.isNotEmpty &&
+        (requestedWorktree == null || requestedWorktree.trim().isEmpty)) {
+      final plainConflict = SessionTools.checkPlainLockConflict(
+        filesOwned: filesOwned,
+        rootPath: callerCwd,
+      );
+      if (plainConflict != null && plainConflict.trim().isNotEmpty) {
+        throw StateError(plainConflict.trim());
+      }
+    }
+
+    if (newlyImplicit) {
+      runtime.bindSession(sessionId: callerSessionId, cwd: callerCwd);
+      runtime.activateImplicitBoard();
+    }
 
     // Atomically validate locks & allocate/reserve shortName + files_owned
     // synchronously before any async spawn awaits (worktree/fork/startAgent).
-    final reservation = runtime.reserveSpawn(
-      callerSessionId: callerSessionId,
-      requestedName: requestedName,
-      filesOwned: filesOwned,
-    );
+    final OrchestratorSpawnReservation reservation;
+    try {
+      reservation = runtime.reserveSpawn(
+        callerSessionId: callerSessionId,
+        requestedName: requestedName,
+        filesOwned: filesOwned,
+      );
+    } on Object {
+      if (newlyImplicit) runtime.deactivateEmptyImplicitBoard();
+      rethrow;
+    }
 
     try {
       final assignedName = reservation.assignedName;
       final normalizedFiles = reservation.filesOwned;
-      final defaults = runtime.host.coordinatorDefaults();
-
-      final trimmedAgent = requestedAgent?.trim() ?? '';
-      final trimmedModel = requestedModel?.trim() ?? '';
-      final trimmedEffort = requestedEffort?.trim() ?? '';
-      final explicitPlugin = parsePluginModelRef(trimmedModel);
 
       final String agentId;
       if (trimmedAgent.isNotEmpty) {
@@ -749,9 +895,9 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
       } else if (explicitPlugin != null) {
         agentId = canonicalOrchestratorAgentId(explicitPlugin.pluginId);
       } else if (trimmedModel.isNotEmpty) {
-        agentId = _inferAgentIdForModel(
+        agentId = inferAgentIdForModel(
           trimmedModel,
-          catalog: runtime.host.discoverModels(),
+          catalog: catalog,
           preferredAgentId: defaults?.agentId,
         );
       } else if (defaults != null && defaults.agentId.isNotEmpty) {
@@ -817,66 +963,17 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
         brief: brief?.trim() ?? '',
       );
       _pendingReservations[plan] = reservation;
-      SessionTools.registerSpawnCleanup(plan, () => releaseSpawn(plan));
+      final boundRuntime = runtime;
+      SessionTools.registerSpawnCleanup(plan, () {
+        releaseSpawn(plan);
+        if (newlyImplicit) boundRuntime.deactivateEmptyImplicitBoard();
+      });
       return plan;
     } on Object {
       reservation.release();
+      if (newlyImplicit) runtime.deactivateEmptyImplicitBoard();
       rethrow;
     }
-  }
-
-  static String _inferAgentIdForModel(
-    String rawModel, {
-    required List<OrchestratorAgentModels> catalog,
-    String? preferredAgentId,
-  }) {
-    final lower = rawModel.trim().toLowerCase();
-    final preferred =
-        (preferredAgentId != null && preferredAgentId.trim().isNotEmpty)
-        ? canonicalOrchestratorAgentId(preferredAgentId)
-        : 'claude-code';
-
-    bool ownsExact(OrchestratorAgentModels agent) =>
-        agent.models.any((m) => m.id.toLowerCase() == lower);
-
-    bool ownsLoose(OrchestratorAgentModels agent) => agent.models.any((m) {
-      final idLower = m.id.toLowerCase();
-      final shortLower = formatOrchestratorShortModel(m.id).toLowerCase();
-      final labelLower = m.label.toLowerCase();
-      final providerModelLower = parseModelRef(m.id)?.model.toLowerCase();
-      return idLower == lower ||
-          shortLower == lower ||
-          labelLower == lower ||
-          providerModelLower == lower;
-    });
-
-    final preferredAgent = catalog
-        .where((a) => canonicalOrchestratorAgentId(a.agentId) == preferred)
-        .firstOrNull;
-    if (preferredAgent != null &&
-        (ownsExact(preferredAgent) || ownsLoose(preferredAgent))) {
-      return canonicalOrchestratorAgentId(preferredAgent.agentId);
-    }
-
-    // Prefer exact model id matches across the catalog before loose matches.
-    for (final agent in catalog) {
-      if (!agent.available) continue;
-      if (ownsExact(agent)) {
-        return canonicalOrchestratorAgentId(agent.agentId);
-      }
-    }
-    for (final agent in catalog) {
-      if (!agent.available) continue;
-      if (ownsLoose(agent)) {
-        return canonicalOrchestratorAgentId(agent.agentId);
-      }
-    }
-
-    // Explicit `@provider/<model>` refs (non-`@plugin:`) belong to claude-code.
-    if (parseModelRef(rawModel.trim()) != null) {
-      return 'claude-code';
-    }
-    return preferred;
   }
 
   static String _buildWorkerIdentityNote({
@@ -925,6 +1022,9 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
       final sid = (rawThreadId != null && rawThreadId.isNotEmpty)
           ? rawThreadId
           : SessionTools.idOf(thread);
+      final projectPath = thread.project.path.trim().isNotEmpty
+          ? thread.project.path.trim()
+          : null;
 
       await runtime.recordSpawn(
         name: plan.assignedName,
@@ -934,6 +1034,7 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
         effort: plan.effort ?? '',
         worktreeBranch: plan.worktreeBranch,
         worktreePath: worktreePath,
+        projectPath: projectPath,
         filesOwned: plan.filesOwned,
         brief: plan.brief,
         reservation: reservation,
@@ -955,9 +1056,14 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
   bool shouldSuppressAutoReport(
     String? callerSessionId,
     String targetSessionId,
-  ) =>
-      isOrchestratorMember(callerSessionId) ||
-      isOrchestratorMember(targetSessionId);
+  ) {
+    if (isImplicitCoordinator(callerSessionId) &&
+        !isSameOrchestration(callerSessionId, targetSessionId)) {
+      return false;
+    }
+    return isOrchestratorMember(callerSessionId) ||
+        isOrchestratorMember(targetSessionId);
+  }
 
   @override
   String? validateFileEdit({
@@ -965,13 +1071,189 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     required String filePath,
   }) {
     final runtime = _resolve(workerSessionId);
-    if (runtime == null || (!runtime.isEnabled && !runtime.hasActivity)) {
+    if (runtime == null || !runtime.isScopeActive) {
       return null;
     }
     return runtime.validateFileEdit(
       workerSessionId: workerSessionId,
       filePath: filePath,
     );
+  }
+
+  @override
+  String? validateOwnershipClaim({
+    required String cwd,
+    required List<String> filesOwned,
+    bool isEditCheck = false,
+  }) {
+    if (filesOwned.isEmpty) return null;
+    final targetRoot = _normalizePath(cwd);
+    if (!isEditCheck && targetRoot.isEmpty) return null;
+
+    for (final rt in OrchestratorRuntimeRegistry.allRuntimes) {
+      if (!rt.isScopeActive) continue;
+      if (!isEditCheck) {
+        final rtRoot = _normalizePath(rt.cwd ?? '');
+        if (rtRoot.isNotEmpty && rtRoot == targetRoot) {
+          for (final pending in rt.pendingSpawnLocks) {
+            for (final reqRaw in filesOwned) {
+              final relReq =
+                  resolveScopePathAgainstRoot(
+                    reqRaw,
+                    rootPath: targetRoot,
+                    cwd: targetRoot,
+                  ) ??
+                  normalizeOrchestratorScopePath(reqRaw);
+              if (relReq.isEmpty) continue;
+              for (final owned in pending.filesOwned) {
+                final normOwned =
+                    resolveScopePathAgainstRoot(
+                      owned,
+                      rootPath: rtRoot,
+                      cwd: rtRoot,
+                    ) ??
+                    normalizeOrchestratorScopePath(owned);
+                if (orchestratorPathsOverlap(relReq, normOwned)) {
+                  return 'Cannot claim files_owned "$relReq": overlaps '
+                      'pending lock reserved by orchestrator worker '
+                      '"${pending.assignedName}" (files_owned: "$owned").';
+                }
+              }
+            }
+          }
+        }
+      }
+      for (final member in rt.snapshot.members) {
+        if (!member.holdsWriteLock) continue;
+        final memberRoot = _normalizePath(
+          resolveOrchestratorMemberCwd(member, fallbackCwd: rt.cwd) ?? '',
+        );
+        if (!isEditCheck && memberRoot.isNotEmpty && memberRoot != targetRoot) {
+          continue;
+        }
+        if (memberRoot.isEmpty) continue;
+        for (final reqRaw in filesOwned) {
+          if (reqRaw.trim().isEmpty) continue;
+          final displayReq = isEditCheck
+              ? (resolveScopePathAgainstRoot(
+                      reqRaw,
+                      rootPath: memberRoot,
+                      cwd: cwd,
+                    ) ??
+                    normalizeOrchestratorScopePath(reqRaw))
+              : (resolveScopePathAgainstRoot(
+                      reqRaw,
+                      rootPath: targetRoot,
+                      cwd: targetRoot,
+                    ) ??
+                    normalizeOrchestratorScopePath(reqRaw));
+          if (displayReq.isEmpty) continue;
+          for (final owned in member.filesOwned) {
+            final bool overlaps;
+            if (isEditCheck) {
+              overlaps = scopeEditOverlapsOwned(
+                reqRaw,
+                owned,
+                ownedRoot: memberRoot,
+                editCwd: cwd,
+              );
+            } else {
+              final normOwned =
+                  resolveScopePathAgainstRoot(
+                    owned,
+                    rootPath: memberRoot,
+                    cwd: memberRoot,
+                  ) ??
+                  normalizeOrchestratorScopePath(owned);
+              overlaps = orchestratorPathsOverlap(displayReq, normOwned);
+            }
+            if (overlaps) {
+              if (isEditCheck) {
+                return 'Blocked edit to "$displayReq" (Claude Code edit hook): '
+                    'locked by active orchestrator worker "${member.name}" '
+                    '(files_owned: "$owned"). Wait until it completes or '
+                    'choose a non-overlapping path.';
+              }
+              return 'Cannot claim files_owned "$displayReq": overlaps lock '
+                  'held by active orchestrator worker "${member.name}" '
+                  '(files_owned: "$owned"). Wait until it completes or use a '
+                  'separate git worktree.';
+            }
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  @override
+  KernelOption? resolveModelOption(
+    List<KernelOption> options, {
+    required String agentId,
+    String? modelId,
+    String? sessionKernelId,
+  }) => WorkspaceOrchestratorHost.resolveModelSelection(
+    options,
+    agentId: agentId,
+    modelId: modelId,
+    sessionKernelId: sessionKernelId,
+  );
+
+  @override
+  String? rateLimitSuggestionFor(
+    String errorText, {
+    String? failedAgentId,
+    String? failedModel,
+    String? callerSessionId,
+    String? callerCwd,
+  }) {
+    if (!WorkspaceOrchestratorHost.rateLimitPattern.hasMatch(errorText)) {
+      return null;
+    }
+    final catalog = discoverModels(
+      callerSessionId: callerSessionId,
+      callerCwd: callerCwd,
+    );
+    if (catalog.isEmpty) return null;
+    final parsedFailed = failedModel == null
+        ? null
+        : parsePluginModelRef(failedModel.trim());
+    final effectiveFailedAgent = parsedFailed != null
+        ? canonicalOrchestratorAgentId(parsedFailed.pluginId)
+        : canonicalOrchestratorAgentId(failedAgentId ?? 'claude-code');
+    final target = WorkspaceOrchestratorHost.selectAutoFallbackTarget(
+      failedAgentId: effectiveFailedAgent,
+      failedModel: parsedFailed?.modelId ?? (failedModel ?? ''),
+      catalog: catalog,
+    );
+    if (target == null) return null;
+    final parsedTarget = parsePluginModelRef(target.modelId);
+    final cleanAgent = canonicalOrchestratorAgentId(target.agentId);
+    final cleanModel =
+        (parsedTarget != null &&
+            canonicalOrchestratorAgentId(parsedTarget.pluginId) == cleanAgent)
+        ? parsedTarget.modelId
+        : target.modelId;
+    final hostSupportsPlugin =
+        parsedTarget != null &&
+        catalog.any(
+          (g) =>
+              g.available &&
+              canonicalOrchestratorAgentId(g.agentId) == cleanAgent &&
+              g.models.any(
+                (m) =>
+                    parsePluginModelRef(m.id)?.pluginId.toLowerCase() ==
+                        cleanAgent ||
+                    parsePluginGroupId(m.groupId)?.toLowerCase() == cleanAgent,
+              ),
+        );
+    final canSwitchInPlace =
+        cleanAgent == effectiveFailedAgent ||
+        (effectiveFailedAgent == 'claude-code' && hostSupportsPlugin);
+    final toolHint = canSwitchInPlace
+        ? 'session_send or session_new'
+        : 'session_new';
+    return 'agent: "$cleanAgent", model: "$cleanModel" (via $toolHint)';
   }
 
   @override
@@ -1039,8 +1321,11 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     String title,
     String? projectPath,
     String? agentId,
+    String? model,
+    String? effort,
     String? cwd,
     String? parentSessionId,
+    bool adopted,
   })?
   workerDescriptor(String sessionIdOrName) {
     final query = sessionIdOrName.trim();
@@ -1051,13 +1336,20 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
       if (member != null &&
           member.sessionId != null &&
           member.sessionId!.isNotEmpty) {
+        final effectiveProjectPath =
+            (member.projectPath != null && member.projectPath!.isNotEmpty)
+            ? member.projectPath
+            : rt.cwd;
         return (
           sessionId: member.sessionId!,
           title: member.name,
-          projectPath: rt.cwd,
+          projectPath: effectiveProjectPath,
           agentId: member.agent,
-          cwd: member.worktreePath ?? rt.cwd,
+          model: member.model.isEmpty ? null : member.model,
+          effort: member.effort.isEmpty ? null : member.effort,
+          cwd: resolveOrchestratorMemberCwd(member, fallbackCwd: rt.cwd),
           parentSessionId: rt.sessionId,
+          adopted: member.adopted,
         );
       }
     }

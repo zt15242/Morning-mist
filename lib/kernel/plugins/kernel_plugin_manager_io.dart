@@ -10,8 +10,16 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart' show Icons;
 import 'package:path/path.dart' as p;
 
+import '../../models/model_provider.dart' show ModelProvider, builtinProviderId;
+import '../../models/model_providers.dart' show ModelProviders;
+import '../../models/model_runtime.dart'
+    show
+        issuePluginModelProxyToken,
+        revokePluginModelProxyToken,
+        updatePluginModelProxyProviders;
 import '../../models/secret_store.dart';
 import '../../network/network_proxy_io.dart';
+import '../../network/plugin_proxy.dart';
 import '../../platform/data_dir.dart'
     show DataDirectory, expandDataDirectory, writeFileAtomically;
 import '../../remote/remote_location.dart' show RemoteLocation;
@@ -28,6 +36,7 @@ import 'plugin_event_codec.dart';
 import 'plugin_icon.dart';
 import 'plugin_installer.dart';
 import 'plugin_kernel.dart';
+import 'plugin_model_proxy_grants.dart';
 import 'plugin_process.dart';
 import 'plugin_registry.dart';
 import 'plugin_runtime_assets.dart';
@@ -83,6 +92,13 @@ class IoKernelPluginManager extends KernelPluginManager {
     String? registryPublicKey,
     this._autoCheckRegistry = false,
     this._registryCheckInterval = const Duration(hours: 6),
+    this._communityPrimaryFeed,
+    this._communityFallbackFeed,
+    String? communityCacheDir,
+    this._communityHttpClient,
+    bool? autoCheckCommunity,
+    this._communityRefreshInterval = const Duration(minutes: 15),
+    DateTime Function()? clock,
     Future<void> Function(String stagedDir, KernelPluginManifest manifest)?
     verifyStaged,
   }) : _secrets = secrets ?? SecretStore.instance,
@@ -90,6 +106,7 @@ class IoKernelPluginManager extends KernelPluginManager {
        _kernelsDirOverride = kernelsDir,
        _logsDirOverride = logsDir,
        _dataDirOverride = dataDir,
+       _communityCacheDirOverride = communityCacheDir,
        _environment = environment ?? ClaudeEnvironment.of,
        _proxyEnvironment =
            proxyEnvironment ?? NetworkProxy.instance.environment,
@@ -97,6 +114,10 @@ class IoKernelPluginManager extends KernelPluginManager {
            proxyRouteChanges ?? NetworkProxy.instance.routeChanges,
        _onOpenUrl = onOpenUrl ?? ((uri) => openExternal(uri.toString())),
        _appVersion = appVersion ?? currentAppVersion,
+       _autoCheckCommunity =
+           autoCheckCommunity ??
+           !Platform.environment.containsKey('FLUTTER_TEST'),
+       _clock = clock ?? DateTime.now,
        _verifyStagedOverride = verifyStaged {
     final envRegistry = Platform.environment[pluginRegistryUrlVariable]?.trim();
     final parsedEnvRegistry = envRegistry != null && envRegistry.isNotEmpty
@@ -135,6 +156,8 @@ class IoKernelPluginManager extends KernelPluginManager {
           hostApi: _hostApi,
         );
     _proxyRouteChanges.addListener(_onProxyRouteChanged);
+    _modelProvidersListener = _syncModelProxyGrantsWithProviders;
+    ModelProviders.current.addListener(_modelProvidersListener!);
   }
 
   final UserSettings? _settings;
@@ -157,6 +180,13 @@ class IoKernelPluginManager extends KernelPluginManager {
   late final String _registryPublicKey;
   final bool _autoCheckRegistry;
   final Duration _registryCheckInterval;
+  final Uri? _communityPrimaryFeed;
+  final Uri? _communityFallbackFeed;
+  final String? _communityCacheDirOverride;
+  final HttpClient Function()? _communityHttpClient;
+  final bool _autoCheckCommunity;
+  final Duration _communityRefreshInterval;
+  final DateTime Function() _clock;
   final Future<void> Function(String stagedDir, KernelPluginManifest manifest)?
   _verifyStagedOverride;
   late final Uri _pluginRegistryUrl;
@@ -164,11 +194,23 @@ class IoKernelPluginManager extends KernelPluginManager {
 
   late final PluginRuntimeAssets _assets;
   late final PluginInstaller _installer;
+  late final PluginModelProxyGrantsStore _modelProxyGrants =
+      PluginModelProxyGrantsStore(kernelsDirPath);
+  final Map<String, Future<Map<String, Object?>?>> _pendingModelProxyConsent =
+      {};
+  void Function()? _modelProvidersListener;
 
   final List<InstalledPluginRecord> _installed = [];
   List<InstalledPluginRecord>? _enabledPluginsCache;
   List<CatalogEntry> _catalog = const [];
   String? _catalogIconDir;
+  List<CatalogEntry> _communityCatalog = const [];
+  String? _communityCatalogIconDir;
+  bool _communityCatalogLoading = false;
+  DateTime? _lastCommunityRefreshAt;
+  Future<void>? _communityRefreshInFlight;
+  bool _communityForceQueued = false;
+  final Map<String, PluginUpdateInfo> _availableUpdates = {};
   Map<String, PluginCliProbe> _cliProbes = const {};
   final Map<String, PluginProcess> _processes = {};
   final Map<(String, String), PluginProcess> _remoteProcesses = {};
@@ -247,7 +289,28 @@ class IoKernelPluginManager extends KernelPluginManager {
   List<CatalogEntry> get catalog => _catalog;
 
   @override
+  List<CatalogEntry> get communityCatalog => _communityCatalog;
+
+  @override
+  String? get communityCatalogIconDir => _communityCatalogIconDir;
+
+  @override
+  bool get communityCatalogLoading => _communityCatalogLoading;
+
+  @override
+  Map<String, PluginUpdateInfo> get availableUpdates =>
+      Map.unmodifiable(_availableUpdates);
+
+  @override
   String? get catalogIconDir => _catalogIconDir;
+
+  String get _communityCacheDirPath =>
+      _communityCacheDirOverride ??
+      p.join(DataDirectory.current.cacheDir, 'community-plugins');
+
+  Set<String> get _officialCatalogIds => {
+    for (final entry in _catalog) entry.id.toLowerCase(),
+  };
 
   @override
   Map<String, PluginCliProbe> get cliProbes => _cliProbes;
@@ -378,7 +441,12 @@ class IoKernelPluginManager extends KernelPluginManager {
   @override
   void dispose() {
     _disposed = true;
+    if (_processes.containsKey(pluginProxy.pluginId)) pluginProxy.clear();
     _proxyRouteChanges.removeListener(_onProxyRouteChanged);
+    if (_modelProvidersListener case final listener?) {
+      ModelProviders.current.removeListener(listener);
+      _modelProvidersListener = null;
+    }
     _registryCheckTimer?.cancel();
     _registryCheckTimer = null;
     _quotaChanges.dispose();
@@ -414,7 +482,10 @@ class IoKernelPluginManager extends KernelPluginManager {
         if (_disposed || gen != _proxyPushGeneration) return;
         await Future.wait([
           for (final proc in localRunning)
-            if (proc.isRunning) proc.notifyProxyUpdated(proxyEnv),
+            if (proc.isRunning)
+              proc.notifyProxyUpdated(
+                proc.pluginId == pluginProxy.pluginId ? const {} : proxyEnv,
+              ),
         ]);
       }());
     }
@@ -466,6 +537,7 @@ class IoKernelPluginManager extends KernelPluginManager {
 
   Future<void> _initialize() async {
     await _loadInstalled();
+    await _modelProxyGrants.load();
     await _loadModelsCache();
     await _loadQuotaCache();
     _catalog = await _assets.loadCatalog();
@@ -492,6 +564,160 @@ class IoKernelPluginManager extends KernelPluginManager {
         (_) => unawaited(checkRegistryUpdates()),
       );
     }
+    if (_autoCheckCommunity && !_disposed) {
+      unawaited(refreshCommunityCatalog().catchError((Object _) {}));
+    }
+  }
+
+  @override
+  Future<void> refreshCommunityCatalog({bool force = false}) {
+    final inFlight = _communityRefreshInFlight;
+    if (inFlight != null) {
+      if (force) _communityForceQueued = true;
+      return inFlight;
+    }
+    late final Future<void> future;
+    future = _drainCommunityRefresh(force: force).whenComplete(() {
+      if (identical(_communityRefreshInFlight, future)) {
+        _communityRefreshInFlight = null;
+      }
+    });
+    _communityRefreshInFlight = future;
+    return future;
+  }
+
+  Future<void> _drainCommunityRefresh({required bool force}) async {
+    await _refreshCommunityCatalog(force: force);
+    while (_communityForceQueued && !_disposed) {
+      _communityForceQueued = false;
+      await _refreshCommunityCatalog(force: true);
+    }
+  }
+
+  Future<void> _refreshCommunityCatalog({required bool force}) async {
+    if (_disposed) return;
+    final officialIds = _officialCatalogIds;
+    if (_communityCatalog.isEmpty) {
+      try {
+        final cached = await readCachedCommunityCatalog(
+          cacheDir: _communityCacheDirPath,
+          officialIds: officialIds,
+        );
+        if (_disposed) return;
+        if (cached.entries.isNotEmpty) {
+          _communityCatalog = cached.entries;
+          _communityCatalogIconDir = cached.iconDir;
+          _recomputeCommunityUpdates();
+          _notify();
+        }
+      } on Object catch (error) {
+        debugPrint('Could not read cached community catalog: $error');
+      }
+    }
+
+    final lastRefresh = _lastCommunityRefreshAt;
+    if (!force &&
+        lastRefresh != null &&
+        _clock().difference(lastRefresh) < _communityRefreshInterval) {
+      if (_recomputeCommunityUpdates()) _notify();
+      return;
+    }
+
+    _communityCatalogLoading = true;
+    _notify();
+    try {
+      final result = await fetchCommunityCatalog(
+        primaryFeed: _communityPrimaryFeed,
+        fallbackFeed: _communityFallbackFeed,
+        cacheDir: _communityCacheDirPath,
+        officialIds: officialIds,
+        client: _communityHttpClient,
+      );
+      if (_disposed) return;
+      final prevIconDir = _communityCatalogIconDir;
+      if (!result.fromCache || _communityCatalog.isEmpty) {
+        _communityCatalog = result.entries;
+        _communityCatalogIconDir = result.iconDir;
+      }
+      if (!result.fromCache) {
+        _lastCommunityRefreshAt = _clock();
+        if (prevIconDir != null) invalidatePluginIconCache(prevIconDir);
+        if (result.iconDir case final dir? when dir != prevIconDir) {
+          invalidatePluginIconCache(dir);
+        }
+      }
+      _recomputeCommunityUpdates();
+    } on Object catch (error) {
+      debugPrint('Community plugin catalog refresh failed: $error');
+    } finally {
+      _communityCatalogLoading = false;
+      _notify();
+    }
+  }
+
+  @override
+  Future<void> checkCommunityUpdates({bool force = false}) =>
+      refreshCommunityCatalog(force: force);
+
+  @override
+  Future<String?> loadPluginReadme(CatalogEntry entry, String locale) =>
+      fetchCommunityReadme(
+        entry,
+        locale,
+        primaryFeed: _communityPrimaryFeed,
+        fallbackFeed: _communityFallbackFeed,
+        cacheDir: _communityCacheDirPath,
+        client: _communityHttpClient,
+      );
+
+  @override
+  Future<String?> loadInstalledPluginReadme(String id) async {
+    final record = _find(id);
+    if (record == null) return null;
+    return readInstalledPluginReadme(_installer.installDirFor(record));
+  }
+
+  bool _recomputeCommunityUpdates() {
+    final prev = Map<String, PluginUpdateInfo>.of(_availableUpdates);
+    final installedIds = {
+      for (final record in _installed)
+        if (!record.isLinked) record.id,
+    };
+    _availableUpdates.removeWhere(
+      (id, info) => info.isCommunity || !installedIds.contains(id),
+    );
+    final byId = {for (final entry in _communityCatalog) entry.id: entry};
+    for (final record in _installed) {
+      if (record.isLinked) continue;
+      final entry = byId[record.id];
+      if (entry == null) continue;
+      final commit = entry.commit;
+      if (commit == null) continue;
+      if (!PluginUpdateInfo.isSameGitHubPackage(record.source, entry.source)) {
+        continue;
+      }
+      if (record.resolvedRef == commit) continue;
+      if (PluginUpdateInfo.isNewerVersion(record.version, entry.version)) {
+        continue;
+      }
+      _availableUpdates[record.id] = PluginUpdateInfo(
+        pluginId: record.id,
+        currentVersion: record.version,
+        latestVersion: entry.version,
+        currentRef: record.resolvedRef,
+        latestRef: commit,
+        source: entry.source,
+        isCommunity: true,
+        releaseUrl: entry.repository == null
+            ? null
+            : Uri.tryParse(entry.repository!),
+      );
+    }
+    if (prev.length != _availableUpdates.length) return true;
+    for (final MapEntry(:key, :value) in _availableUpdates.entries) {
+      if (prev[key] != value) return true;
+    }
+    return false;
   }
 
   /// Silently aligns installed official bundled plugins with the running app's
@@ -610,7 +836,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     required bool respectSettings,
   }) async {
     if (_disposed) return const [];
-    if (respectSettings && !_autoUpdatesAllowedBySettings()) return const [];
+    final canAutoApply = !respectSettings || _autoUpdatesAllowedBySettings();
     if (!_hasExplicitRegistryUrl && _baselineGeneration <= 0) return const [];
 
     final runtime = await _assets.ensureExtracted();
@@ -636,10 +862,11 @@ class IoKernelPluginManager extends KernelPluginManager {
     if (index == null || _disposed) return const [];
 
     var shouldSave = false;
+    var updatesChanged = false;
     if (index.generation < _minAcceptedRegistryGeneration()) {
       return const [];
     }
-    if (index.generation > _lastRegistryGeneration) {
+    if (canAutoApply && index.generation > _lastRegistryGeneration) {
       _lastRegistryGeneration = index.generation;
       shouldSave = true;
     }
@@ -654,15 +881,37 @@ class IoKernelPluginManager extends KernelPluginManager {
         continue;
       }
       final entry = index.plugins[current.id];
-      if (entry == null ||
-          entry.hostApi != _hostApi ||
-          !entry.isCompatibleWithApp(_appVersion)) {
+      final state = _currentBundledState(current, runtime.version);
+      final hasUpdate =
+          entry != null &&
+          entry.hostApi == _hostApi &&
+          entry.isCompatibleWithApp(_appVersion) &&
+          entry.generation > state.generation &&
+          (state.rev == null || entry.rev != state.rev);
+      if (!hasUpdate) {
+        if (_availableUpdates[current.id]?.isCommunity == false) {
+          _availableUpdates.remove(current.id);
+          updatesChanged = true;
+        }
         continue;
       }
-      final state = _currentBundledState(current, runtime.version);
-      if (entry.generation <= state.generation) continue;
-      if (state.rev != null && entry.rev == state.rev) continue;
-      if (_hasActiveSessions(current.id)) continue;
+      if (!canAutoApply || _hasActiveSessions(current.id)) {
+        final info = PluginUpdateInfo(
+          pluginId: current.id,
+          currentVersion: current.version,
+          latestVersion: entry.version,
+          currentRef: current.resolvedRef,
+          latestRef: entry.rev,
+          source: current.source,
+          isCommunity: false,
+          releaseUrl: entry.url,
+        );
+        if (_availableUpdates[current.id] != info) {
+          _availableUpdates[current.id] = info;
+          updatesChanged = true;
+        }
+        continue;
+      }
 
       try {
         final result = await _installer.installFromRegistryEntry(
@@ -699,6 +948,9 @@ class IoKernelPluginManager extends KernelPluginManager {
         final saved = result.record.copyWith(enabled: latest.enabled);
         _upsertRecord(saved);
         _clearModelState(current.id);
+        if (_availableUpdates.remove(current.id) != null) {
+          updatesChanged = true;
+        }
         updated.add(saved);
         shouldSave = true;
       } on Object catch (error) {
@@ -709,7 +961,9 @@ class IoKernelPluginManager extends KernelPluginManager {
     }
     if (shouldSave && !_disposed) {
       await _saveInstalled();
-      if (updated.isNotEmpty) _notify();
+    }
+    if ((updated.isNotEmpty || updatesChanged) && !_disposed) {
+      _notify();
     }
     return updated;
   }
@@ -769,6 +1023,9 @@ class IoKernelPluginManager extends KernelPluginManager {
       readLocale: _readLocale,
       readEnvironment: _environment,
       readProxyEnvironment: _proxyEnvironment,
+      onModelProxy: manifest.usesAppModels
+          ? ({required bool prompt}) async => null
+          : null,
     );
     try {
       await probe.ensureStarted();
@@ -1115,6 +1372,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     );
     _upsertRecord(result.record);
     _clearModelState(result.record.id);
+    _availableUpdates.remove(result.record.id);
     await _saveInstalled();
     _notify();
     return result.record;
@@ -1187,6 +1445,8 @@ class IoKernelPluginManager extends KernelPluginManager {
             );
             _upsertRecord(result.record);
             _clearModelState(id);
+            _availableUpdates.remove(existing.id);
+            _availableUpdates.remove(id);
             await _saveInstalled();
             _notify();
             return result.record;
@@ -1212,14 +1472,27 @@ class IoKernelPluginManager extends KernelPluginManager {
       );
       _upsertRecord(result.record);
       _clearModelState(id);
+      _availableUpdates.remove(existing.id);
+      _availableUpdates.remove(id);
       await _saveInstalled();
       _notify();
       return result.record;
     }
 
-    final source = parsedSource is LocalPluginSource
-        ? parsedSource.copyWith(link: existing.isLinked)
-        : parsedSource;
+    final pendingUpdate = _availableUpdates[existing.id];
+    final PluginSource source;
+    if (pendingUpdate != null &&
+        pendingUpdate.isCommunity &&
+        PluginUpdateInfo.isSameGitHubPackage(
+          existing.source,
+          pendingUpdate.source,
+        )) {
+      source = PluginSource.parse(pendingUpdate.source);
+    } else if (parsedSource is LocalPluginSource) {
+      source = parsedSource.copyWith(link: existing.isLinked);
+    } else {
+      source = parsedSource;
+    }
     final result = await _installer.install(
       source,
       onProgress: onProgress,
@@ -1229,6 +1502,8 @@ class IoKernelPluginManager extends KernelPluginManager {
     );
     _upsertRecord(result.record);
     _clearModelState(id);
+    _availableUpdates.remove(existing.id);
+    _availableUpdates.remove(result.record.id);
     await _saveInstalled();
     _notify();
     return result.record;
@@ -1244,12 +1519,15 @@ class IoKernelPluginManager extends KernelPluginManager {
       reason: 'Plugin "$canonicalId" was uninstalled.',
     );
     _liveCapabilities.remove(canonicalId);
+    revokePluginModelProxyToken(canonicalId);
+    await _modelProxyGrants.remove(canonicalId);
     final removedCache = _clearModelState(canonicalId, includeCache: true);
     final removedQuota = _quotas.remove(canonicalId) != null;
     _clearScopedState(canonicalId);
     final removedDir = _installer.installDirFor(existing);
     await _installer.uninstall(existing, deleteData: deleteData);
     _installed.removeWhere((record) => record.id == canonicalId);
+    _availableUpdates.remove(canonicalId);
     _enabledPluginsCache = null;
     invalidatePluginIconCache(removedDir);
     await _saveInstalled();
@@ -1286,6 +1564,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     final current = _installed[index];
     if (current.enabled == enabled) return;
     if (!enabled) {
+      revokePluginModelProxyToken(id);
       await _stopAndDropProcess(id, reason: 'Plugin "$id" was disabled.');
     }
     _installed[index] = current.copyWith(enabled: enabled);
@@ -1304,6 +1583,10 @@ class IoKernelPluginManager extends KernelPluginManager {
     _clearModelState(id);
     final dir = _installer.installDirFor(current);
     final refreshed = _installer.readAndValidateManifest(dir);
+    if (!refreshed.usesAppModels) {
+      revokePluginModelProxyToken(id);
+      await _modelProxyGrants.remove(id);
+    }
     _installed[index] = current.copyWith(
       name: refreshed.name,
       version: refreshed.version,
@@ -1313,6 +1596,233 @@ class IoKernelPluginManager extends KernelPluginManager {
     invalidatePluginIconCache(dir);
     await _saveInstalled();
     _notify();
+  }
+
+  // --- Plugin model proxy authorization ------------------------------------
+
+  List<ModelProvider> _eligibleModelProxyProviders() => [
+    for (final provider in ModelProviders.current.providers)
+      if (provider.enabled &&
+          provider.id != builtinProviderId &&
+          provider.connected)
+        provider,
+  ];
+
+  void _syncModelProxyGrantsWithProviders() {
+    if (_disposed) return;
+    final existingIds = {
+      for (final provider in ModelProviders.current.providers) provider.id,
+    };
+    final enabledIds = {
+      for (final provider in _eligibleModelProxyProviders()) provider.id,
+    };
+    var changed = false;
+    for (final MapEntry(key: pluginId, value: record)
+        in _modelProxyGrants.entries.entries.toList()) {
+      if (record.state != PluginModelProxyGrantState.granted) continue;
+      final liveIds = record.providers.intersection(existingIds);
+      if (liveIds.length != record.providers.length) changed = true;
+      final remaining = liveIds.intersection(enabledIds);
+      if (remaining.isEmpty) {
+        revokePluginModelProxyToken(pluginId);
+      } else {
+        updatePluginModelProxyProviders(pluginId, remaining);
+      }
+    }
+    if (changed) {
+      unawaited(_modelProxyGrants.pruneDeletedProviders(existingIds));
+      _notify();
+    }
+  }
+
+  @override
+  Set<String> modelProxyAllowedProvidersOf(String pluginId) =>
+      _modelProxyGrants.allowedProvidersOf(pluginId);
+
+  @override
+  Future<void> setModelProxyProviders(
+    String pluginId,
+    Set<String> providers,
+  ) async {
+    final record = _find(pluginId);
+    if (record == null || !record.manifest.usesAppModels) return;
+    final enabledIds = {for (final p in _eligibleModelProxyProviders()) p.id};
+    final allowed = providers.intersection(enabledIds);
+    if (allowed.isEmpty) {
+      revokePluginModelProxyToken(pluginId);
+      await _modelProxyGrants.setRefused(pluginId);
+    } else {
+      await _modelProxyGrants.setGranted(pluginId, allowed);
+      if (record.enabled) {
+        updatePluginModelProxyProviders(pluginId, allowed);
+      }
+    }
+    _notify();
+  }
+
+  @override
+  Future<void> revokeModelProxyAccess(String pluginId) async {
+    revokePluginModelProxyToken(pluginId);
+    await _modelProxyGrants.setRefused(pluginId);
+    _notify();
+  }
+
+  /// Resolves a `host/modelProxy` request for [pluginId], enforcing manifest
+  /// declaration (`-32001`), single-flight consent prompting, provider
+  /// allowlist filtering, and scoped token issuance.
+  Future<Map<String, Object?>?> resolveModelProxy(
+    String pluginId, {
+    required bool prompt,
+    required bool isRemote,
+  }) async {
+    final record = _find(pluginId);
+    if (record == null || !record.manifest.usesAppModels) {
+      throw const RemoteException(
+        'PERMISSION_NOT_DECLARED: Plugin must declare baocode.usesAppModels: true.',
+        code: -32001,
+      );
+    }
+    if (isRemote || !record.enabled) return null;
+
+    final eligible = _eligibleModelProxyProviders();
+    if (eligible.isEmpty) return null;
+    final eligibleById = {for (final p in eligible) p.id: p};
+
+    final existing = _modelProxyGrants[pluginId];
+    if (existing != null) {
+      if (existing.state == PluginModelProxyGrantState.refused) return null;
+      final allowed = existing.providers.intersection(
+        eligibleById.keys.toSet(),
+      );
+      if (allowed.isEmpty) {
+        revokePluginModelProxyToken(pluginId);
+        return null;
+      }
+      return _buildModelProxyPayload(record, eligible, allowed);
+    }
+
+    if (!prompt) return null;
+
+    final inflight = _pendingModelProxyConsent[pluginId];
+    if (inflight != null) return inflight;
+
+    final future = _requestModelProxyConsent(record, eligible).whenComplete(() {
+      _pendingModelProxyConsent.remove(pluginId);
+    });
+    _pendingModelProxyConsent[pluginId] = future;
+    return future;
+  }
+
+  Future<Map<String, Object?>?> _requestModelProxyConsent(
+    InstalledPluginRecord record,
+    List<ModelProvider> eligible,
+  ) async {
+    final handler = modelProxyConsentHandler;
+    if (handler == null) return null;
+    final locale = _readLocale?.call() ?? 'en';
+    final request = PluginModelProxyConsentRequest(
+      pluginId: record.id,
+      pluginLabel: record.manifest.labelFor(locale),
+      providers: [
+        for (final provider in eligible)
+          (
+            id: provider.id,
+            name: provider.name,
+            protocol: provider.protocol.name,
+            count: provider.protocol.usesAccounts
+                ? provider.accounts.where((a) => a.enabled).length
+                : provider.models.where((m) => m.enabled).length,
+            isPool: provider.protocol.usesAccounts,
+          ),
+      ],
+    );
+    final picked = await handler(request);
+    if (_disposed) return null;
+    final current = _find(record.id);
+    if (current == null ||
+        !current.enabled ||
+        !current.manifest.usesAppModels) {
+      return null;
+    }
+    if (picked == null || picked.isEmpty) {
+      await _modelProxyGrants.setRefused(current.id);
+      _notify();
+      return null;
+    }
+    final currentEligible = _eligibleModelProxyProviders();
+    final eligibleIds = {for (final p in currentEligible) p.id};
+    final allowed = picked.intersection(eligibleIds);
+    if (allowed.isEmpty) return null;
+    await _modelProxyGrants.setGranted(current.id, allowed);
+    _notify();
+    return _buildModelProxyPayload(current, currentEligible, allowed);
+  }
+
+  Future<Map<String, Object?>?> _buildModelProxyPayload(
+    InstalledPluginRecord record,
+    List<ModelProvider> eligible,
+    Set<String> allowed,
+  ) async {
+    final locale = _readLocale?.call() ?? 'en';
+    final issued = await issuePluginModelProxyToken(
+      record.id,
+      pluginLabel: record.manifest.labelFor(locale),
+      allowedProviders: allowed,
+    );
+    if (issued == null) return null;
+    final filtered = [
+      for (final provider in eligible)
+        if (allowed.contains(provider.id)) provider,
+    ];
+    if (filtered.isEmpty) {
+      revokePluginModelProxyToken(record.id);
+      return null;
+    }
+    final defaultProvider = filtered.firstWhere(
+      (p) => p.models.any((m) => m.enabled),
+      orElse: () => filtered.first,
+    );
+    final defaultModel =
+        defaultProvider.roles.main ??
+        defaultProvider.models.where((m) => m.enabled).firstOrNull?.id;
+    return {
+      'baseUrl': issued.baseUrl,
+      'token': issued.token,
+      if (defaultModel != null)
+        'default': {
+          'providerId': defaultProvider.id,
+          'model': defaultModel,
+          'baseUrl': '${issued.baseUrl}/p/${defaultProvider.id}',
+        },
+      'providers': [
+        for (final provider in filtered)
+          {
+            'id': provider.id,
+            'name': provider.name,
+            'protocol': provider.protocol.name,
+            'baseUrl': '${issued.baseUrl}/p/${provider.id}',
+            'models': [
+              for (final m in provider.models)
+                if (m.enabled) m.id,
+            ],
+            'modelDetails': [
+              for (final m in provider.models)
+                if (m.enabled)
+                  {
+                    'id': m.id,
+                    if (m.label != null && m.label!.trim().isNotEmpty)
+                      'label': m.label!.trim(),
+                    if (m.contextWindow != null)
+                      'contextWindow': m.contextWindow,
+                    'efforts': m.effortLevels,
+                    'images': m.images,
+                  },
+            ],
+            'mainModel': provider.roles.main,
+            'connected': provider.connected,
+          },
+      ],
+    };
   }
 
   @override
@@ -2616,7 +3126,17 @@ class IoKernelPluginManager extends KernelPluginManager {
             _secrets.delete(KernelPluginManager.kvSecretKeyOf(record.id, key)),
         onPromptInput: (request) =>
             promptInputHandler?.call(request) ?? Future.value(null),
-        readPromptFormHandler: () => promptFormHandler,
+        onPromptForm: (request) =>
+            promptFormHandler?.call(request) ?? Future.value(null),
+        canProvideNetworkProxy: () {
+          final current = _find(record.id);
+          return !_disposed &&
+              current != null &&
+              current.enabled &&
+              current.manifest.providesNetworkProxy;
+        },
+        onModelProxy: ({required bool prompt}) =>
+            resolveModelProxy(record.id, prompt: prompt, isRemote: false),
         onActionProgress: (progress) =>
             _recordActionProgress(record.id, null, progress),
         onQuotaUpdated: (snapshot) =>
@@ -2666,7 +3186,10 @@ class IoKernelPluginManager extends KernelPluginManager {
             _secrets.delete(KernelPluginManager.kvSecretKeyOf(record.id, key)),
         onPromptInput: (request) =>
             promptInputHandler?.call(request) ?? Future.value(null),
-        readPromptFormHandler: () => promptFormHandler,
+        onPromptForm: (request) =>
+            promptFormHandler?.call(request) ?? Future.value(null),
+        onModelProxy: ({required bool prompt}) =>
+            resolveModelProxy(record.id, prompt: prompt, isRemote: true),
         onDownloadAsset: (request) => bridge.downloadAsset(host, request),
         onForwardLoopback: (port) => bridge.forwardLoopback(host, port),
         onCloseLoopback: bridge.closeLoopback,

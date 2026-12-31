@@ -10,6 +10,7 @@ import 'activity_row.dart';
 import 'agent_message_card.dart';
 import 'agent_step.dart';
 import 'assistant_text.dart';
+import 'code_citation.dart' show MarkdownSnapshotScope;
 import 'command_step.dart';
 import 'kernel_switch_block.dart';
 import 'notice_row.dart';
@@ -33,6 +34,7 @@ class ChatItemView extends StatelessWidget {
     this.liveTodo = false,
     this.onToggle,
     this.onEdit,
+    this.onRewind,
     this.onMoveToBackground,
     this.onStop,
     this.onOpen,
@@ -54,6 +56,9 @@ class ChatItemView extends StatelessWidget {
   /// Starts editing a user message.
   final VoidCallback? onEdit;
 
+  /// Rewinds the conversation to before a user message without sending it.
+  final VoidCallback? onRewind;
+
   /// Moves a running command or subagent to the background.
   final VoidCallback? onMoveToBackground;
 
@@ -68,13 +73,14 @@ class ChatItemView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final view = _build();
+    final view = _build(context);
     // Steps line up on the left: the history centers what is narrower
     // than its column.
     return isStep(item) ? SizedBox(width: double.infinity, child: view) : view;
   }
 
-  Widget _build() {
+  Widget _build(BuildContext context) {
+    final snapshot = MarkdownSnapshotScope.active(context);
     return switch (item) {
       UserMessageItem(
         :final text,
@@ -87,14 +93,20 @@ class ChatItemView extends StatelessWidget {
           text: text,
           session: fromSession,
           sentAt: sentAt,
+          expanded: onToggle != null || snapshot ? expanded : null,
+          onToggle: onToggle,
           onOpen: onOpen,
         ),
       UserMessageItem(:final text, :final images) => UserMessageBubble(
         text: text,
         images: images,
         onEdit: onEdit,
+        onRewind: onRewind,
       ),
-      AssistantTextItem(:final text) => AssistantText(text),
+      AssistantTextItem(:final text) => AssistantText(
+        text,
+        markTopBlocks: true,
+      ),
       final ToolCallItem tool when tool.kind == ToolKind.browser => BrowserStep(
         item: tool,
         expanded: expanded,

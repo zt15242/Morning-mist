@@ -230,8 +230,13 @@ void main() {
           'x-api-key': 'nope',
           'User-Agent': 'opencode/1.17.12',
           'Host': 'nope',
+          'x-crlf': 'a\r\nX-Injected: evil',
         }),
-        {'x-session-id': 's', 'User-Agent': 'opencode/1.17.12'},
+        {
+          'x-session-id': 's',
+          'User-Agent': 'opencode/1.17.12',
+          'x-crlf': 'aX-Injected: evil',
+        },
       );
       // The Codex CLI's own, set by the app for each account and
       // conversation: kept from a Codex upstream only.
@@ -324,6 +329,51 @@ void main() {
       expect(parseModelRef('@gw/'), isNull);
       expect(parseModelRef('@/m'), isNull);
       expect(parseModelRef(null), isNull);
+    });
+
+    test('a model\'s most output tokens round-trips, is cleared to none, '
+        'and stands out in equality', () {
+      const model = ProviderModel(id: 'm', maxOutputTokens: 8192);
+      expect(model.toJson()['maxOutputTokens'], 8192);
+      expect(ProviderModel.fromJson(model.toJson())!.maxOutputTokens, 8192);
+      // None set: left out of JSON (the model's own default stands).
+      expect(
+        const ProviderModel(id: 'm').toJson(),
+        isNot(contains('maxOutputTokens')),
+      );
+      // Not a positive whole number: no cap.
+      expect(
+        ProviderModel.fromJson({'id': 'm', 'maxOutputTokens': 0})!
+            .maxOutputTokens,
+        isNull,
+      );
+      expect(
+        ProviderModel.fromJson({'id': 'm', 'maxOutputTokens': -1})!
+            .maxOutputTokens,
+        isNull,
+      );
+      expect(
+        ProviderModel.fromJson({'id': 'm', 'maxOutputTokens': 'x'})!
+            .maxOutputTokens,
+        isNull,
+      );
+      // Set through copyWith, and cleared (null) back to none.
+      expect(
+        model.copyWith(maxOutputTokens: () => 16000).maxOutputTokens,
+        16000,
+      );
+      expect(
+        model.copyWith(maxOutputTokens: () => null).maxOutputTokens,
+        isNull,
+      );
+      // Equality and hash: a cap that differs makes it another model.
+      expect(model, const ProviderModel(id: 'm', maxOutputTokens: 8192));
+      expect(
+        model.hashCode,
+        const ProviderModel(id: 'm', maxOutputTokens: 8192).hashCode,
+      );
+      expect(model, isNot(const ProviderModel(id: 'm')));
+      expect(model, isNot(const ProviderModel(id: 'm', maxOutputTokens: 8193)));
     });
 
     test('a window is as short as the picker shows it', () {
@@ -1311,6 +1361,36 @@ void main() {
       );
     });
 
+    test('a list refreshed keeps the user\'s most output tokens, as it '
+        'keeps their window', () {
+      // A cap set is kept as the user set it, listed again or not.
+      final kept = mergeModelList(
+        [
+          const ProviderModel(
+            id: 'kept',
+            contextWindow: 100,
+            maxOutputTokens: 8192,
+          ),
+        ],
+        [const RemoteModel('kept', label: 'Theirs', contextWindow: 200)],
+      );
+      expect(kept.single.maxOutputTokens, 8192);
+      // One the user set none on takes what the list says (none here).
+      final none = mergeModelList(
+        [const ProviderModel(id: 'fresh')],
+        [const RemoteModel('fresh', contextWindow: 200)],
+      );
+      expect(none.single.maxOutputTokens, isNull);
+      // A follow merge (magpie) takes what the list says, but the user's
+      // cap is not the list's to take: kept.
+      final followed = mergeModelList(
+        [const ProviderModel(id: 'm', maxOutputTokens: 4096)],
+        [const RemoteModel('m', contextWindow: 200)],
+        follow: true,
+      );
+      expect(followed.single.maxOutputTokens, 4096);
+    });
+
     test('errors are read from their bodies', () {
       expect(
         upstreamErrorMessage(401, '{"error":{"message":"bad key"}}'),
@@ -1414,6 +1494,42 @@ void main() {
         () => launchEnvironment(provider: _gateway, model: 'm'),
         throwsStateError,
       );
+    });
+
+    test('the model\'s most output tokens are set where one is, by its '
+        'own name (an effort suffix aside), and the provider\'s env says '
+        'the last word', () {
+      // No cap set on `gpt-5`: not in the environment.
+      final env = launchEnvironment(
+        provider: _gateway,
+        model: 'gpt-5(high)',
+        proxy: (baseUrl: 'http://127.0.0.1:5000/p/gw', token: 'tok'),
+      );
+      expect(env, isNot(contains('CLAUDE_CODE_MAX_OUTPUT_TOKENS')));
+      final capped = launchEnvironment(
+        provider: _gateway.copyWith(
+          models: [
+            ..._gateway.models,
+            const ProviderModel(id: 'big', maxOutputTokens: 16000),
+          ],
+        ),
+        model: 'big(high)',
+        proxy: (baseUrl: 'http://127.0.0.1:5000/p/gw', token: 'tok'),
+      );
+      expect(capped['CLAUDE_CODE_MAX_OUTPUT_TOKENS'], '16000');
+      // The provider's own env goes last, and says the last word.
+      final overridden = launchEnvironment(
+        provider: _gateway.copyWith(
+          models: [
+            ..._gateway.models,
+            const ProviderModel(id: 'big', maxOutputTokens: 16000),
+          ],
+          env: const {'CLAUDE_CODE_MAX_OUTPUT_TOKENS': '4096'},
+        ),
+        model: 'big',
+        proxy: (baseUrl: 'http://127.0.0.1:5000/p/gw', token: 'tok'),
+      );
+      expect(overridden['CLAUDE_CODE_MAX_OUTPUT_TOKENS'], '4096');
     });
 
     test('subagents on another upstream take an Anthropic session through '

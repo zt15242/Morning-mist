@@ -16,6 +16,8 @@ import 'package:baocode/kernel/kernel_registry.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/kernel/plugins/plugin_claude_transport.dart';
+import 'package:baocode/kernel/plugins/plugin_kernel.dart';
+import 'package:baocode/kernel/plugins/plugin_process.dart';
 import 'package:baocode/kernel/queued_messages.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/models/model_providers.dart' show ModelProviders;
@@ -156,7 +158,7 @@ class _FakePluginKernel
   void restart() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void dispose() {
@@ -433,10 +435,20 @@ void main() {
 
     test('encodes and parses plugin group ids', () {
       expect(pluginGroupId('codex'), 'plugin:codex');
+      expect(pluginGroupId('codex', ''), 'plugin:codex');
+      expect(pluginGroupId('codex', 'openai'), 'plugin:codex/openai');
       expect(parsePluginGroupId('plugin:codex'), 'codex');
+      expect(parsePluginGroupId('plugin:codex/openai'), 'codex');
+      expect(parsePluginGroupId('plugin:/openai'), isNull);
       expect(parsePluginGroupId('plugin:'), isNull);
       expect(parsePluginGroupId('claude-code'), isNull);
       expect(parsePluginGroupId(null), isNull);
+      expect(parsePluginSubGroupId('plugin:codex/openai'), 'openai');
+      expect(parsePluginSubGroupId('plugin:codex/a/b'), 'a/b');
+      expect(parsePluginSubGroupId('plugin:codex/'), isNull);
+      expect(parsePluginSubGroupId('plugin:codex'), isNull);
+      expect(parsePluginSubGroupId('claude-code'), isNull);
+      expect(parsePluginSubGroupId(null), isNull);
     });
   });
 
@@ -4991,5 +5003,696 @@ void main() {
       plugin.push(TurnEnded(plugin.nextSeq, 'turn-b'));
       await Future<void>.delayed(const Duration(milliseconds: 40));
     });
+
+    test('accountSwitched resets sync pointers in event mode and injects full handoff on next turn', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-acct-switch-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final file = p.join(temp.path, 'acct-switch.jsonl');
+      final store = SessionStore(
+        sessionId: 'acct-switch',
+        cwd: temp.path,
+        file: file,
+      );
+      final u1 = store.append({
+        'type': 'user',
+        'uuid': 'u-1',
+        'message': {'role': 'user', 'content': 'Original prompt'},
+      });
+      final a1 = store.append({
+        'type': 'assistant',
+        'uuid': 'a-1',
+        'parentUuid': u1['uuid'],
+        'message': {
+          'id': 'm-1',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': 'Original answer'},
+          ],
+        },
+      });
+      store.note({
+        'type': PluginClaudeTransport.syncType,
+        'kernelId': 'codex',
+        'remoteSessionId': 'thread-A-1',
+        'syncedUuid': a1['uuid'],
+      });
+
+      final sentTurns = <Map<String, Object?>>[];
+      final created = Completer<String>();
+      final turnSent = Completer<void>();
+      late _InMemChannel channel;
+      final process = PluginProcess(
+        pluginId: 'codex',
+        pluginDir: temp.path,
+        entryPath: 'src/index.ts',
+        pluginDataDir: p.join(temp.path, 'data'),
+        logsDir: p.join(temp.path, 'logs'),
+        channelFactory: (_) async {
+          channel = _InMemChannel((ch, msg) {
+            final id = msg['id'];
+            final method = msg['method'];
+            final params = msg['params'] as Map<String, Object?>?;
+            if (id == null) return;
+            switch (method) {
+              case 'initialize':
+                ch.sendResult(id, {
+                  'protocolVersion': 2,
+                  'capabilities': ['model', 'commands'],
+                });
+              case 'session/create':
+                final instId = params?['instanceId'] as String?;
+                if (instId != null && !created.isCompleted) {
+                  created.complete(instId);
+                }
+                ch.sendResult(id, {'sessionId': 'thread-A-1'});
+              case 'session/send':
+                sentTurns.add(params ?? const {});
+                final turn = (params?['turn'] as Map?) ?? const {};
+                final tid = turn['id'] as String? ?? 'turn';
+                ch.sendResult(id, {});
+                ch.sendNotification('session/event', {
+                  'instanceId': params?['instanceId'],
+                  'event': {'type': 'turnStarted', 'turnId': tid},
+                });
+                ch.sendNotification('session/event', {
+                  'instanceId': params?['instanceId'],
+                  'event': {'type': 'turnEnded', 'turnId': tid},
+                });
+                if (!turnSent.isCompleted) turnSent.complete();
+              default:
+                ch.sendResult(id, {});
+            }
+          });
+          return channel;
+        },
+      );
+      addTearDown(process.stop);
+
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, resume: 'acct-switch', pluginId: 'codex'),
+        pluginId: 'codex',
+        label: 'Codex',
+        store: store,
+        handoffDir: p.join(temp.path, 'handoff'),
+        createKernel: (ctx) => PluginKernel(
+          descriptor: KernelDescriptor(
+            id: 'codex',
+            label: 'Codex',
+            icon: Icons.terminal,
+            description: 'fixture',
+            create: (_) => throw UnimplementedError(),
+          ),
+          context: ctx,
+          process: process,
+          initialCapabilities: const {
+            KernelCapability.model,
+            KernelCapability.commands,
+          },
+        ),
+      );
+      addTearDown(transport.close);
+
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(emitted.add);
+      addTearDown(sub.cancel);
+
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'init-1',
+        'request': {'subtype': 'initialize'},
+      });
+      final createdInstanceId = await created.future.timeout(
+        const Duration(seconds: 5),
+      );
+
+      // 1. accountSwitched WITHOUT resetThread must NOT wipe sync pointers.
+      channel.sendNotification('session/event', {
+        'instanceId': createdInstanceId,
+        'event': {
+          'type': 'accountSwitched',
+          'account': 'be***@example.com',
+          'fromAccount': 'al***@example.com',
+          'name': 'Antigravity-like',
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      final keptNote = store.extras.lastWhere(
+        (e) => e['type'] == PluginClaudeTransport.syncType,
+      );
+      expect(keptNote['remoteSessionId'], 'thread-A-1');
+      expect(keptNote['syncedUuid'], a1['uuid']);
+
+      // 2. accountSwitched WITH resetThread: true DOES reset sync pointers.
+      channel.sendNotification('session/event', {
+        'instanceId': createdInstanceId,
+        'event': {
+          'type': 'accountSwitched',
+          'account': 'be***@example.com',
+          'fromAccount': 'al***@example.com',
+          'name': 'Codex',
+          'resetThread': true,
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // Reset kernel-session marker was persisted.
+      final resetNote = store.extras.lastWhere(
+        (e) => e['type'] == PluginClaudeTransport.syncType,
+      );
+      expect(resetNote['kernelId'], 'codex');
+      expect(resetNote['remoteSessionId'], isNull);
+      expect(resetNote['syncedUuid'], isNull);
+
+      // Next turn carries full handoff containing earlier history.
+      transport.write({
+        'type': 'user',
+        'message': {'role': 'user', 'content': 'Follow up'},
+      });
+      await turnSent.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(sentTurns, hasLength(1));
+      final turnPayload = sentTurns.single['turn']! as Map;
+      final notes = (turnPayload['notes'] as List?)?.cast<String>() ?? [];
+      expect(notes.join('\n'), contains('Original prompt'));
+      expect(notes.join('\n'), contains('Original answer'));
+    });
+
+    test('Plan + bypassPermissions -> Agent serializes mode before permission, '
+        'auto-heals plugin plan rollback, waits for selects before control_response '
+        'and session/send, and never sends stale permissionMode on release/recreate', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-mode-sync-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final store = SessionStore(sessionId: 'mode-sync', cwd: temp.path);
+
+      final rpcLog = <String>[];
+      final createPayloads = <Map<String, Object?>>[];
+      final selectGate = Completer<void>();
+      var holdFirstModeSelect = true;
+      late _InMemChannel channel;
+      late PluginKernel createdPlugin;
+      String? createdInstanceId;
+      final created = Completer<void>();
+
+      final process = PluginProcess(
+        pluginId: 'codex',
+        pluginDir: temp.path,
+        entryPath: 'src/index.ts',
+        pluginDataDir: p.join(temp.path, 'data'),
+        logsDir: p.join(temp.path, 'logs'),
+        channelFactory: (_) async {
+          channel = _InMemChannel((ch, msg) {
+            final id = msg['id'];
+            final method = msg['method'];
+            final params = msg['params'] as Map<String, Object?>?;
+            if (id == null) return;
+            switch (method) {
+              case 'initialize':
+                ch.sendResult(id, {
+                  'protocolVersion': 2,
+                  'capabilities': ['model', 'mode', 'permission', 'commands'],
+                });
+              case 'session/create':
+                createPayloads.add(Map<String, Object?>.of(params ?? const {}));
+                createdInstanceId = params?['instanceId'] as String?;
+                final settings =
+                    (params?['settings'] as Map?)?.cast<String, Object?>() ??
+                    const {};
+                final initialMode = settings['mode'] == 'plan'
+                    ? 'plan'
+                    : 'agent';
+                final initialPerm =
+                    settings['permission'] as String? ?? 'default';
+                ch.sendResult(id, {
+                  'sessionId': 'thread-sync-1',
+                  'state': {
+                    'mode': {
+                      'options': [
+                        {'id': 'agent', 'label': 'Agent'},
+                        {'id': 'plan', 'label': 'Plan'},
+                      ],
+                      'selected': initialMode,
+                    },
+                    'permission': {
+                      'options': [
+                        {'id': 'default', 'label': 'Default'},
+                        {'id': 'bypassPermissions', 'label': 'Full Access'},
+                      ],
+                      'selected': initialPerm,
+                    },
+                  },
+                });
+                if (!created.isCompleted) created.complete();
+              case 'session/select':
+                final kind = params?['kind'] as String? ?? '';
+                final val = params?['id'] as String? ?? '';
+                rpcLog.add('select:$kind=$val');
+                if (kind == 'mode' && val == 'agent' && holdFirstModeSelect) {
+                  holdFirstModeSelect = false;
+                  unawaited(
+                    selectGate.future.then((_) => ch.sendResult(id, {})),
+                  );
+                } else {
+                  ch.sendResult(id, {});
+                }
+              case 'session/send':
+                final turn = (params?['turn'] as Map?) ?? const {};
+                final tid = turn['id'] as String? ?? 'turn';
+                rpcLog.add('send:$tid');
+                ch.sendResult(id, {});
+                ch.sendNotification('session/event', {
+                  'instanceId': params?['instanceId'],
+                  'event': {'type': 'turnStarted', 'turnId': tid},
+                });
+                ch.sendNotification('session/event', {
+                  'instanceId': params?['instanceId'],
+                  'event': {'type': 'turnEnded', 'turnId': tid},
+                });
+              default:
+                ch.sendResult(id, {});
+            }
+          });
+          return channel;
+        },
+      );
+      addTearDown(process.stop);
+
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, permissionMode: 'plan', pluginId: 'codex'),
+        pluginId: 'codex',
+        label: 'Codex',
+        store: store,
+        createKernel: (ctx) => createdPlugin = PluginKernel(
+          descriptor: KernelDescriptor(
+            id: 'codex',
+            label: 'Codex',
+            icon: Icons.terminal,
+            description: 'fixture',
+            create: (_) => throw UnimplementedError(),
+          ),
+          context: ctx,
+          process: process,
+          initialCapabilities: const {
+            KernelCapability.model,
+            KernelCapability.mode,
+            KernelCapability.permission,
+            KernelCapability.commands,
+          },
+        ),
+      );
+      addTearDown(transport.close);
+
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(emitted.add);
+      addTearDown(sub.cancel);
+
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'init-1',
+        'request': {'subtype': 'initialize'},
+      });
+      await created.future.timeout(const Duration(seconds: 5));
+      await pumpEventQueue();
+
+      // Initial session/create starts in plan mode.
+      expect(createPayloads.single['permissionMode'], 'plan');
+      expect((createPayloads.single['settings'] as Map)['mode'], 'plan');
+
+      // Switch from Plan -> Agent (bypassPermissions) and IMMEDIATELY send a turn.
+      var modeResponded = false;
+      final modeDone = transport.messages
+          .firstWhere((m) => (m['response'] as Map?)?['request_id'] == 'mode-1')
+          .then((_) => modeResponded = true);
+      final turnDone = transport.messages.firstWhere(
+        (m) => m['type'] == 'result',
+      );
+
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'mode-1',
+        'request': {
+          'subtype': 'set_permission_mode',
+          'mode': 'bypassPermissions',
+        },
+      });
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-after-mode',
+        'message': {'role': 'user', 'content': 'go build'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // While select(mode=agent) is in-flight:
+      // 1) mode=agent went FIRST (no sync:true re-entrancy reorder),
+      // 2) permission=bypassPermissions and session/send have NOT raced ahead,
+      // 3) set_permission_mode has NOT responded yet.
+      expect(rpcLog, ['select:mode=agent']);
+      expect(modeResponded, isFalse);
+
+      selectGate.complete();
+      await modeDone.timeout(const Duration(seconds: 5));
+      await turnDone.timeout(const Duration(seconds: 5));
+
+      expect(rpcLog, [
+        'select:mode=agent',
+        'select:permission=bypassPermissions',
+        'send:u-after-mode',
+      ]);
+
+      // Plugin unexpectedly rolls back mode to plan -> transport MUST auto-heal!
+      channel.sendNotification('session/state', {
+        'instanceId': createdInstanceId,
+        'state': {
+          'mode': {'selected': 'plan'},
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(rpcLog.last, 'select:mode=agent');
+
+      // Release plugin and trigger recreate via a new turn -> session/create must
+      // carry current permissionMode: bypassPermissions and settings.mode: agent
+      // (NEVER stale permissionMode: plan!).
+      createdPlugin.release();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      final turn2Done = transport.messages.firstWhere(
+        (m) => m['type'] == 'result',
+      );
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-recreate',
+        'message': {'role': 'user', 'content': 'after release'},
+      });
+      await turn2Done.timeout(const Duration(seconds: 5));
+
+      expect(createPayloads, hasLength(2));
+      expect(createPayloads[1]['permissionMode'], 'bypassPermissions');
+      expect((createPayloads[1]['settings'] as Map)['mode'], 'agent');
+      expect(
+        (createPayloads[1]['settings'] as Map)['permission'],
+        'bypassPermissions',
+      );
+    });
+
+    test('ClaudeCodeKernel resyncs mode switches during _launch and retries failed _applyMode before _write', () async {
+      final initGate = Completer<void>();
+      var failNextSetMode = false;
+      final controlLog = <String>[];
+      final transport = _DeferredModeStubTransport(
+        initGate: initGate,
+        shouldFailSetMode: () {
+          if (!failNextSetMode) return false;
+          failNextSetMode = false;
+          return true;
+        },
+        onWrite: (msg) {
+          if (msg['type'] == 'control_request') {
+            final req = msg['request']! as Map;
+            controlLog.add('${req['subtype']}:${req['mode'] ?? ''}');
+          } else if (msg['type'] == 'user') {
+            controlLog.add('user:${msg['uuid']}');
+          }
+        },
+      );
+
+      final kernel = ClaudeCodeKernel(
+        KernelRegistry.claudeCode,
+        KernelContext(
+          cwd: '/tmp/claude-mode-sync',
+          settings: const {'mode': 'plan', 'permission': 'default'},
+        ),
+        providers: ModelProviders.memory(),
+        start: (_) async => transport,
+      );
+      addTearDown(kernel.dispose);
+
+      // Start in Plan; while initialize is still in flight, switch to Agent.
+      kernel.prepare();
+      await pumpEventQueue();
+      expect(kernel.health.status, KernelHealthStatus.starting);
+      kernel.mode.select('agent');
+      initGate.complete();
+      await pumpEventQueue();
+
+      expect(kernel.health.status, KernelHealthStatus.ready);
+      expect(kernel.mode.selected, 'agent');
+
+      // Switch to Plan (succeeds), then switch back to Agent where the first
+      // set_permission_mode fails -> _cliMode rolls back, and sending a turn
+      // automatically retries set_permission_mode BEFORE writing the user message.
+      kernel.mode.select('plan');
+      await pumpEventQueue();
+      expect(controlLog.last, 'set_permission_mode:plan');
+
+      failNextSetMode = true;
+      kernel.mode.select('agent');
+      await pumpEventQueue();
+      expect(controlLog.last, 'set_permission_mode:default');
+
+      final retryIndex = controlLog.length;
+      kernel.send(const KernelTurn(id: 'u-retry-mode', text: 'apply edits'));
+      await pumpEventQueue();
+
+      // Must retry set_permission_mode:default strictly BEFORE user:u-retry-mode.
+      final tail = controlLog.sublist(retryIndex);
+      expect(tail, ['set_permission_mode:default', 'user:u-retry-mode']);
+    });
+
+    test('PluginClaudeTransport exits non-exact plan mode id and syncs mode even when permission options arrive first', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-nonexact-plan-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final store = SessionStore(sessionId: 'nonexact-plan', cwd: temp.path);
+
+      final selects = <String>[];
+      late _InMemChannel channel;
+      String? instId;
+      final created = Completer<void>();
+
+      final process = PluginProcess(
+        pluginId: 'acp-custom',
+        pluginDir: temp.path,
+        entryPath: 'src/index.ts',
+        pluginDataDir: p.join(temp.path, 'data'),
+        logsDir: p.join(temp.path, 'logs'),
+        channelFactory: (_) async {
+          channel = _InMemChannel((ch, msg) {
+            final id = msg['id'];
+            final method = msg['method'];
+            final params = msg['params'] as Map<String, Object?>?;
+            if (id == null) return;
+            switch (method) {
+              case 'initialize':
+                ch.sendResult(id, {
+                  'protocolVersion': 2,
+                  'capabilities': ['mode', 'permission', 'commands'],
+                });
+              case 'session/create':
+                instId = params?['instanceId'] as String?;
+                // Permission options arrive FIRST; mode options arrive later.
+                ch.sendResult(id, {
+                  'sessionId': 'acp-1',
+                  'state': {
+                    'permission': {
+                      'options': [
+                        {'id': 'default', 'label': 'Default'},
+                        {'id': 'yolo', 'label': 'Full Access'},
+                      ],
+                      'selected': 'default',
+                    },
+                  },
+                });
+                if (!created.isCompleted) created.complete();
+              case 'session/select':
+                selects.add('${params?['kind']}=${params?['id']}');
+                ch.sendResult(id, {});
+              default:
+                ch.sendResult(id, {});
+            }
+          });
+          return channel;
+        },
+      );
+      addTearDown(process.stop);
+
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(
+          cwd: temp.path,
+          permissionMode: 'bypassPermissions',
+          pluginId: 'acp-custom',
+        ),
+        pluginId: 'acp-custom',
+        label: 'ACP Custom',
+        store: store,
+        createKernel: (ctx) => PluginKernel(
+          descriptor: KernelDescriptor(
+            id: 'acp-custom',
+            label: 'ACP Custom',
+            icon: Icons.terminal,
+            description: 'fixture',
+            create: (_) => throw UnimplementedError(),
+          ),
+          context: ctx,
+          process: process,
+          initialCapabilities: const {
+            KernelCapability.mode,
+            KernelCapability.permission,
+            KernelCapability.commands,
+          },
+        ),
+      );
+      addTearDown(transport.close);
+
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'init-1',
+        'request': {'subtype': 'initialize'},
+      });
+      await created.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // Permission synced first before mode options existed.
+      expect(selects, contains('permission=yolo'));
+
+      // Now mode options arrive with non-exact plan id ('plan-mode') selected.
+      channel.sendNotification('session/state', {
+        'instanceId': instId,
+        'state': {
+          'mode': {
+            'options': [
+              {'id': 'plan-mode', 'label': 'Plan Mode'},
+              {'id': 'code', 'label': 'Code'},
+            ],
+            'selected': 'plan-mode',
+          },
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // Must exit 'plan-mode' to 'code' even though permission already synced.
+      expect(selects, contains('mode=code'));
+    });
   });
+}
+
+class _DeferredModeStubTransport implements ClaudeCodeTransport {
+  _DeferredModeStubTransport({
+    required this.initGate,
+    required this.shouldFailSetMode,
+    required this.onWrite,
+  });
+
+  final Completer<void> initGate;
+  final bool Function() shouldFailSetMode;
+  final void Function(Map<String, Object?> msg) onWrite;
+  final StreamController<Map<String, Object?>> _out =
+      StreamController.broadcast();
+
+  @override
+  Stream<Map<String, Object?>> get messages => _out.stream;
+
+  @override
+  void write(Map<String, Object?> message) {
+    onWrite(message);
+    if (message['type'] != 'control_request') return;
+    final req = message['request']! as Map;
+    final id = message['request_id'];
+    if (req['subtype'] == 'initialize') {
+      unawaited(
+        initGate.future.then((_) {
+          if (_out.isClosed) return;
+          _out.add({
+            'type': 'control_response',
+            'response': {
+              'subtype': 'success',
+              'request_id': id,
+              'response': const <String, Object?>{
+                'commands': <Object?>[],
+                'models': [
+                  {
+                    'value': 'sonnet',
+                    'displayName': 'Sonnet',
+                    'description': '',
+                  },
+                ],
+                'current_permission_mode': 'default',
+              },
+            },
+          });
+        }),
+      );
+      return;
+    }
+    if (req['subtype'] == 'set_permission_mode' && shouldFailSetMode()) {
+      _out.add({
+        'type': 'control_response',
+        'response': {
+          'subtype': 'error',
+          'request_id': id,
+          'error': 'transient set_permission_mode failure',
+        },
+      });
+      return;
+    }
+    _out.add({
+      'type': 'control_response',
+      'response': {
+        'subtype': 'success',
+        'request_id': id,
+        'response': req['subtype'] == 'set_permission_mode'
+            ? {'mode': req['mode']}
+            : const <String, Object?>{},
+      },
+    });
+  }
+
+  @override
+  Future<void> get exited => _out.done;
+
+  @override
+  void close() => _out.close();
+}
+
+final class _InMemChannel implements PluginTransportChannel {
+  _InMemChannel(this._onFrame);
+
+  final void Function(_InMemChannel ch, Map<String, Object?> msg) _onFrame;
+  final _stdout = StreamController<String>.broadcast();
+  final _stderr = StreamController<String>.broadcast();
+  final _exit = Completer<int>();
+
+  @override
+  Stream<String> get stdoutLines => _stdout.stream;
+
+  @override
+  Stream<String> get stderrLines => _stderr.stream;
+
+  @override
+  Future<int> get exitCode => _exit.future;
+
+  @override
+  void writeLine(String line) {
+    final decoded = jsonDecode(line) as Map<String, Object?>;
+    scheduleMicrotask(() => _onFrame(this, decoded));
+  }
+
+  void sendResult(Object? id, Object? result) {
+    if (!_stdout.isClosed) {
+      _stdout.add(jsonEncode({'jsonrpc': '2.0', 'id': id, 'result': result}));
+    }
+  }
+
+  void sendNotification(String method, Map<String, Object?> params) {
+    if (!_stdout.isClosed) {
+      _stdout.add(
+        jsonEncode({'jsonrpc': '2.0', 'method': method, 'params': params}),
+      );
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    if (!_stdout.isClosed) await _stdout.close();
+    if (!_stderr.isClosed) await _stderr.close();
+    if (!_exit.isCompleted) _exit.complete(0);
+  }
 }

@@ -2046,6 +2046,9 @@ class AppLocalizationsVi extends AppLocalizations {
   String get sidebarRunning => 'Đang chạy';
 
   @override
+  String get sidebarBackgroundCommand => 'Lệnh đang chạy ngầm';
+
+  @override
   String get sidebarUnread => 'Chưa đọc';
 
   @override
@@ -3002,6 +3005,10 @@ class AppLocalizationsVi extends AppLocalizations {
   String get chatOpenLink => 'Mở';
 
   @override
+  String get chatCopyAsImageFailed =>
+      'Không thể sao chép vùng chọn dưới dạng ảnh.';
+
+  @override
   String pastedTextGone(String path) {
     return 'Dán này không còn ở $path nữa.';
   }
@@ -3410,6 +3417,20 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String get composerApprovalFullAccessDetail =>
       'Không kiểm tra: mọi chỉnh sửa và lệnh đều chạy mà không cần hỏi';
+
+  @override
+  String get composerModeAgentDetail => 'Lập kế hoạch, sửa và chạy mã';
+
+  @override
+  String get composerModeAskDetail => 'Trao đổi và đề xuất thay đổi';
+
+  @override
+  String get composerModePlanDetail =>
+      'Nghiên cứu, lập kế hoạch rồi triển khai';
+
+  @override
+  String get composerModeSwarmDetail =>
+      'Điều phối nhiều tác nhân làm việc song song';
 
   @override
   String get composerContextUsage => 'Mức sử dụng ngữ cảnh';
@@ -8125,6 +8146,21 @@ class AppLocalizationsVi extends AppLocalizations {
   String get modelsContextInvalid => 'Một số mã thông báo, ví dụ: 200K.';
 
   @override
+  String get modelsMaxOutputTokens => 'Token đầu ra tối đa';
+
+  @override
+  String get modelsMaxOutputTokensHint =>
+      'Mã thông báo, ví dụ: 64K; mặc định khi trống';
+
+  @override
+  String get modelsMaxOutputInvalid => 'Một số mã thông báo, ví dụ: 64K.';
+
+  @override
+  String modelsMaxOutputBadge(String tokens) {
+    return 'Đầu ra $tokens';
+  }
+
+  @override
   String get modelsEffortOptions => 'nỗ lực tư duy';
 
   @override
@@ -9418,6 +9454,25 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String get networkSettingsDescription =>
       'Làm thế nào BaoCode và Claude Code bắt đầu tiếp cận internet.';
+
+  @override
+  String pluginProxyConfirm(String plugin) {
+    return 'Cho phép $plugin chuyển tiếp lưu lượng ứng dụng?';
+  }
+
+  @override
+  String pluginProxyScope(String node, String port, String expiry) {
+    return 'Yêu cầu mới dùng proxy sẽ qua $node (127.0.0.1:$port) đến $expiry. Tiện ích có thể thấy đích và dữ liệu không mã hóa. Ngắt tại Cài đặt → Mạng. Cài đặt cũ được khôi phục khi hết hạn hoặc tiện ích thoát.';
+  }
+
+  @override
+  String get pluginProxyAllow => 'Cho phép lần này';
+
+  @override
+  String get pluginProxyActive => 'Tiện ích proxy đang hoạt động';
+
+  @override
+  String get pluginProxyDisconnect => 'Ngắt kết nối';
 
   @override
   String get networkProxy => 'ủy quyền';
@@ -11648,7 +11703,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get settingsSshKeywords =>
-      'ssh từ xa máy chủ host jump bastion khóa mật khẩu lõi kỹ năng';
+      'ssh từ xa máy chủ host jump bastion khóa mật khẩu lõi kỹ năng mô hình claude model models';
 
   @override
   String get sshSettingsDescription =>
@@ -15083,6 +15138,17 @@ class AppLocalizationsVi extends AppLocalizations {
       'Đưa các kỹ năng người dùng trên máy này (~/.claude/skills) vào thư mục tạm cho agent từ xa mà không thay đổi tệp trên máy chủ. Kỹ năng từ xa trùng tên được ưu tiên.';
 
   @override
+  String get remoteBuiltinModels => 'Hiển thị mô hình Claude Code từ xa';
+
+  @override
+  String get remoteBuiltinModelsDetail =>
+      'Hiển thị nhóm mô hình Claude Code sẵn có của máy chủ trong bộ chọn mô hình khi dùng lõi Claude Code CLI. Tắt đi để ẩn nhóm này và chỉ giữ lại các thượng nguồn cùng tiện ích bổ sung trong Cài đặt → Mô hình, trong khi vẫn tiếp tục chạy bằng Claude Code CLI trên máy chủ.';
+
+  @override
+  String get remoteBuiltinModelsBuiltinCoreHint =>
+      'Đang dùng lõi tích hợp, vốn đã không hiển thị mô hình của máy chủ.';
+
+  @override
   String get sidePanelPorts => 'Cổng';
 
   @override
@@ -15197,6 +15263,27 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get rewindFilesRemember => 'Hãy nhớ sự lựa chọn của tôi';
+
+  @override
+  String get chatRewindToMessage => 'Quay lại đây';
+
+  @override
+  String get rewindHereConfirmTitle => 'Quay lại tin nhắn này?';
+
+  @override
+  String get rewindHereConfirmDetail =>
+      'Tin nhắn này và mọi thứ sau đó sẽ bị hủy bỏ. Tin nhắn được đưa trở lại ô nhập và không được gửi.';
+
+  @override
+  String get rewindHereRevertFiles =>
+      'Các thay đổi tệp sau tin nhắn này sẽ được hoàn tác.';
+
+  @override
+  String get rewindHereKeepFiles =>
+      'Các thay đổi tệp sau tin nhắn này sẽ được giữ lại.';
+
+  @override
+  String get rewindHereFailed => 'Không thể quay lại tin nhắn này.';
 
   @override
   String get generalSettingsRewindFiles => 'Chỉnh sửa tin nhắn trước';
@@ -17696,8 +17783,13 @@ class AppLocalizationsVi extends AppLocalizations {
   String get pluginsCreateWithChat => 'Tạo bằng trò chuyện';
 
   @override
-  String get pluginsCreatePrompt =>
-      'Giúp tôi xây dựng và kết nối một plugin BaoCode mới cho ';
+  String get pluginsCreatePromptPlaceholder =>
+      '(thay bằng tên cụ thể của plugin cần làm, nên kèm đường dẫn cục bộ hoặc cách chạy trên máy)';
+
+  @override
+  String pluginsCreatePrompt(String target) {
+    return 'Hãy xây dựng plugin $target\n\nBạn đang trực tiếp dogfood plugin này ngay trong BaoCode (đọc kỹ năng `baocode-plugins` trước):\n1. Tham khảo mã nguồn máy chủ: https://github.com/baocode-dev/baocode (tra cứu theo nhu cầu trong `kernels/sdk`, `kernels/acp`, `kernels/plugins/antigravity`, `kernels/plugins/codex` và `lib/kernel/plugins` để đối chiếu giao thức và API; chỉ đọc, không sửa mã nguồn BaoCode và không clone toàn bộ kho)\n2. Đạt mức năng lực tương đương plugin Antigravity chính thức (`kernels/plugins/antigravity`): tích hợp đầy đủ mọi khả năng mà agent/CLI đích hỗ trợ thay vì chỉ làm bộ khung tối thiểu — bao gồm Wire Protocol v2, truyền phát trực tiếp và suy nghĩ, gọi công cụ và theo dõi chỉnh sửa tệp, phê duyệt quyền và chế độ, chọn mô hình/mức suy luận/lệnh gạch chéo, đầu vào hình ảnh, cầu nối MCP, chi tiết ngữ cảnh và thống kê token, chuyển giao không mất dữ liệu giữa các plugin, tiêu đề/tóm tắt phụ trợ, bảng trạng thái (`statusPanel`) và thao tác nhanh (`actions`), xác thực/đa tài khoản/hạn mức, cùng subagent/hàng đợi/chạy từ xa; chỉ bỏ qua những phần nền tảng đích thực sự không có và tuyệt đối không khai báo capability rỗng\n3. Biểu tượng sản phẩm: chọn biểu tượng SVG có màu phù hợp từ https://icon-sets.iconify.design (ưu tiên `thesvg-color` / `logos` / `selfhst`, tải qua `api.iconify.design`, đảm bảo có `viewBox` rõ ràng, ≤ 64 KB, tương thích `flutter_svg` và bổ sung `icon-dark.svg` nếu khó nhìn trên nền tối)\n4. Đa nền tảng: mặc định hỗ trợ macOS / Windows / Linux (dò đường dẫn, `.exe`, `windowsHide: true` cho tiến trình con), chỉ giới hạn `platforms` với các hệ điều hành mà công cụ đích không hỗ trợ\n5. Vòng lặp kiểm thử trực tiếp: sau khi viết xong phải chạy đủ `plugin_validate` → `plugin_install(link: true)` → `plugin_check(refresh_models: true)`, xem `plugin_logs` khi có lỗi và sửa cho đến khi dùng được ngay trong phiên BaoCode đang chạy';
+  }
 
   @override
   String get pluginsSearchPlaceholder => 'Tìm plugin…';
@@ -17724,6 +17816,31 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get pluginsPromptHideSecret => 'Ẩn';
+
+  @override
+  String pluginsPromptFormRequired(String field) {
+    return '$field là bắt buộc.';
+  }
+
+  @override
+  String pluginsPromptFormInvalidInteger(String field) {
+    return '$field phải là một số nguyên.';
+  }
+
+  @override
+  String pluginsPromptFormNumberMin(String field, String min) {
+    return '$field phải lớn hơn hoặc bằng $min.';
+  }
+
+  @override
+  String pluginsPromptFormNumberMax(String field, String max) {
+    return '$field phải nhỏ hơn hoặc bằng $max.';
+  }
+
+  @override
+  String pluginsPromptFormNumberRange(String field, String min, String max) {
+    return '$field phải nằm trong khoảng từ $min đến $max.';
+  }
 
   @override
   String get pluginsStatusHeading => 'Trạng thái';
@@ -18198,5 +18315,955 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String turnUsageUnclassified(String tokens) {
     return 'Chưa phân loại $tokens';
+  }
+
+  @override
+  String pluginsModelProxyTitle(String plugin) {
+    return 'Cho phép \"$plugin\" dùng mô hình BaoCode?';
+  }
+
+  @override
+  String get pluginsModelProxyDescription =>
+      'Yêu cầu được chuyển tiếp qua cổng cục bộ. Khóa API gốc luôn ở lại BaoCode và không chia sẻ cho plugin.\nMức dùng được ghi riêng cho plugin này và có thể thu hồi bất kỳ lúc nào.';
+
+  @override
+  String get pluginsModelProxyDeny => 'Từ chối';
+
+  @override
+  String pluginsModelProxyAllow(int count) {
+    return 'Cho phép ($count)';
+  }
+
+  @override
+  String get pluginsModelProxyHeading => 'Quyền truy cập mô hình ứng dụng';
+
+  @override
+  String get pluginsModelProxyRevokeAll => 'Thu hồi tất cả';
+
+  @override
+  String get pluginsModelProxyFootnote =>
+      'Chỉ các nhà cung cấp được bật mới hiển thị với plugin này; nhà cung cấp mới mặc định bị từ chối. Mức dùng được ghi riêng theo plugin tại Cài đặt → Mức dùng.';
+
+  @override
+  String get pluginsModelProxyEmpty =>
+      'Chưa có nhà cung cấp mô hình nào được bật';
+
+  @override
+  String pluginsModelProxyModelCount(int count) {
+    return '$count mô hình';
+  }
+
+  @override
+  String pluginsModelProxyAccountPool(String protocol, int count) {
+    return 'Nhóm tài khoản $protocol · $count tài khoản';
+  }
+
+  @override
+  String get sidebarTags => 'Thẻ';
+
+  @override
+  String get sidebarAddTag => 'Thêm thẻ…';
+
+  @override
+  String get sidebarNewTag => 'Thẻ mới…';
+
+  @override
+  String get sidebarEditTags => 'Chỉnh sửa thẻ…';
+
+  @override
+  String get tagPickerTitle => 'Thẻ';
+
+  @override
+  String get tagPickerEditTitle => 'Sửa thẻ';
+
+  @override
+  String get tagPickerNameHint => 'Tên thẻ (để trống cho chấm màu)';
+
+  @override
+  String get tagPickerAdd => 'Thêm';
+
+  @override
+  String get tagPickerClear => 'Xóa hết';
+
+  @override
+  String get tagPickerEdit => 'Sửa';
+
+  @override
+  String get tagPickerExisting => 'Thẻ hiện có';
+
+  @override
+  String get tagPickerColorDot => 'Chấm màu';
+
+  @override
+  String get tagPickerColorRed => 'Đỏ';
+
+  @override
+  String get tagPickerColorOrange => 'Cam';
+
+  @override
+  String get tagPickerColorYellow => 'Vàng';
+
+  @override
+  String get tagPickerColorGreen => 'Xanh lá';
+
+  @override
+  String get tagPickerColorCyan => 'Lục lam';
+
+  @override
+  String get tagPickerColorBlue => 'Xanh dương';
+
+  @override
+  String get tagPickerColorPurple => 'Tím';
+
+  @override
+  String get tagPickerColorMagenta => 'Hồng đậm';
+
+  @override
+  String get tagPickerColorNeutral => 'Trung tính';
+
+  @override
+  String get cmdShowTodoTree => 'Hiện cây Todo';
+
+  @override
+  String get todoTreeTitle => 'Cây Todo';
+
+  @override
+  String get todoTreeGroupByFile => 'Nhóm theo tệp';
+
+  @override
+  String get todoTreeGroupByTag => 'Nhóm theo thẻ';
+
+  @override
+  String get todoTreeConfigureTags => 'Cấu hình thẻ';
+
+  @override
+  String get todoTreeTagsLabel => 'Thẻ (ngăn cách bằng dấu phẩy)';
+
+  @override
+  String get todoTreeApplyTags => 'Áp dụng thẻ';
+
+  @override
+  String get todoTreeResetTags => 'Khôi phục thẻ mặc định';
+
+  @override
+  String get todoTreeFilterPlaceholder => 'Lọc mục todo...';
+
+  @override
+  String get todoTreeClearFilter => 'Xóa bộ lọc';
+
+  @override
+  String get todoTreeEmpty => 'Không tìm thấy chú thích TODO nào.';
+
+  @override
+  String get todoTreeEmptyExcluded =>
+      'Không tìm thấy chú thích TODO nào (một số tệp hoặc thư mục đang bị bỏ qua).';
+
+  @override
+  String get todoTreeIgnore => 'Bỏ qua trong Cây Todo';
+
+  @override
+  String get todoTreeInclude => 'Hiển thị lại trong Cây Todo';
+
+  @override
+  String todoTreeIgnoreFolder(String folder) {
+    return 'Bỏ qua thư mục \'$folder\' trong Cây Todo';
+  }
+
+  @override
+  String get todoTreeNoMatches => 'Không có chú thích TODO phù hợp.';
+
+  @override
+  String get todoTreeLimitHit => 'Đã đạt giới hạn kết quả';
+
+  @override
+  String todoTreeSummaryFiles(int items, int files) {
+    return '$items mục trong $files tệp';
+  }
+
+  @override
+  String todoTreeSummaryTags(int items, int tags) {
+    return '$items mục thuộc $tags thẻ';
+  }
+
+  @override
+  String voiceModelDownloading(String model) {
+    return 'Đang tải $model…';
+  }
+
+  @override
+  String voiceModelUnpacking(String model) {
+    return 'Đang chuẩn bị $model…';
+  }
+
+  @override
+  String voiceAutoDetectLanguage(String language) {
+    return 'Tự động · $language';
+  }
+
+  @override
+  String get voiceListening => 'Đang nghe…';
+
+  @override
+  String get voiceFinalizing => 'Đang hoàn tất…';
+
+  @override
+  String get voiceReleaseSpaceHint => 'Thả Space để xong · Esc để hủy';
+
+  @override
+  String get voiceMicPermissionDenied =>
+      'Quyền micro bị từ chối. Hãy bật trong cài đặt quyền riêng tư của hệ thống.';
+
+  @override
+  String get voiceNoMicDevice => 'Không tìm thấy thiết bị micro khả dụng.';
+
+  @override
+  String get voiceNoLinuxAudioBackend =>
+      'Không tìm thấy công cụ thu âm Linux. Hãy cài đặt PipeWire (pw-record), PulseAudio (parec) hoặc ALSA (arecord).';
+
+  @override
+  String voiceInputFailed(String error) {
+    return 'Nhập giọng nói thất bại: $error';
+  }
+
+  @override
+  String get sidebarTagFilterEmpty =>
+      'Không có cuộc trò chuyện nào khớp với thẻ đã chọn';
+
+  @override
+  String get sidebarTagFilterClear => 'Xóa bộ lọc';
+
+  @override
+  String get sidebarSchedules => 'Lịch chạy';
+
+  @override
+  String get schedulesClose => 'Đóng lịch chạy';
+
+  @override
+  String get schedulesFilterAll => 'Tất cả';
+
+  @override
+  String get schedulesFilterEnabled => 'Đang bật';
+
+  @override
+  String get schedulesFilterPaused => 'Tạm dừng';
+
+  @override
+  String get schedulesSearchPlaceholder => 'Lọc lịch chạy…';
+
+  @override
+  String get schedulesNewButton => 'Tạo lịch';
+
+  @override
+  String get schedulesEmptyTitle => 'Chưa có lịch chạy nào';
+
+  @override
+  String get schedulesEmptyBody =>
+      'Tự động gửi lời nhắc vào cuộc trò chuyện theo lịch Cron định kỳ hoặc một lần. Tạo trực tiếp tại đây hoặc yêu cầu agent dùng baocode-schedule.';
+
+  @override
+  String get schedulesNoMatches => 'Không có lịch chạy phù hợp';
+
+  @override
+  String get schedulesClearFilters => 'Xóa bộ lọc';
+
+  @override
+  String get schedulesRunNow => 'Chạy ngay';
+
+  @override
+  String get schedulesEdit => 'Chỉnh sửa';
+
+  @override
+  String get schedulesDelete => 'Xóa';
+
+  @override
+  String schedulesToggleSemantic(String name) {
+    return 'Bật/tắt lịch $name';
+  }
+
+  @override
+  String get schedulesDeleteTitle => 'Xóa lịch chạy';
+
+  @override
+  String schedulesDeleteConfirm(String name) {
+    return 'Xóa \"$name\"? Thao tác này không thể hoàn tác.';
+  }
+
+  @override
+  String get schedulesOpenSession => 'Mở phiên đã liên kết';
+
+  @override
+  String schedulesSessionMissing(String id) {
+    return 'Phiên không khả dụng ($id)';
+  }
+
+  @override
+  String get schedulesTargetNewChat => 'Cuộc trò chuyện mới';
+
+  @override
+  String get schedulesTargetSession => 'Phiên hiện có';
+
+  @override
+  String schedulesNextRun(String time) {
+    return 'Kế tiếp $time';
+  }
+
+  @override
+  String schedulesLastRun(String time) {
+    return 'Lần cuối $time';
+  }
+
+  @override
+  String get schedulesDueSoon => 'Chờ phiên rảnh';
+
+  @override
+  String get schedulesCompleted => 'Đã xong';
+
+  @override
+  String schedulesRunCount(int count) {
+    return 'Đã chạy $count lần';
+  }
+
+  @override
+  String schedulesRunCountCapped(int count, int max) {
+    return '$count/$max lần';
+  }
+
+  @override
+  String schedulesRunDelivered(String name) {
+    return 'Đã gửi \"$name\" vào trò chuyện';
+  }
+
+  @override
+  String get schedulesRunDeferred => 'Phiên đích đang bận; sẽ thử lại khi rảnh';
+
+  @override
+  String schedulesRunFailed(String error) {
+    return 'Chạy thất bại: $error';
+  }
+
+  @override
+  String get schedulesCannotResumeTooltip =>
+      'Đã hoàn thành hoặc quá hạn — hãy chỉnh sửa lịch để bật lại';
+
+  @override
+  String get schedulesDetailPrompt => 'Lời nhắc';
+
+  @override
+  String get schedulesDetailDirectory => 'Thư mục';
+
+  @override
+  String get schedulesDetailId => 'Mã tác vụ';
+
+  @override
+  String get schedulesDetailLastError => 'Lỗi gần nhất';
+
+  @override
+  String get schedulesEditorCreateTitle => 'Tạo lịch chạy';
+
+  @override
+  String get schedulesEditorEditTitle => 'Chỉnh sửa lịch chạy';
+
+  @override
+  String get schedulesEditorSave => 'Lưu';
+
+  @override
+  String get schedulesEditorCreate => 'Tạo';
+
+  @override
+  String get schedulesFieldName => 'Tên';
+
+  @override
+  String get schedulesFieldNamePlaceholder =>
+      'Tùy chọn — mặc định lấy từ lời nhắc';
+
+  @override
+  String get schedulesFieldPrompt => 'Lời nhắc';
+
+  @override
+  String get schedulesFieldPromptPlaceholder =>
+      'Nội dung gửi tới phiên khi kích hoạt…';
+
+  @override
+  String get schedulesFieldKind => 'Lịch trình';
+
+  @override
+  String get schedulesKindCron => 'Định kỳ (Cron)';
+
+  @override
+  String get schedulesKindOnce => 'Một lần';
+
+  @override
+  String get schedulesFieldCron => 'Biểu thức Cron';
+
+  @override
+  String get schedulesFieldCronPlaceholder =>
+      'phút giờ ngày tháng thứ (vd: */15 * * * *)';
+
+  @override
+  String get schedulesNextRunsLabel => 'Sắp chạy';
+
+  @override
+  String get schedulesFieldMaxRuns => 'Số lần tối đa';
+
+  @override
+  String get schedulesFieldMaxRunsPlaceholder => 'Không giới hạn';
+
+  @override
+  String get schedulesFieldRunAt => 'Thời điểm chạy';
+
+  @override
+  String get schedulesFieldRunAtPlaceholder => 'YYYY-MM-DD HH:mm';
+
+  @override
+  String get schedulesFieldRunAtInvalid =>
+      'Nhập thời điểm tương lai (YYYY-MM-DD HH:mm)';
+
+  @override
+  String get schedulesFieldRunAtPast =>
+      'Thời điểm chạy phải sau hiện tại ít nhất 5 giây';
+
+  @override
+  String get schedulesFieldTarget => 'Đích thực thi';
+
+  @override
+  String get schedulesFieldSession => 'Phiên';
+
+  @override
+  String get schedulesFieldDirectory => 'Thư mục làm việc';
+
+  @override
+  String get schedulesFieldDirectoryPlaceholder =>
+      'Đường dẫn thư mục cục bộ (tùy chọn)';
+
+  @override
+  String get schedulesPickDirectory => 'Chọn thư mục';
+
+  @override
+  String get schedulesNoSessions => 'Không có phiên cục bộ khả dụng';
+
+  @override
+  String get schedulesNoProjects => 'Dùng không gian làm việc hiện tại';
+
+  @override
+  String get schedulesRemoteDirUnsupported => 'Không hỗ trợ thư mục SSH từ xa';
+
+  @override
+  String get schedulesPresetEvery15m => 'Mỗi 15 phút';
+
+  @override
+  String get schedulesPresetHourly => 'Mỗi giờ';
+
+  @override
+  String get schedulesPresetDaily9 => 'Hằng ngày 09:00';
+
+  @override
+  String get schedulesPresetWeekdays9 => 'Ngày làm việc 09:00';
+
+  @override
+  String get schedulesPresetMonday9 => 'Thứ 2 09:00';
+
+  @override
+  String get schedulesOnceIn5m => 'Sau 5 phút';
+
+  @override
+  String get schedulesOnceIn15m => 'Sau 15 phút';
+
+  @override
+  String get schedulesOnceIn30m => 'Sau 30 phút';
+
+  @override
+  String get schedulesOnceIn1h => 'Sau 1 giờ';
+
+  @override
+  String get schedulesOnceTomorrow9 => 'Ngày mai 09:00';
+
+  @override
+  String get schedulesHumanEveryMinute => 'Mỗi phút';
+
+  @override
+  String schedulesHumanEveryNMinutes(int count) {
+    return 'Mỗi $count phút';
+  }
+
+  @override
+  String get schedulesHumanHourly => 'Mỗi giờ';
+
+  @override
+  String schedulesHumanHourlyAt(String minute) {
+    return 'Mỗi giờ lúc :$minute';
+  }
+
+  @override
+  String schedulesHumanEveryNHours(int count) {
+    return 'Mỗi $count giờ';
+  }
+
+  @override
+  String schedulesHumanDaily(String time) {
+    return 'Hằng ngày $time';
+  }
+
+  @override
+  String schedulesHumanWeekdays(String time) {
+    return 'Ngày làm việc $time';
+  }
+
+  @override
+  String schedulesHumanWeekends(String time) {
+    return 'Cuối tuần $time';
+  }
+
+  @override
+  String schedulesHumanWeekly(String weekday, String time) {
+    return 'Mỗi $weekday $time';
+  }
+
+  @override
+  String schedulesHumanMonthly(int day, String time) {
+    return 'Ngày $day hằng tháng $time';
+  }
+
+  @override
+  String schedulesHumanOnce(String time) {
+    return 'Một lần · $time';
+  }
+
+  @override
+  String schedulesTimeToday(String time) {
+    return 'Hôm nay $time';
+  }
+
+  @override
+  String schedulesTimeTomorrow(String time) {
+    return 'Ngày mai $time';
+  }
+
+  @override
+  String schedulesTimeInMinutes(int count) {
+    return 'sau $count phút';
+  }
+
+  @override
+  String get schedulesTimeInLessThanMinute => 'dưới 1 phút';
+
+  @override
+  String schedulesTimeMinutesAgo(int count) {
+    return '$count phút trước';
+  }
+
+  @override
+  String get schedulesTimeJustNow => 'vừa xong';
+
+  @override
+  String get schedulesWeekdaySun => 'CN';
+
+  @override
+  String get schedulesWeekdayMon => 'T2';
+
+  @override
+  String get schedulesWeekdayTue => 'T3';
+
+  @override
+  String get schedulesWeekdayWed => 'T4';
+
+  @override
+  String get schedulesWeekdayThu => 'T5';
+
+  @override
+  String get schedulesWeekdayFri => 'T6';
+
+  @override
+  String get schedulesWeekdaySat => 'T7';
+
+  @override
+  String get schedulesCronNoMatch => 'Biểu thức không khớp ngày nào sắp tới';
+
+  @override
+  String get schedulesMaxRunsInvalid => 'Nhập số nguyên dương';
+
+  @override
+  String get sidePanelOrchestrator => 'Điều phối';
+
+  @override
+  String orchestratorRunningCount(int count) {
+    return 'Đang chạy $count';
+  }
+
+  @override
+  String get orchestratorOpenSidePanel => 'Mở bảng điều phối';
+
+  @override
+  String get orchestratorStatusQuotaBlocked => 'Hết hạn mức';
+
+  @override
+  String get orchestratorStatusAuthBlocked => 'Cần đăng nhập';
+
+  @override
+  String get orchestratorStatusStalled => 'Tạm dừng';
+
+  @override
+  String orchestratorStatusErrors(int count) {
+    return '$count lỗi';
+  }
+
+  @override
+  String get webhookEnabled => 'Webhook / Thông báo đẩy';
+
+  @override
+  String get webhookEnabledDescription =>
+      'Gửi cảnh báo chỉ gồm trạng thái tới điểm cuối bên ngoài, độc lập với thông báo hệ thống.';
+
+  @override
+  String get webhookPreset => 'Kênh';
+
+  @override
+  String webhookPresetLabel(String name) {
+    return 'Kênh webhook: $name';
+  }
+
+  @override
+  String get webhookPresetGeneric => 'Webhook chung';
+
+  @override
+  String get webhookPresetNtfy => 'ntfy';
+
+  @override
+  String get webhookPresetServerChan => 'ServerChan';
+
+  @override
+  String get webhookPresetBark => 'Bark';
+
+  @override
+  String get webhookPresetGotify => 'Gotify';
+
+  @override
+  String get webhookUrl => 'Endpoint URL';
+
+  @override
+  String get webhookUrlDescription =>
+      'Chỉ lưu trong keychain hệ thống, không lưu trong settings.json.';
+
+  @override
+  String get webhookUrlHint => 'https://ntfy.sh/your-topic';
+
+  @override
+  String get webhookToken => 'Auth Token';
+
+  @override
+  String get webhookTokenDescription =>
+      'Token tùy chọn, lưu trong keychain hệ thống.';
+
+  @override
+  String get webhookTokenHint => 'Tùy chọn';
+
+  @override
+  String get webhookTokenShow => 'Hiện token';
+
+  @override
+  String get webhookTokenHide => 'Ẩn token';
+
+  @override
+  String get webhookWhen => 'Khi nào';
+
+  @override
+  String webhookWhenLabel(String name) {
+    return 'Gửi webhook: $name';
+  }
+
+  @override
+  String get webhookEventInteraction => 'Phê duyệt & nhập liệu';
+
+  @override
+  String get webhookEventInteractionDetail =>
+      'Khi cuộc trò chuyện chờ câu hỏi, quyền hoặc phê duyệt kế hoạch.';
+
+  @override
+  String get webhookEventTurn => 'Hoàn tất & lỗi lượt';
+
+  @override
+  String get webhookEventTurnDetail =>
+      'Khi lượt thường hoàn tất hoặc dừng do lỗi (bỏ qua khi dừng thủ công).';
+
+  @override
+  String get webhookEventSwarm => 'Điều phối / Swarm';
+
+  @override
+  String get webhookEventSwarmDetail =>
+      'Khi swarm hoàn tất hoặc bị chặn chờ xử lý.';
+
+  @override
+  String get webhookEventSchedule => 'Tác vụ hẹn giờ';
+
+  @override
+  String get webhookEventScheduleDetail =>
+      'Khi tác vụ hẹn giờ được gửi hoặc thất bại.';
+
+  @override
+  String get webhookIncludeTitle => 'Kèm tiêu đề phiên / tác vụ';
+
+  @override
+  String get webhookIncludeTitleDescription =>
+      'Mặc định tắt để bảo mật. Khi bật, tiêu đề sẽ che khóa bí mật và cắt còn 80 ký tự.';
+
+  @override
+  String get webhookAllowPrivateNetwork => 'Cho phép địa chỉ mạng LAN tự host';
+
+  @override
+  String get webhookAllowPrivateNetworkDescription =>
+      'Cho phép RFC1918 / ULA / CGNAT (vd. ntfy hoặc Gotify tự host). Địa chỉ loopback và metadata đám mây vẫn bị chặn.';
+
+  @override
+  String get webhookTest => 'Gửi thử';
+
+  @override
+  String get webhookTestButton => 'Gửi thông báo thử';
+
+  @override
+  String get webhookTestSummary => 'Thông báo thử từ BaoCode';
+
+  @override
+  String webhookTestSuccess(int status) {
+    return 'Đã gửi (HTTP $status).';
+  }
+
+  @override
+  String webhookTestFailedHttp(int status) {
+    return 'Thất bại (HTTP $status).';
+  }
+
+  @override
+  String webhookTestFailedRedirect(int status) {
+    return 'Đã chặn chuyển hướng (HTTP $status).';
+  }
+
+  @override
+  String get webhookTestFailedTimeout => 'Hết thời gian chờ.';
+
+  @override
+  String get webhookTestFailedNetwork => 'Lỗi mạng.';
+
+  @override
+  String get webhookTestFailedMissingUrl => 'Vui lòng nhập Endpoint URL trước.';
+
+  @override
+  String get webhookErrorKeychain =>
+      'Keychain hệ thống không khả dụng. Thông tin xác thực chưa được lưu vào settings.json.';
+
+  @override
+  String get webhookErrorInvalidUrl => 'Nhập URL http:// hoặc https:// hợp lệ.';
+
+  @override
+  String get webhookErrorControlChars =>
+      'Giá trị không được chứa ký tự điều khiển.';
+
+  @override
+  String get webhookErrorUnsupportedScheme => 'Chỉ hỗ trợ http:// và https://.';
+
+  @override
+  String get webhookErrorUserInfo =>
+      'URL không được chứa tên người dùng hoặc mật khẩu.';
+
+  @override
+  String get webhookErrorHttpsRequired =>
+      'Địa chỉ công khai bắt buộc dùng HTTPS.';
+
+  @override
+  String get webhookErrorLoopback =>
+      'Địa chỉ loopback (localhost, 127.0.0.0/8, ::1) luôn bị chặn.';
+
+  @override
+  String get webhookErrorMetadata =>
+      'Địa chỉ link-local và metadata đám mây luôn bị chặn.';
+
+  @override
+  String get webhookErrorReserved =>
+      'Địa chỉ chưa chỉ định, multicast hoặc dự phòng bị chặn.';
+
+  @override
+  String get webhookErrorPrivateNetwork =>
+      'Địa chỉ mạng nội bộ bị chặn khi chưa bật truy cập LAN.';
+
+  @override
+  String get webhookSummaryInteractionRequired =>
+      'Đang chờ phê duyệt hoặc nhập liệu';
+
+  @override
+  String get webhookSummaryTurnDone => 'Lượt đã hoàn tất';
+
+  @override
+  String get webhookSummaryTurnError => 'Lượt dừng do lỗi';
+
+  @override
+  String get webhookSummarySwarmDone => 'Swarm đã hoàn tất';
+
+  @override
+  String get webhookSummarySwarmBlocked => 'Swarm bị chặn';
+
+  @override
+  String get webhookSummaryScheduleDone => 'Tác vụ hẹn giờ đã gửi';
+
+  @override
+  String get webhookSummaryScheduleFailed => 'Tác vụ hẹn giờ thất bại';
+
+  @override
+  String get schedulesFieldModel => 'Mô hình';
+
+  @override
+  String get schedulesModelDefault => 'Mặc định không gian làm việc';
+
+  @override
+  String get generalSettingsIsolatePanelVisibility =>
+      'Ghi nhớ trạng thái bảng theo từng cuộc trò chuyện';
+
+  @override
+  String get generalSettingsIsolatePanelVisibilityDescription =>
+      'Khi bật, mỗi cuộc trò chuyện sẽ giữ riêng trạng thái mở hoặc đóng của bảng bên phải và terminal phía dưới khi chuyển đổi. Khi tắt, mọi cuộc trò chuyện dùng chung trạng thái hiển thị.';
+
+  @override
+  String pluginsUpdatesSidebarBadge(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Có $count bản cập nhật plugin',
+      one: 'Có 1 bản cập nhật plugin',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String pluginsUpdateAvailableTooltip(String version) {
+    return 'Có bản cập nhật ($version)';
+  }
+
+  @override
+  String get pluginsUpdateBannerTitle => 'Có bản cập nhật mới';
+
+  @override
+  String pluginsUpdateBannerVersion(String current, String latest) {
+    return '$current → $latest';
+  }
+
+  @override
+  String get pluginsUpdateNow => 'Cập nhật';
+
+  @override
+  String get pluginsUpdating => 'Đang cập nhật…';
+
+  @override
+  String get pluginsSectionCommunity => 'Cộng đồng';
+
+  @override
+  String get pluginsSubmitPlugin => 'Gửi plugin';
+
+  @override
+  String get pluginsCommunityLoading => 'Đang tải plugin cộng đồng…';
+
+  @override
+  String get pluginsMetaSource => 'Mã nguồn';
+
+  @override
+  String get pluginsMetaPlatforms => 'Nền tảng';
+
+  @override
+  String get pluginsReadmeHeading => 'Giới thiệu';
+
+  @override
+  String get pluginsReadmeLoading => 'Đang tải giới thiệu…';
+
+  @override
+  String pluginsCommentsHeading(int count) {
+    return 'Bình luận & góp ý ($count)';
+  }
+
+  @override
+  String get pluginsCommentsHeadingLoading => 'Bình luận & góp ý';
+
+  @override
+  String get pluginsCommentsOpenOnGitHub => 'Mở trên GitHub';
+
+  @override
+  String get pluginsCommentsLoading => 'Đang tải bình luận…';
+
+  @override
+  String get pluginsCommentsEmpty => 'Chưa có bình luận.';
+
+  @override
+  String get pluginsCommentsAuthorBadge => 'Tác giả';
+
+  @override
+  String get pluginsCommentsReply => 'Trả lời';
+
+  @override
+  String get pluginsCommentsPlaceholder => 'Viết bình luận hoặc góp ý…';
+
+  @override
+  String get pluginsCommentsPost => 'Gửi bình luận';
+
+  @override
+  String get pluginsCommentsPosting => 'Đang gửi…';
+
+  @override
+  String pluginsCommentsPostingAs(String login) {
+    return 'Bình luận với tên @$login';
+  }
+
+  @override
+  String pluginsCommentsTooLong(int max) {
+    return 'Bình luận vượt quá $max ký tự.';
+  }
+
+  @override
+  String get pluginsCommentsSignInPrompt =>
+      'Đăng nhập GitHub để bình luận trực tiếp tại đây.';
+
+  @override
+  String get pluginsCommentsSignInBrowser => 'Đăng nhập bằng GitHub';
+
+  @override
+  String get pluginsCommentsSignInToken => 'Đăng nhập bằng Token';
+
+  @override
+  String get pluginsCommentsSignInTokenToComment =>
+      'Đăng nhập bằng Token để bình luận';
+
+  @override
+  String get pluginsCommentsCommentOnGitHub => 'Bình luận trên GitHub';
+
+  @override
+  String get pluginsCommentsReauthRequired =>
+      'Phiên đăng nhập GitHub đã hết hạn. Vui lòng đăng nhập lại.';
+
+  @override
+  String get pluginsCommentsRateLimited =>
+      'Đã đạt giới hạn GitHub API. Hãy thử lại sau hoặc mở trên GitHub.';
+
+  @override
+  String pluginsCommentsLoadFailed(String error) {
+    return 'Không thể tải bình luận: $error';
+  }
+
+  @override
+  String pluginsCommentsPostFailed(String error) {
+    return 'Không thể gửi bình luận: $error';
+  }
+
+  @override
+  String get orchestratorGraphScopeActive => 'Đang hoạt động';
+
+  @override
+  String get orchestratorGraphScopeAll => 'Tất cả';
+
+  @override
+  String get orchestratorGraphOverview => 'Tổng quan';
+
+  @override
+  String get orchestratorGraphFocus => 'Tập trung';
+
+  @override
+  String get orchestratorGraphReset => 'Đặt lại';
+
+  @override
+  String orchestratorGraphArchiveSection(int count) {
+    return 'Đã lưu trữ · $count';
   }
 }

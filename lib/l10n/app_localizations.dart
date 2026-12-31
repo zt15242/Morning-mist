@@ -3628,6 +3628,12 @@ abstract class AppLocalizations {
   /// **'Running'**
   String get sidebarRunning;
 
+  /// No description provided for @sidebarBackgroundCommand.
+  ///
+  /// In en, this message translates to:
+  /// **'Background command running'**
+  String get sidebarBackgroundCommand;
+
   /// No description provided for @sidebarUnread.
   ///
   /// In en, this message translates to:
@@ -5338,6 +5344,12 @@ abstract class AppLocalizations {
   /// **'Open'**
   String get chatOpenLink;
 
+  /// Shown when copying the selected conversation blocks as an image fails (e.g. empty or exceeds maximum image size).
+  ///
+  /// In en, this message translates to:
+  /// **'Could not copy selection as an image.'**
+  String get chatCopyAsImageFailed;
+
   /// Shown in place of a long paste kept in a file that has since gone.
   ///
   /// In en, this message translates to:
@@ -5871,6 +5883,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No checks: edits and commands run without asking'**
   String get composerApprovalFullAccessDetail;
+
+  /// No description provided for @composerModeAgentDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan, edit and run code'**
+  String get composerModeAgentDetail;
+
+  /// No description provided for @composerModeAskDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Talk it through, suggest changes'**
+  String get composerModeAskDetail;
+
+  /// No description provided for @composerModePlanDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Research and plan, then build'**
+  String get composerModePlanDetail;
+
+  /// No description provided for @composerModeSwarmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinate multiple agents in parallel'**
+  String get composerModeSwarmDetail;
 
   /// No description provided for @composerContextUsage.
   ///
@@ -13100,6 +13136,30 @@ abstract class AppLocalizations {
   /// **'A number of tokens, e.g. 200K.'**
   String get modelsContextInvalid;
 
+  /// No description provided for @modelsMaxOutputTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Max Output Tokens'**
+  String get modelsMaxOutputTokens;
+
+  /// No description provided for @modelsMaxOutputTokensHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Tokens, e.g. 64K; default when empty'**
+  String get modelsMaxOutputTokensHint;
+
+  /// No description provided for @modelsMaxOutputInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'A number of tokens, e.g. 64K.'**
+  String get modelsMaxOutputInvalid;
+
+  /// No description provided for @modelsMaxOutputBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Out {tokens}'**
+  String modelsMaxOutputBadge(String tokens);
+
   /// No description provided for @modelsEffortOptions.
   ///
   /// In en, this message translates to:
@@ -15103,6 +15163,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'How Morning Mist and the Claude Code it starts reach the internet.'**
   String get networkSettingsDescription;
+
+  /// No description provided for @pluginProxyConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow {plugin} to proxy app traffic?'**
+  String pluginProxyConfirm(String plugin);
+
+  /// No description provided for @pluginProxyScope.
+  ///
+  /// In en, this message translates to:
+  /// **'New requests using the app proxy will go through {node} (127.0.0.1:{port}) until {expiry}. The plugin can see destinations and unencrypted traffic. Disconnect in Settings → Network. Your original settings resume when the lease ends or the plugin exits.'**
+  String pluginProxyScope(String node, String port, String expiry);
+
+  /// No description provided for @pluginProxyAllow.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow once'**
+  String get pluginProxyAllow;
+
+  /// No description provided for @pluginProxyActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Active proxy plugin'**
+  String get pluginProxyActive;
+
+  /// No description provided for @pluginProxyDisconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect'**
+  String get pluginProxyDisconnect;
 
   /// No description provided for @networkProxy.
   ///
@@ -18891,7 +18981,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsSshKeywords.
   ///
   /// In en, this message translates to:
-  /// **'ssh remote server host jump bastion key password core skills'**
+  /// **'ssh remote server host jump bastion key password core skills model models claude'**
   String get settingsSshKeywords;
 
   /// No description provided for @sshSettingsDescription.
@@ -24396,6 +24486,24 @@ abstract class AppLocalizations {
   /// **'Project this computer’s user skills (~/.claude/skills) into a temporary directory for remote agents without changing files on the remote host. Remote skills with the same name take precedence.'**
   String get remoteShareUserSkillsDetail;
 
+  /// No description provided for @remoteBuiltinModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Show Remote Claude Code Models'**
+  String get remoteBuiltinModels;
+
+  /// No description provided for @remoteBuiltinModelsDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Offer the server’s own Claude Code models in the model picker when its core uses Claude Code CLI. Turn off to hide them and show only upstreams and plugins from Settings → Models while continuing to run on the server’s Claude Code CLI.'**
+  String get remoteBuiltinModelsDetail;
+
+  /// No description provided for @remoteBuiltinModelsBuiltinCoreHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Uses the built-in core, which already hides the server’s own Claude Code models.'**
+  String get remoteBuiltinModelsBuiltinCoreHint;
+
   /// No description provided for @sidePanelPorts.
   ///
   /// In en, this message translates to:
@@ -24539,6 +24647,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Remember my choice'**
   String get rewindFilesRemember;
+
+  /// Action on a sent user message and title of its confirm button: drops that message and everything after it without sending, putting the message back in the input.
+  ///
+  /// In en, this message translates to:
+  /// **'Rewind to here'**
+  String get chatRewindToMessage;
+
+  /// No description provided for @rewindHereConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Rewind to this message?'**
+  String get rewindHereConfirmTitle;
+
+  /// No description provided for @rewindHereConfirmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'This message and everything after it will be discarded. It goes back to the input box and is not sent.'**
+  String get rewindHereConfirmDetail;
+
+  /// No description provided for @rewindHereRevertFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'The file changes made after this message will be undone.'**
+  String get rewindHereRevertFiles;
+
+  /// No description provided for @rewindHereKeepFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'The file changes made after this message will be kept.'**
+  String get rewindHereKeepFiles;
+
+  /// No description provided for @rewindHereFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t rewind to this message.'**
+  String get rewindHereFailed;
 
   /// No description provided for @generalSettingsRewindFiles.
   ///
@@ -28640,11 +28784,17 @@ abstract class AppLocalizations {
   /// **'Build with Chat'**
   String get pluginsCreateWithChat;
 
+  /// No description provided for @pluginsCreatePromptPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'(replace with the plugin name, ideally including its local path or how to run it)'**
+  String get pluginsCreatePromptPlaceholder;
+
   /// No description provided for @pluginsCreatePrompt.
   ///
   /// In en, this message translates to:
-  /// **'Help me build and connect a new BaoCode plugin for '**
-  String get pluginsCreatePrompt;
+  /// **'Build the {target} plugin\n\nYou are dogfooding this plugin right inside BaoCode (read the `baocode-plugins` skill first):\n1. Host source reference: https://github.com/baocode-dev/baocode (inspect `kernels/sdk`, `kernels/acp`, `kernels/plugins/antigravity`, `kernels/plugins/codex`, and `lib/kernel/plugins` on demand for protocol and API details; read-only, do not clone the whole repo or modify BaoCode itself)\n2. Capability parity with the official Antigravity plugin (`kernels/plugins/antigravity`): implement every capability the target agent/CLI supports instead of stopping at a minimal skeleton — including Wire Protocol v2, streaming output & thinking, tool calls & edit watching, permission & mode approvals, models/effort/slash commands, image inputs, MCP bridging, context usage breakdown & token accounting, lossless cross-plugin handoff, auxiliary titles/summaries, `statusPanel` & `actions`, auth/multi-account/quota, and subagents/queue/remote support; omit only what the underlying backend genuinely lacks, and never declare stub capabilities\n3. Product icon: pick a fitting colorful SVG from https://icon-sets.iconify.design (prefer `thesvg-color` / `logos` / `selfhst`, fetch via `api.iconify.design`, keep an explicit `viewBox`, <= 64 KB, `flutter_svg`-compatible, and add `icon-dark.svg` when dark-theme contrast is low)\n4. Cross-platform: support macOS, Windows, and Linux by default (path detection, `.exe`, `windowsHide: true` on child processes), restricting `platforms` only when the target tool itself is OS-specific\n5. Live dogfooding loop: finish with `plugin_validate` -> `plugin_install(link: true)` -> `plugin_check(refresh_models: true)`, inspect `plugin_logs` on any error, and fix until it works in this running BaoCode'**
+  String pluginsCreatePrompt(String target);
 
   /// No description provided for @pluginsSearchPlaceholder.
   ///
@@ -28693,6 +28843,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Hide'**
   String get pluginsPromptHideSecret;
+
+  /// No description provided for @pluginsPromptFormRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} is required.'**
+  String pluginsPromptFormRequired(String field);
+
+  /// No description provided for @pluginsPromptFormInvalidInteger.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be a whole number.'**
+  String pluginsPromptFormInvalidInteger(String field);
+
+  /// No description provided for @pluginsPromptFormNumberMin.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be at least {min}.'**
+  String pluginsPromptFormNumberMin(String field, String min);
+
+  /// No description provided for @pluginsPromptFormNumberMax.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be at most {max}.'**
+  String pluginsPromptFormNumberMax(String field, String max);
+
+  /// No description provided for @pluginsPromptFormNumberRange.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be between {min} and {max}.'**
+  String pluginsPromptFormNumberRange(String field, String min, String max);
 
   /// No description provided for @pluginsStatusHeading.
   ///
@@ -29515,6 +29695,1620 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unclassified {tokens}'**
   String turnUsageUnclassified(String tokens);
+
+  /// No description provided for @pluginsModelProxyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow \"{plugin}\" to use BaoCode models?'**
+  String pluginsModelProxyTitle(String plugin);
+
+  /// No description provided for @pluginsModelProxyDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Requests are forwarded through the local gateway. Upstream API keys stay in BaoCode and are never shared with the plugin.\nUsage is tracked separately for this plugin and can be revoked at any time.'**
+  String get pluginsModelProxyDescription;
+
+  /// No description provided for @pluginsModelProxyDeny.
+  ///
+  /// In en, this message translates to:
+  /// **'Deny'**
+  String get pluginsModelProxyDeny;
+
+  /// No description provided for @pluginsModelProxyAllow.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow selected ({count})'**
+  String pluginsModelProxyAllow(int count);
+
+  /// No description provided for @pluginsModelProxyHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'App model access'**
+  String get pluginsModelProxyHeading;
+
+  /// No description provided for @pluginsModelProxyRevokeAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Revoke all'**
+  String get pluginsModelProxyRevokeAll;
+
+  /// No description provided for @pluginsModelProxyFootnote.
+  ///
+  /// In en, this message translates to:
+  /// **'Only enabled providers are visible to this plugin; newly added providers are denied by default. Usage is tracked per plugin in Settings → Usage.'**
+  String get pluginsModelProxyFootnote;
+
+  /// No description provided for @pluginsModelProxyEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No enabled model providers'**
+  String get pluginsModelProxyEmpty;
+
+  /// No description provided for @pluginsModelProxyModelCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 model} other{{count} models}}'**
+  String pluginsModelProxyModelCount(int count);
+
+  /// No description provided for @pluginsModelProxyAccountPool.
+  ///
+  /// In en, this message translates to:
+  /// **'{protocol} account pool · {count, plural, =1{1 account} other{{count} accounts}}'**
+  String pluginsModelProxyAccountPool(String protocol, int count);
+
+  /// No description provided for @sidebarTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Tags'**
+  String get sidebarTags;
+
+  /// No description provided for @sidebarAddTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Add Tag…'**
+  String get sidebarAddTag;
+
+  /// No description provided for @sidebarNewTag.
+  ///
+  /// In en, this message translates to:
+  /// **'New Tag…'**
+  String get sidebarNewTag;
+
+  /// No description provided for @sidebarEditTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit Tags…'**
+  String get sidebarEditTags;
+
+  /// No description provided for @tagPickerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Tags'**
+  String get tagPickerTitle;
+
+  /// No description provided for @tagPickerEditTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit Tag'**
+  String get tagPickerEditTitle;
+
+  /// No description provided for @tagPickerNameHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Tag name (empty for dot)'**
+  String get tagPickerNameHint;
+
+  /// No description provided for @tagPickerAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add'**
+  String get tagPickerAdd;
+
+  /// No description provided for @tagPickerClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get tagPickerClear;
+
+  /// No description provided for @tagPickerEdit.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit'**
+  String get tagPickerEdit;
+
+  /// No description provided for @tagPickerExisting.
+  ///
+  /// In en, this message translates to:
+  /// **'Tags'**
+  String get tagPickerExisting;
+
+  /// No description provided for @tagPickerColorDot.
+  ///
+  /// In en, this message translates to:
+  /// **'Color dot'**
+  String get tagPickerColorDot;
+
+  /// No description provided for @tagPickerColorRed.
+  ///
+  /// In en, this message translates to:
+  /// **'Red'**
+  String get tagPickerColorRed;
+
+  /// No description provided for @tagPickerColorOrange.
+  ///
+  /// In en, this message translates to:
+  /// **'Orange'**
+  String get tagPickerColorOrange;
+
+  /// No description provided for @tagPickerColorYellow.
+  ///
+  /// In en, this message translates to:
+  /// **'Yellow'**
+  String get tagPickerColorYellow;
+
+  /// No description provided for @tagPickerColorGreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Green'**
+  String get tagPickerColorGreen;
+
+  /// No description provided for @tagPickerColorCyan.
+  ///
+  /// In en, this message translates to:
+  /// **'Cyan'**
+  String get tagPickerColorCyan;
+
+  /// No description provided for @tagPickerColorBlue.
+  ///
+  /// In en, this message translates to:
+  /// **'Blue'**
+  String get tagPickerColorBlue;
+
+  /// No description provided for @tagPickerColorPurple.
+  ///
+  /// In en, this message translates to:
+  /// **'Purple'**
+  String get tagPickerColorPurple;
+
+  /// No description provided for @tagPickerColorMagenta.
+  ///
+  /// In en, this message translates to:
+  /// **'Magenta'**
+  String get tagPickerColorMagenta;
+
+  /// No description provided for @tagPickerColorNeutral.
+  ///
+  /// In en, this message translates to:
+  /// **'Neutral'**
+  String get tagPickerColorNeutral;
+
+  /// No description provided for @cmdShowTodoTree.
+  ///
+  /// In en, this message translates to:
+  /// **'Show Todo Tree'**
+  String get cmdShowTodoTree;
+
+  /// No description provided for @todoTreeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Todo Tree'**
+  String get todoTreeTitle;
+
+  /// No description provided for @todoTreeGroupByFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Group by File'**
+  String get todoTreeGroupByFile;
+
+  /// No description provided for @todoTreeGroupByTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Group by Tag'**
+  String get todoTreeGroupByTag;
+
+  /// No description provided for @todoTreeConfigureTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure Tags'**
+  String get todoTreeConfigureTags;
+
+  /// No description provided for @todoTreeTagsLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Tags (comma-separated)'**
+  String get todoTreeTagsLabel;
+
+  /// No description provided for @todoTreeApplyTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Apply Tags'**
+  String get todoTreeApplyTags;
+
+  /// No description provided for @todoTreeResetTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset to Default Tags'**
+  String get todoTreeResetTags;
+
+  /// No description provided for @todoTreeFilterPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter todos...'**
+  String get todoTreeFilterPlaceholder;
+
+  /// No description provided for @todoTreeClearFilter.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear Filter'**
+  String get todoTreeClearFilter;
+
+  /// No description provided for @todoTreeEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No TODO comments found.'**
+  String get todoTreeEmpty;
+
+  /// No description provided for @todoTreeEmptyExcluded.
+  ///
+  /// In en, this message translates to:
+  /// **'No TODO comments found (some items are ignored).'**
+  String get todoTreeEmptyExcluded;
+
+  /// No description provided for @todoTreeIgnore.
+  ///
+  /// In en, this message translates to:
+  /// **'Ignore in Todo Tree'**
+  String get todoTreeIgnore;
+
+  /// No description provided for @todoTreeInclude.
+  ///
+  /// In en, this message translates to:
+  /// **'Include in Todo Tree'**
+  String get todoTreeInclude;
+
+  /// No description provided for @todoTreeIgnoreFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Ignore Folder \'{folder}\' in Todo Tree'**
+  String todoTreeIgnoreFolder(String folder);
+
+  /// No description provided for @todoTreeNoMatches.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching TODO comments.'**
+  String get todoTreeNoMatches;
+
+  /// No description provided for @todoTreeLimitHit.
+  ///
+  /// In en, this message translates to:
+  /// **'Result limit reached'**
+  String get todoTreeLimitHit;
+
+  /// No description provided for @todoTreeSummaryFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'{items, plural, =1{1 item} other{{items} items}} in {files, plural, =1{1 file} other{{files} files}}'**
+  String todoTreeSummaryFiles(int items, int files);
+
+  /// No description provided for @todoTreeSummaryTags.
+  ///
+  /// In en, this message translates to:
+  /// **'{items, plural, =1{1 item} other{{items} items}} across {tags, plural, =1{1 tag} other{{tags} tags}}'**
+  String todoTreeSummaryTags(int items, int tags);
+
+  /// No description provided for @voiceModelDownloading.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading {model}…'**
+  String voiceModelDownloading(String model);
+
+  /// No description provided for @voiceModelUnpacking.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing {model}…'**
+  String voiceModelUnpacking(String model);
+
+  /// No description provided for @voiceAutoDetectLanguage.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-detect · {language}'**
+  String voiceAutoDetectLanguage(String language);
+
+  /// No description provided for @voiceListening.
+  ///
+  /// In en, this message translates to:
+  /// **'Listening…'**
+  String get voiceListening;
+
+  /// No description provided for @voiceFinalizing.
+  ///
+  /// In en, this message translates to:
+  /// **'Finalizing…'**
+  String get voiceFinalizing;
+
+  /// No description provided for @voiceReleaseSpaceHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Release Space to finish · Esc to cancel'**
+  String get voiceReleaseSpaceHint;
+
+  /// No description provided for @voiceMicPermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Microphone access is denied. Enable it in system privacy settings.'**
+  String get voiceMicPermissionDenied;
+
+  /// No description provided for @voiceNoMicDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'No active microphone input device found.'**
+  String get voiceNoMicDevice;
+
+  /// No description provided for @voiceNoLinuxAudioBackend.
+  ///
+  /// In en, this message translates to:
+  /// **'No Linux audio capture tool found. Install PipeWire (pw-record), PulseAudio (parec), or ALSA (arecord).'**
+  String get voiceNoLinuxAudioBackend;
+
+  /// No description provided for @voiceInputFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice input failed: {error}'**
+  String voiceInputFailed(String error);
+
+  /// No description provided for @sidebarTagFilterEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No conversations match the selected tags'**
+  String get sidebarTagFilterEmpty;
+
+  /// No description provided for @sidebarTagFilterClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear filter'**
+  String get sidebarTagFilterClear;
+
+  /// No description provided for @sidebarSchedules.
+  ///
+  /// In en, this message translates to:
+  /// **'Schedules'**
+  String get sidebarSchedules;
+
+  /// No description provided for @schedulesClose.
+  ///
+  /// In en, this message translates to:
+  /// **'Close schedules'**
+  String get schedulesClose;
+
+  /// No description provided for @schedulesFilterAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get schedulesFilterAll;
+
+  /// No description provided for @schedulesFilterEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Active'**
+  String get schedulesFilterEnabled;
+
+  /// No description provided for @schedulesFilterPaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused'**
+  String get schedulesFilterPaused;
+
+  /// No description provided for @schedulesSearchPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter schedules…'**
+  String get schedulesSearchPlaceholder;
+
+  /// No description provided for @schedulesNewButton.
+  ///
+  /// In en, this message translates to:
+  /// **'New Schedule'**
+  String get schedulesNewButton;
+
+  /// No description provided for @schedulesEmptyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'No scheduled tasks'**
+  String get schedulesEmptyTitle;
+
+  /// No description provided for @schedulesEmptyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatically send prompts to a chat on a recurring cron or one-time schedule. Create one here or ask an agent to use baocode-schedule.'**
+  String get schedulesEmptyBody;
+
+  /// No description provided for @schedulesNoMatches.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching schedules'**
+  String get schedulesNoMatches;
+
+  /// No description provided for @schedulesClearFilters.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear filters'**
+  String get schedulesClearFilters;
+
+  /// No description provided for @schedulesRunNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Run now'**
+  String get schedulesRunNow;
+
+  /// No description provided for @schedulesEdit.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit'**
+  String get schedulesEdit;
+
+  /// No description provided for @schedulesDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get schedulesDelete;
+
+  /// No description provided for @schedulesToggleSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Toggle schedule {name}'**
+  String schedulesToggleSemantic(String name);
+
+  /// No description provided for @schedulesDeleteTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete schedule'**
+  String get schedulesDeleteTitle;
+
+  /// No description provided for @schedulesDeleteConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete \"{name}\"? This cannot be undone.'**
+  String schedulesDeleteConfirm(String name);
+
+  /// No description provided for @schedulesOpenSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Open bound session'**
+  String get schedulesOpenSession;
+
+  /// No description provided for @schedulesSessionMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Session unavailable ({id})'**
+  String schedulesSessionMissing(String id);
+
+  /// No description provided for @schedulesTargetNewChat.
+  ///
+  /// In en, this message translates to:
+  /// **'New chat'**
+  String get schedulesTargetNewChat;
+
+  /// No description provided for @schedulesTargetSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Bound session'**
+  String get schedulesTargetSession;
+
+  /// No description provided for @schedulesNextRun.
+  ///
+  /// In en, this message translates to:
+  /// **'Next {time}'**
+  String schedulesNextRun(String time);
+
+  /// No description provided for @schedulesLastRun.
+  ///
+  /// In en, this message translates to:
+  /// **'Last {time}'**
+  String schedulesLastRun(String time);
+
+  /// No description provided for @schedulesDueSoon.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending idle'**
+  String get schedulesDueSoon;
+
+  /// No description provided for @schedulesCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Completed'**
+  String get schedulesCompleted;
+
+  /// No description provided for @schedulesRunCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} runs'**
+  String schedulesRunCount(int count);
+
+  /// No description provided for @schedulesRunCountCapped.
+  ///
+  /// In en, this message translates to:
+  /// **'{count}/{max} runs'**
+  String schedulesRunCountCapped(int count, int max);
+
+  /// No description provided for @schedulesRunDelivered.
+  ///
+  /// In en, this message translates to:
+  /// **'Sent \"{name}\" to chat'**
+  String schedulesRunDelivered(String name);
+
+  /// No description provided for @schedulesRunDeferred.
+  ///
+  /// In en, this message translates to:
+  /// **'Target session is busy; will retry when idle'**
+  String get schedulesRunDeferred;
+
+  /// No description provided for @schedulesRunFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to run: {error}'**
+  String schedulesRunFailed(String error);
+
+  /// No description provided for @schedulesCannotResumeTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Completed or past due — edit schedule to run again'**
+  String get schedulesCannotResumeTooltip;
+
+  /// No description provided for @schedulesDetailPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Prompt'**
+  String get schedulesDetailPrompt;
+
+  /// No description provided for @schedulesDetailDirectory.
+  ///
+  /// In en, this message translates to:
+  /// **'Directory'**
+  String get schedulesDetailDirectory;
+
+  /// No description provided for @schedulesDetailId.
+  ///
+  /// In en, this message translates to:
+  /// **'Task ID'**
+  String get schedulesDetailId;
+
+  /// No description provided for @schedulesDetailLastError.
+  ///
+  /// In en, this message translates to:
+  /// **'Last error'**
+  String get schedulesDetailLastError;
+
+  /// No description provided for @schedulesEditorCreateTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'New Schedule'**
+  String get schedulesEditorCreateTitle;
+
+  /// No description provided for @schedulesEditorEditTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit Schedule'**
+  String get schedulesEditorEditTitle;
+
+  /// No description provided for @schedulesEditorSave.
+  ///
+  /// In en, this message translates to:
+  /// **'Save'**
+  String get schedulesEditorSave;
+
+  /// No description provided for @schedulesEditorCreate.
+  ///
+  /// In en, this message translates to:
+  /// **'Create'**
+  String get schedulesEditorCreate;
+
+  /// No description provided for @schedulesFieldName.
+  ///
+  /// In en, this message translates to:
+  /// **'Name'**
+  String get schedulesFieldName;
+
+  /// No description provided for @schedulesFieldNamePlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional — defaults to prompt summary'**
+  String get schedulesFieldNamePlaceholder;
+
+  /// No description provided for @schedulesFieldPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Prompt'**
+  String get schedulesFieldPrompt;
+
+  /// No description provided for @schedulesFieldPromptPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Message sent to the session when triggered…'**
+  String get schedulesFieldPromptPlaceholder;
+
+  /// No description provided for @schedulesFieldKind.
+  ///
+  /// In en, this message translates to:
+  /// **'Schedule'**
+  String get schedulesFieldKind;
+
+  /// No description provided for @schedulesKindCron.
+  ///
+  /// In en, this message translates to:
+  /// **'Recurring (Cron)'**
+  String get schedulesKindCron;
+
+  /// No description provided for @schedulesKindOnce.
+  ///
+  /// In en, this message translates to:
+  /// **'One-time'**
+  String get schedulesKindOnce;
+
+  /// No description provided for @schedulesFieldCron.
+  ///
+  /// In en, this message translates to:
+  /// **'Cron expression'**
+  String get schedulesFieldCron;
+
+  /// No description provided for @schedulesFieldCronPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'min hour dom month dow (e.g. */15 * * * *)'**
+  String get schedulesFieldCronPlaceholder;
+
+  /// No description provided for @schedulesNextRunsLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Upcoming'**
+  String get schedulesNextRunsLabel;
+
+  /// No description provided for @schedulesFieldMaxRuns.
+  ///
+  /// In en, this message translates to:
+  /// **'Max runs'**
+  String get schedulesFieldMaxRuns;
+
+  /// No description provided for @schedulesFieldMaxRunsPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlimited'**
+  String get schedulesFieldMaxRunsPlaceholder;
+
+  /// No description provided for @schedulesFieldRunAt.
+  ///
+  /// In en, this message translates to:
+  /// **'Run at'**
+  String get schedulesFieldRunAt;
+
+  /// No description provided for @schedulesFieldRunAtPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'YYYY-MM-DD HH:mm'**
+  String get schedulesFieldRunAtPlaceholder;
+
+  /// No description provided for @schedulesFieldRunAtInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Use YYYY-MM-DD HH:mm in the future'**
+  String get schedulesFieldRunAtInvalid;
+
+  /// No description provided for @schedulesFieldRunAtPast.
+  ///
+  /// In en, this message translates to:
+  /// **'Must be at least 5 seconds in the future'**
+  String get schedulesFieldRunAtPast;
+
+  /// No description provided for @schedulesFieldTarget.
+  ///
+  /// In en, this message translates to:
+  /// **'Delivery target'**
+  String get schedulesFieldTarget;
+
+  /// No description provided for @schedulesFieldSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Session'**
+  String get schedulesFieldSession;
+
+  /// No description provided for @schedulesFieldDirectory.
+  ///
+  /// In en, this message translates to:
+  /// **'Working directory'**
+  String get schedulesFieldDirectory;
+
+  /// No description provided for @schedulesFieldDirectoryPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Local project path (optional)'**
+  String get schedulesFieldDirectoryPlaceholder;
+
+  /// No description provided for @schedulesPickDirectory.
+  ///
+  /// In en, this message translates to:
+  /// **'Browse folder'**
+  String get schedulesPickDirectory;
+
+  /// No description provided for @schedulesNoSessions.
+  ///
+  /// In en, this message translates to:
+  /// **'No local sessions available'**
+  String get schedulesNoSessions;
+
+  /// No description provided for @schedulesNoProjects.
+  ///
+  /// In en, this message translates to:
+  /// **'Use current workspace'**
+  String get schedulesNoProjects;
+
+  /// No description provided for @schedulesRemoteDirUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote SSH directories are not supported'**
+  String get schedulesRemoteDirUnsupported;
+
+  /// No description provided for @schedulesPresetEvery15m.
+  ///
+  /// In en, this message translates to:
+  /// **'Every 15m'**
+  String get schedulesPresetEvery15m;
+
+  /// No description provided for @schedulesPresetHourly.
+  ///
+  /// In en, this message translates to:
+  /// **'Hourly'**
+  String get schedulesPresetHourly;
+
+  /// No description provided for @schedulesPresetDaily9.
+  ///
+  /// In en, this message translates to:
+  /// **'Daily 09:00'**
+  String get schedulesPresetDaily9;
+
+  /// No description provided for @schedulesPresetWeekdays9.
+  ///
+  /// In en, this message translates to:
+  /// **'Weekdays 09:00'**
+  String get schedulesPresetWeekdays9;
+
+  /// No description provided for @schedulesPresetMonday9.
+  ///
+  /// In en, this message translates to:
+  /// **'Mon 09:00'**
+  String get schedulesPresetMonday9;
+
+  /// No description provided for @schedulesOnceIn5m.
+  ///
+  /// In en, this message translates to:
+  /// **'In 5m'**
+  String get schedulesOnceIn5m;
+
+  /// No description provided for @schedulesOnceIn15m.
+  ///
+  /// In en, this message translates to:
+  /// **'In 15m'**
+  String get schedulesOnceIn15m;
+
+  /// No description provided for @schedulesOnceIn30m.
+  ///
+  /// In en, this message translates to:
+  /// **'In 30m'**
+  String get schedulesOnceIn30m;
+
+  /// No description provided for @schedulesOnceIn1h.
+  ///
+  /// In en, this message translates to:
+  /// **'In 1h'**
+  String get schedulesOnceIn1h;
+
+  /// No description provided for @schedulesOnceTomorrow9.
+  ///
+  /// In en, this message translates to:
+  /// **'Tomorrow 09:00'**
+  String get schedulesOnceTomorrow9;
+
+  /// No description provided for @schedulesHumanEveryMinute.
+  ///
+  /// In en, this message translates to:
+  /// **'Every minute'**
+  String get schedulesHumanEveryMinute;
+
+  /// No description provided for @schedulesHumanEveryNMinutes.
+  ///
+  /// In en, this message translates to:
+  /// **'Every {count} min'**
+  String schedulesHumanEveryNMinutes(int count);
+
+  /// No description provided for @schedulesHumanHourly.
+  ///
+  /// In en, this message translates to:
+  /// **'Hourly'**
+  String get schedulesHumanHourly;
+
+  /// No description provided for @schedulesHumanHourlyAt.
+  ///
+  /// In en, this message translates to:
+  /// **'Hourly at :{minute}'**
+  String schedulesHumanHourlyAt(String minute);
+
+  /// No description provided for @schedulesHumanEveryNHours.
+  ///
+  /// In en, this message translates to:
+  /// **'Every {count} hr'**
+  String schedulesHumanEveryNHours(int count);
+
+  /// No description provided for @schedulesHumanDaily.
+  ///
+  /// In en, this message translates to:
+  /// **'Daily {time}'**
+  String schedulesHumanDaily(String time);
+
+  /// No description provided for @schedulesHumanWeekdays.
+  ///
+  /// In en, this message translates to:
+  /// **'Weekdays {time}'**
+  String schedulesHumanWeekdays(String time);
+
+  /// No description provided for @schedulesHumanWeekends.
+  ///
+  /// In en, this message translates to:
+  /// **'Weekends {time}'**
+  String schedulesHumanWeekends(String time);
+
+  /// No description provided for @schedulesHumanWeekly.
+  ///
+  /// In en, this message translates to:
+  /// **'Every {weekday} {time}'**
+  String schedulesHumanWeekly(String weekday, String time);
+
+  /// No description provided for @schedulesHumanMonthly.
+  ///
+  /// In en, this message translates to:
+  /// **'Monthly day {day} {time}'**
+  String schedulesHumanMonthly(int day, String time);
+
+  /// No description provided for @schedulesHumanOnce.
+  ///
+  /// In en, this message translates to:
+  /// **'Once · {time}'**
+  String schedulesHumanOnce(String time);
+
+  /// No description provided for @schedulesTimeToday.
+  ///
+  /// In en, this message translates to:
+  /// **'Today {time}'**
+  String schedulesTimeToday(String time);
+
+  /// No description provided for @schedulesTimeTomorrow.
+  ///
+  /// In en, this message translates to:
+  /// **'Tomorrow {time}'**
+  String schedulesTimeTomorrow(String time);
+
+  /// No description provided for @schedulesTimeInMinutes.
+  ///
+  /// In en, this message translates to:
+  /// **'in {count}m'**
+  String schedulesTimeInMinutes(int count);
+
+  /// No description provided for @schedulesTimeInLessThanMinute.
+  ///
+  /// In en, this message translates to:
+  /// **'in <1m'**
+  String get schedulesTimeInLessThanMinute;
+
+  /// No description provided for @schedulesTimeMinutesAgo.
+  ///
+  /// In en, this message translates to:
+  /// **'{count}m ago'**
+  String schedulesTimeMinutesAgo(int count);
+
+  /// No description provided for @schedulesTimeJustNow.
+  ///
+  /// In en, this message translates to:
+  /// **'just now'**
+  String get schedulesTimeJustNow;
+
+  /// No description provided for @schedulesWeekdaySun.
+  ///
+  /// In en, this message translates to:
+  /// **'Sun'**
+  String get schedulesWeekdaySun;
+
+  /// No description provided for @schedulesWeekdayMon.
+  ///
+  /// In en, this message translates to:
+  /// **'Mon'**
+  String get schedulesWeekdayMon;
+
+  /// No description provided for @schedulesWeekdayTue.
+  ///
+  /// In en, this message translates to:
+  /// **'Tue'**
+  String get schedulesWeekdayTue;
+
+  /// No description provided for @schedulesWeekdayWed.
+  ///
+  /// In en, this message translates to:
+  /// **'Wed'**
+  String get schedulesWeekdayWed;
+
+  /// No description provided for @schedulesWeekdayThu.
+  ///
+  /// In en, this message translates to:
+  /// **'Thu'**
+  String get schedulesWeekdayThu;
+
+  /// No description provided for @schedulesWeekdayFri.
+  ///
+  /// In en, this message translates to:
+  /// **'Fri'**
+  String get schedulesWeekdayFri;
+
+  /// No description provided for @schedulesWeekdaySat.
+  ///
+  /// In en, this message translates to:
+  /// **'Sat'**
+  String get schedulesWeekdaySat;
+
+  /// No description provided for @schedulesCronNoMatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Expression has no upcoming calendar date'**
+  String get schedulesCronNoMatch;
+
+  /// No description provided for @schedulesMaxRunsInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a positive integer'**
+  String get schedulesMaxRunsInvalid;
+
+  /// Side panel tab and rail tooltip for the Orchestrator team board
+  ///
+  /// In en, this message translates to:
+  /// **'Orchestrator'**
+  String get sidePanelOrchestrator;
+
+  /// Compact running worker count shown in the orchestrator bar above the composer
+  ///
+  /// In en, this message translates to:
+  /// **'Running {count}'**
+  String orchestratorRunningCount(int count);
+
+  /// Tooltip and accessibility label for the orchestrator running bar above the composer
+  ///
+  /// In en, this message translates to:
+  /// **'Open orchestrator panel'**
+  String get orchestratorOpenSidePanel;
+
+  /// No description provided for @orchestratorStatusQuotaBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Quota limited'**
+  String get orchestratorStatusQuotaBlocked;
+
+  /// No description provided for @orchestratorStatusAuthBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign-in required'**
+  String get orchestratorStatusAuthBlocked;
+
+  /// No description provided for @orchestratorStatusStalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Stalled'**
+  String get orchestratorStatusStalled;
+
+  /// No description provided for @orchestratorStatusErrors.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 error} other{{count} errors}}'**
+  String orchestratorStatusErrors(int count);
+
+  /// No description provided for @webhookEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Webhook / Push Notifications'**
+  String get webhookEnabled;
+
+  /// No description provided for @webhookEnabledDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Send status-only alerts to an external endpoint or push app. Independent of local system notifications.'**
+  String get webhookEnabledDescription;
+
+  /// No description provided for @webhookPreset.
+  ///
+  /// In en, this message translates to:
+  /// **'Channel'**
+  String get webhookPreset;
+
+  /// No description provided for @webhookPresetLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Webhook channel: {name}'**
+  String webhookPresetLabel(String name);
+
+  /// No description provided for @webhookPresetGeneric.
+  ///
+  /// In en, this message translates to:
+  /// **'Generic Webhook'**
+  String get webhookPresetGeneric;
+
+  /// No description provided for @webhookPresetNtfy.
+  ///
+  /// In en, this message translates to:
+  /// **'ntfy'**
+  String get webhookPresetNtfy;
+
+  /// No description provided for @webhookPresetServerChan.
+  ///
+  /// In en, this message translates to:
+  /// **'ServerChan'**
+  String get webhookPresetServerChan;
+
+  /// No description provided for @webhookPresetBark.
+  ///
+  /// In en, this message translates to:
+  /// **'Bark'**
+  String get webhookPresetBark;
+
+  /// No description provided for @webhookPresetGotify.
+  ///
+  /// In en, this message translates to:
+  /// **'Gotify'**
+  String get webhookPresetGotify;
+
+  /// No description provided for @webhookUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Endpoint URL'**
+  String get webhookUrl;
+
+  /// No description provided for @webhookUrlDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Stored in the system keychain, never in settings.json.'**
+  String get webhookUrlDescription;
+
+  /// No description provided for @webhookUrlHint.
+  ///
+  /// In en, this message translates to:
+  /// **'https://ntfy.sh/your-topic'**
+  String get webhookUrlHint;
+
+  /// No description provided for @webhookToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Auth Token'**
+  String get webhookToken;
+
+  /// No description provided for @webhookTokenDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional token stored in the system keychain.'**
+  String get webhookTokenDescription;
+
+  /// No description provided for @webhookTokenHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional'**
+  String get webhookTokenHint;
+
+  /// No description provided for @webhookTokenShow.
+  ///
+  /// In en, this message translates to:
+  /// **'Show token'**
+  String get webhookTokenShow;
+
+  /// No description provided for @webhookTokenHide.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide token'**
+  String get webhookTokenHide;
+
+  /// No description provided for @webhookWhen.
+  ///
+  /// In en, this message translates to:
+  /// **'When'**
+  String get webhookWhen;
+
+  /// No description provided for @webhookWhenLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Send webhook: {name}'**
+  String webhookWhenLabel(String name);
+
+  /// No description provided for @webhookEventInteraction.
+  ///
+  /// In en, this message translates to:
+  /// **'Approval & input'**
+  String get webhookEventInteraction;
+
+  /// No description provided for @webhookEventInteractionDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'A conversation pauses for a question, permission, or plan approval.'**
+  String get webhookEventInteractionDetail;
+
+  /// No description provided for @webhookEventTurn.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn finished & error'**
+  String get webhookEventTurn;
+
+  /// No description provided for @webhookEventTurnDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'A regular turn completes or stops unexpectedly (manual stops are skipped).'**
+  String get webhookEventTurnDetail;
+
+  /// No description provided for @webhookEventSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Orchestrator / Swarm'**
+  String get webhookEventSwarm;
+
+  /// No description provided for @webhookEventSwarmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'A swarm completes or is blocked waiting for input or recovery.'**
+  String get webhookEventSwarmDetail;
+
+  /// No description provided for @webhookEventSchedule.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduled tasks'**
+  String get webhookEventSchedule;
+
+  /// No description provided for @webhookEventScheduleDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'A built-in scheduled task dispatches or fails.'**
+  String get webhookEventScheduleDetail;
+
+  /// No description provided for @webhookIncludeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Include conversation / task title'**
+  String get webhookIncludeTitle;
+
+  /// No description provided for @webhookIncludeTitleDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Off by default for privacy. When on, titles are secret-redacted and truncated to 80 characters.'**
+  String get webhookIncludeTitleDescription;
+
+  /// No description provided for @webhookAllowPrivateNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow LAN self-hosted endpoints'**
+  String get webhookAllowPrivateNetwork;
+
+  /// No description provided for @webhookAllowPrivateNetworkDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Allows http(s) to RFC1918 / ULA / CGNAT addresses (e.g. self-hosted ntfy or Gotify). Loopback and cloud metadata remain blocked.'**
+  String get webhookAllowPrivateNetworkDescription;
+
+  /// No description provided for @webhookTest.
+  ///
+  /// In en, this message translates to:
+  /// **'Test Delivery'**
+  String get webhookTest;
+
+  /// No description provided for @webhookTestButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Send test notification'**
+  String get webhookTestButton;
+
+  /// No description provided for @webhookTestSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Test notification from BaoCode'**
+  String get webhookTestSummary;
+
+  /// No description provided for @webhookTestSuccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Sent (HTTP {status}).'**
+  String webhookTestSuccess(int status);
+
+  /// No description provided for @webhookTestFailedHttp.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed (HTTP {status}).'**
+  String webhookTestFailedHttp(int status);
+
+  /// No description provided for @webhookTestFailedRedirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Blocked redirect (HTTP {status}).'**
+  String webhookTestFailedRedirect(int status);
+
+  /// No description provided for @webhookTestFailedTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Timed out.'**
+  String get webhookTestFailedTimeout;
+
+  /// No description provided for @webhookTestFailedNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Network error.'**
+  String get webhookTestFailedNetwork;
+
+  /// No description provided for @webhookTestFailedMissingUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an endpoint URL first.'**
+  String get webhookTestFailedMissingUrl;
+
+  /// No description provided for @webhookErrorKeychain.
+  ///
+  /// In en, this message translates to:
+  /// **'System keychain is unavailable. Credentials were not saved to settings.json.'**
+  String get webhookErrorKeychain;
+
+  /// No description provided for @webhookErrorInvalidUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid http:// or https:// URL.'**
+  String get webhookErrorInvalidUrl;
+
+  /// No description provided for @webhookErrorControlChars.
+  ///
+  /// In en, this message translates to:
+  /// **'Value must not contain control characters.'**
+  String get webhookErrorControlChars;
+
+  /// No description provided for @webhookErrorUnsupportedScheme.
+  ///
+  /// In en, this message translates to:
+  /// **'Only http:// and https:// URLs are allowed.'**
+  String get webhookErrorUnsupportedScheme;
+
+  /// No description provided for @webhookErrorUserInfo.
+  ///
+  /// In en, this message translates to:
+  /// **'URL must not include username or password.'**
+  String get webhookErrorUserInfo;
+
+  /// No description provided for @webhookErrorHttpsRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'HTTPS is required for public endpoints.'**
+  String get webhookErrorHttpsRequired;
+
+  /// No description provided for @webhookErrorLoopback.
+  ///
+  /// In en, this message translates to:
+  /// **'Loopback addresses (localhost, 127.0.0.0/8, ::1) are always blocked.'**
+  String get webhookErrorLoopback;
+
+  /// No description provided for @webhookErrorMetadata.
+  ///
+  /// In en, this message translates to:
+  /// **'Link-local and cloud metadata addresses are always blocked.'**
+  String get webhookErrorMetadata;
+
+  /// No description provided for @webhookErrorReserved.
+  ///
+  /// In en, this message translates to:
+  /// **'Unspecified, multicast, or reserved addresses are blocked.'**
+  String get webhookErrorReserved;
+
+  /// No description provided for @webhookErrorPrivateNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Private network addresses are blocked unless LAN access is enabled.'**
+  String get webhookErrorPrivateNetwork;
+
+  /// No description provided for @webhookSummaryInteractionRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for approval or input'**
+  String get webhookSummaryInteractionRequired;
+
+  /// No description provided for @webhookSummaryTurnDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn completed'**
+  String get webhookSummaryTurnDone;
+
+  /// No description provided for @webhookSummaryTurnError.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn stopped with an error'**
+  String get webhookSummaryTurnError;
+
+  /// No description provided for @webhookSummarySwarmDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm completed'**
+  String get webhookSummarySwarmDone;
+
+  /// No description provided for @webhookSummarySwarmBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm blocked'**
+  String get webhookSummarySwarmBlocked;
+
+  /// No description provided for @webhookSummaryScheduleDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduled task delivered'**
+  String get webhookSummaryScheduleDone;
+
+  /// No description provided for @webhookSummaryScheduleFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduled task failed'**
+  String get webhookSummaryScheduleFailed;
+
+  /// No description provided for @schedulesFieldModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Model'**
+  String get schedulesFieldModel;
+
+  /// No description provided for @schedulesModelDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace default'**
+  String get schedulesModelDefault;
+
+  /// No description provided for @generalSettingsIsolatePanelVisibility.
+  ///
+  /// In en, this message translates to:
+  /// **'Remember Panel Visibility per Chat'**
+  String get generalSettingsIsolatePanelVisibility;
+
+  /// No description provided for @generalSettingsIsolatePanelVisibilityDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the right side panel and bottom terminal open or closed independently for each conversation when switching chats. When off, all conversations share the same panel visibility.'**
+  String get generalSettingsIsolatePanelVisibilityDescription;
+
+  /// No description provided for @pluginsUpdatesSidebarBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 plugin update available} other{{count} plugin updates available}}'**
+  String pluginsUpdatesSidebarBadge(int count);
+
+  /// No description provided for @pluginsUpdateAvailableTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Update available ({version})'**
+  String pluginsUpdateAvailableTooltip(String version);
+
+  /// No description provided for @pluginsUpdateBannerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Update available'**
+  String get pluginsUpdateBannerTitle;
+
+  /// No description provided for @pluginsUpdateBannerVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'{current} → {latest}'**
+  String pluginsUpdateBannerVersion(String current, String latest);
+
+  /// No description provided for @pluginsUpdateNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Update'**
+  String get pluginsUpdateNow;
+
+  /// No description provided for @pluginsUpdating.
+  ///
+  /// In en, this message translates to:
+  /// **'Updating…'**
+  String get pluginsUpdating;
+
+  /// No description provided for @pluginsSectionCommunity.
+  ///
+  /// In en, this message translates to:
+  /// **'Community'**
+  String get pluginsSectionCommunity;
+
+  /// No description provided for @pluginsSubmitPlugin.
+  ///
+  /// In en, this message translates to:
+  /// **'Submit plugin'**
+  String get pluginsSubmitPlugin;
+
+  /// No description provided for @pluginsCommunityLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading community plugins…'**
+  String get pluginsCommunityLoading;
+
+  /// No description provided for @pluginsMetaSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Source'**
+  String get pluginsMetaSource;
+
+  /// No description provided for @pluginsMetaPlatforms.
+  ///
+  /// In en, this message translates to:
+  /// **'Platforms'**
+  String get pluginsMetaPlatforms;
+
+  /// No description provided for @pluginsReadmeHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'About'**
+  String get pluginsReadmeHeading;
+
+  /// No description provided for @pluginsReadmeLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading README…'**
+  String get pluginsReadmeLoading;
+
+  /// No description provided for @pluginsCommentsHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Comments & Feedback ({count})'**
+  String pluginsCommentsHeading(int count);
+
+  /// No description provided for @pluginsCommentsHeadingLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Comments & Feedback'**
+  String get pluginsCommentsHeadingLoading;
+
+  /// No description provided for @pluginsCommentsOpenOnGitHub.
+  ///
+  /// In en, this message translates to:
+  /// **'Open on GitHub'**
+  String get pluginsCommentsOpenOnGitHub;
+
+  /// No description provided for @pluginsCommentsLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading comments…'**
+  String get pluginsCommentsLoading;
+
+  /// No description provided for @pluginsCommentsEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No comments yet.'**
+  String get pluginsCommentsEmpty;
+
+  /// No description provided for @pluginsCommentsAuthorBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Author'**
+  String get pluginsCommentsAuthorBadge;
+
+  /// No description provided for @pluginsCommentsReply.
+  ///
+  /// In en, this message translates to:
+  /// **'Reply'**
+  String get pluginsCommentsReply;
+
+  /// No description provided for @pluginsCommentsPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Write a comment or feedback…'**
+  String get pluginsCommentsPlaceholder;
+
+  /// No description provided for @pluginsCommentsPost.
+  ///
+  /// In en, this message translates to:
+  /// **'Comment'**
+  String get pluginsCommentsPost;
+
+  /// No description provided for @pluginsCommentsPosting.
+  ///
+  /// In en, this message translates to:
+  /// **'Posting…'**
+  String get pluginsCommentsPosting;
+
+  /// No description provided for @pluginsCommentsPostingAs.
+  ///
+  /// In en, this message translates to:
+  /// **'Commenting as @{login}'**
+  String pluginsCommentsPostingAs(String login);
+
+  /// No description provided for @pluginsCommentsTooLong.
+  ///
+  /// In en, this message translates to:
+  /// **'Comment exceeds {max} characters.'**
+  String pluginsCommentsTooLong(int max);
+
+  /// No description provided for @pluginsCommentsSignInPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with GitHub to comment directly here.'**
+  String get pluginsCommentsSignInPrompt;
+
+  /// No description provided for @pluginsCommentsSignInBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with GitHub'**
+  String get pluginsCommentsSignInBrowser;
+
+  /// No description provided for @pluginsCommentsSignInToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with Token'**
+  String get pluginsCommentsSignInToken;
+
+  /// No description provided for @pluginsCommentsSignInTokenToComment.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with Token to comment'**
+  String get pluginsCommentsSignInTokenToComment;
+
+  /// No description provided for @pluginsCommentsCommentOnGitHub.
+  ///
+  /// In en, this message translates to:
+  /// **'Comment on GitHub'**
+  String get pluginsCommentsCommentOnGitHub;
+
+  /// No description provided for @pluginsCommentsReauthRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub sign-in expired. Please sign in again to comment.'**
+  String get pluginsCommentsReauthRequired;
+
+  /// No description provided for @pluginsCommentsRateLimited.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub API rate limit reached. Try again later or open on GitHub.'**
+  String get pluginsCommentsRateLimited;
+
+  /// No description provided for @pluginsCommentsLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to load comments: {error}'**
+  String pluginsCommentsLoadFailed(String error);
+
+  /// No description provided for @pluginsCommentsPostFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to post comment: {error}'**
+  String pluginsCommentsPostFailed(String error);
+
+  /// No description provided for @orchestratorGraphScopeActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Active'**
+  String get orchestratorGraphScopeActive;
+
+  /// No description provided for @orchestratorGraphScopeAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get orchestratorGraphScopeAll;
+
+  /// No description provided for @orchestratorGraphOverview.
+  ///
+  /// In en, this message translates to:
+  /// **'Overview'**
+  String get orchestratorGraphOverview;
+
+  /// No description provided for @orchestratorGraphFocus.
+  ///
+  /// In en, this message translates to:
+  /// **'Focus'**
+  String get orchestratorGraphFocus;
+
+  /// No description provided for @orchestratorGraphReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get orchestratorGraphReset;
+
+  /// No description provided for @orchestratorGraphArchiveSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Archived · {count}'**
+  String orchestratorGraphArchiveSection(int count);
 }
 
 class _AppLocalizationsDelegate

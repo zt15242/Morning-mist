@@ -91,6 +91,12 @@ abstract final class RemoteProtocol {
   static const claudeInstall = 'claude/install';
   static const claudeUpload = 'claude/upload';
   static const claudeStageSkills = 'claude/stageSkills';
+
+  /// `{cwd, sessionId, maxBytes?}` → `{file, text, truncated?}` or `null`.
+  /// When `maxBytes` is positive, returns at most the trailing `maxBytes`
+  /// aligned to a complete UTF-8 line boundary (expanding up to a single
+  /// bounded trailing line if the last line itself exceeds `maxBytes`), with
+  /// `truncated: true` whenever earlier bytes were omitted.
   static const claudeReadRaw = 'claude/readRaw';
   static const claudeAppend = 'claude/append';
 
@@ -217,6 +223,8 @@ class RemoteHello {
     required this.pid,
     required this.home,
     required this.dataDir,
+    this.muxPort,
+    this.muxToken,
   });
 
   factory RemoteHello.fromJson(Map<String, Object?> json) => RemoteHello(
@@ -228,6 +236,8 @@ class RemoteHello {
     pid: json['pid'] as int,
     home: json['home'] as String? ?? '',
     dataDir: json['dataDir'] as String? ?? '',
+    muxPort: json['muxPort'] as int?,
+    muxToken: json['muxToken'] as String?,
   );
 
   /// [RemoteProtocol.version] of the server.
@@ -247,6 +257,13 @@ class RemoteHello {
   /// Where the server keeps its own state there (`~/.baocode-server/data`).
   final String dataDir;
 
+  /// Optional loopback port for `baocode-server`'s binary multiplexing socket
+  /// (`--mux-port`). Null when mux is disabled.
+  final int? muxPort;
+
+  /// Optional bearer token required on the first line of each mux connection.
+  final String? muxToken;
+
   Map<String, Object?> toJson() => {
     'protocol': protocol,
     'version': version,
@@ -254,6 +271,8 @@ class RemoteHello {
     'pid': pid,
     'home': home,
     'dataDir': dataDir,
+    if (muxPort != null) 'muxPort': muxPort,
+    if (muxToken != null) 'muxToken': muxToken,
   };
 }
 

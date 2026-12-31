@@ -141,6 +141,61 @@ void main() {
       expect(BunRuntime.assetNameFor(os: 'linux', arch: 'riscv64'), isNull);
     });
 
+    for (final mirrorResult in ['valid', 'unavailable', 'checksum mismatch']) {
+      test('Windows mirror: $mirrorResult', () async {
+        final temp = Directory.systemTemp.createTempSync('bun-rt-mirror-');
+        addTearDown(() => temp.deleteSync(recursive: true));
+        final zip = _buildZip({
+          'bun-windows-x64/bun.exe': [1, 2, 3],
+        });
+        final sha = crypto.sha256.convert(zip);
+        const suffix = '/bun-v1.4.2/bun-windows-x64.zip';
+        const sums = '/official/bun-v1.4.2/SHASUMS256.txt';
+        final requests = <String>[];
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(server.close);
+        server.listen((req) {
+          requests.add(req.uri.path);
+          switch (req.uri.path) {
+            case sums:
+              req.response.write('$sha  bun-windows-x64.zip\n');
+            case '/mirror$suffix':
+              if (mirrorResult == 'unavailable') {
+                req.response.statusCode = HttpStatus.serviceUnavailable;
+              } else {
+                req.response.add(mirrorResult == 'valid' ? zip : [0]);
+              }
+            case '/official$suffix':
+              req.response.add(zip);
+            default:
+              req.response.statusCode = HttpStatus.notFound;
+          }
+          req.response.close();
+        });
+        final base = 'http://127.0.0.1:${server.port}';
+        final runtime = IoBunRuntime(
+          root: temp.path,
+          version: '1.4.2',
+          releaseBaseUrl: '$base/official',
+          windowsMirrorBaseUrl: '$base/mirror/',
+          client: HttpClient.new,
+          runner: _FakeRunner(
+            (_, _) async => const CommandResult(0, stdout: '1.4.2\n'),
+          ),
+          platform: () => const RemotePlatform('win', 'x64'),
+        );
+        addTearDown(runtime.dispose);
+
+        final installed = await runtime.download();
+        expect(await File(installed.executable).readAsBytes(), [1, 2, 3]);
+        expect(requests, [
+          sums,
+          '/mirror$suffix',
+          if (mirrorResult != 'valid') '/official$suffix',
+        ]);
+      });
+    }
+
     test('parses SHASUMS256.txt lines', () {
       final hash = 'a' * 64;
       final hash2 = 'B' * 64;
@@ -231,6 +286,101 @@ not-a-hash line
         final configured = await runtime.detect();
         expect(configured?.source, BunSource.configured);
         expect(configured?.executable, customBun.path);
+      },
+    );
+
+    test(
+      'returns an HTTP error without waiting for its response body',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((req) async {
+          req.response.done.ignore();
+          req.response
+            ..statusCode = HttpStatus.serviceUnavailable
+            ..bufferOutput = false
+            ..write('temporarily unavailable');
+          await req.response.flush();
+          // The server leaves the body open, like a stalled proxy error page.
+        });
+        final runtime = IoBunRuntime(
+          releaseBaseUrl: 'http://127.0.0.1:${server.port}',
+          client: HttpClient.new,
+          platform: () => const RemotePlatform('win', 'x64'),
+        );
+        addTearDown(runtime.dispose);
+
+        await expectLater(
+          runtime.download().timeout(const Duration(seconds: 3)),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'msg',
+              contains('HTTP 503'),
+            ),
+          ),
+        );
+        expect(runtime.downloading, isFalse);
+      },
+    );
+
+    test(
+      'rejects an unusable Windows download without replacing the install',
+      () async {
+        final temp = Directory.systemTemp.createTempSync('bun-rt-win-');
+        addTearDown(() => temp.deleteSync(recursive: true));
+        final previous = File(p.join(temp.path, '1.4.2', 'bun.exe'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('previous');
+        final record = File(p.join(temp.path, 'installed.json'))
+          ..writeAsStringSync('{"version":"1.4.2","executable":"bun.exe"}');
+        final recordBefore = record.readAsStringSync();
+        final zipBytes = _buildZip({
+          'bun-windows-x64/bun.exe': [1, 2, 3],
+        });
+        final sha = crypto.sha256.convert(zipBytes);
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(server.close);
+        server.listen((req) {
+          if (req.uri.path.endsWith('SHASUMS256.txt')) {
+            req.response.write('$sha  bun-windows-x64.zip\n');
+          } else {
+            req.response.add(zipBytes);
+          }
+          req.response.close();
+        });
+        final runtime = IoBunRuntime(
+          root: temp.path,
+          version: '1.4.2',
+          releaseBaseUrl: 'http://127.0.0.1:${server.port}',
+          client: HttpClient.new,
+          runner: _FakeRunner(
+            (exe, _) async => exe == previous.path
+                ? const CommandResult(0, stdout: '1.4.2\n')
+                : const CommandResult(1),
+          ),
+          environment: () async => const {},
+          platform: () => const RemotePlatform('win', 'x64'),
+          includeSystemFallbacks: false,
+        );
+        addTearDown(runtime.dispose);
+
+        final installed = await runtime.detect();
+        expect(installed?.executable, previous.path);
+        await expectLater(
+          runtime.download(),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'msg',
+              contains('could not start'),
+            ),
+          ),
+        );
+        expect(runtime.downloading, isFalse);
+        expect(runtime.current, installed);
+        expect(previous.readAsStringSync(), 'previous');
+        expect(record.readAsStringSync(), recordBefore);
       },
     );
 

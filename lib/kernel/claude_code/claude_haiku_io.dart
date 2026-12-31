@@ -3,6 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart';
+import 'package:bao_remote/local.dart'
+    show
+        IsolateProcess,
+        isolateProcessJobTerminator,
+        stopProcessTree,
+        trackManagedChildProcess;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../chat/chat_models.dart' show ImageAttachment;
@@ -17,6 +23,7 @@ import 'claude_environment.dart';
 import 'claude_haiku.dart';
 import 'claude_settings_file.dart';
 import 'local_claude_io.dart';
+import 'process_transport_io.dart';
 
 /// `claude -p --model haiku`: the prompt on stdin, one JSON result on
 /// stdout. No tools, MCP servers or slash commands, and no session kept;
@@ -148,10 +155,21 @@ Future<(String, int)> _run(
   unawaited(
     cancel?.then((_) {
       cancelled = true;
-      started?.kill();
+      final proc = started;
+      if (proc != null) {
+        unawaited(
+          stopProcessTree(
+            proc.pid,
+            exited: proc.exitCode.then<void>((_) {}),
+            terminateJob: isolateProcessJobTerminator(proc),
+          ),
+        );
+      }
     }),
   );
   final cli = await LocalClaude.locate(install: false);
+  if (cancelled) throw const ClaudeHaikuCancelled();
+  await ProcessTransport.ensureOnboarding(cli.environment);
   if (cancelled) throw const ClaudeHaikuCancelled();
   // In a file: it may hold a provider's key, and a shell (Windows') would
   // mangle it on the command line. Disable commit/PR attribution so auxiliary
@@ -174,7 +192,7 @@ Future<(String, int)> _run(
   }
   final Process process;
   try {
-    process = await Process.start(
+    process = await IsolateProcess.start(
       cli.executable,
       claudeHaikuArguments(
         system,
@@ -207,11 +225,20 @@ Future<(String, int)> _run(
     throw ClaudeHaikuException('Claude Code could not start: ${error.message}');
   }
   started = process;
+  if (process is! IsolateProcess) {
+    trackManagedChildProcess(process.pid);
+  }
   unawaited(
     process.exitCode.then((_) => ClaudeSettingsFile.delete(settingsFile)),
   );
   if (cancelled) {
-    process.kill();
+    unawaited(
+      stopProcessTree(
+        process.pid,
+        exited: process.exitCode.then<void>((_) {}),
+        terminateJob: isolateProcessJobTerminator(process),
+      ),
+    );
     unawaited(process.stdin.close().catchError((Object _) {}));
     unawaited(process.stdout.drain<void>().catchError((Object _) {}));
     unawaited(process.stderr.drain<void>().catchError((Object _) {}));
@@ -231,7 +258,14 @@ Future<(String, int)> _run(
     // Looking at files takes turns.
     Duration(minutes: tools == null ? 2 : 5),
     onTimeout: () {
-      process.kill(ProcessSignal.sigkill);
+      unawaited(
+        stopProcessTree(
+          process.pid,
+          exited: process.exitCode.then<void>((_) {}),
+          force: true,
+          terminateJob: isolateProcessJobTerminator(process),
+        ),
+      );
       throw const ClaudeHaikuException('Claude Code took too long to answer.');
     },
   );

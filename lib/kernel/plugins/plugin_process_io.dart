@@ -4,13 +4,23 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/local.dart'
-    show ClaudeEnvironment, machinePlatform, runCommandOnProcessIsolate;
-import 'package:bao_remote/protocol.dart' show RpcCancelled, RpcPeer;
+    show
+        ClaudeEnvironment,
+        IsolateProcess,
+        WindowsChildJob,
+        isolateProcessJobTerminator,
+        machinePlatform,
+        stopProcessTree,
+        trackManagedChildProcess;
+import 'package:bao_remote/protocol.dart'
+    show RemoteException, RpcCancelled, RpcPeer;
 import 'package:path/path.dart' as p;
 
 import '../../network/network_proxy_io.dart';
+import '../../network/plugin_proxy.dart';
 import '../../platform/child_process_registry.dart';
 import '../../platform/data_dir.dart' show DataDirectory;
+import '../../scheduler/builtin_scheduler.dart';
 import '../../update/version.dart' show appVersionString;
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../agent_kernel.dart';
@@ -86,7 +96,9 @@ class PluginProcess {
     this._onCloseLoopback,
     this._onReadLocalCredentials,
     this._onPromptInput,
-    this._readPromptFormHandler,
+    this._onPromptForm,
+    this.onModelProxy,
+    this.canProvideNetworkProxy,
     this._onMcpCall,
     this._onStoreNote,
     this._onReadStoreChain,
@@ -200,7 +212,11 @@ class PluginProcess {
   final Future<void> Function(String id)? _onCloseLoopback;
   final Future<Map<String, Object?>?> Function()? _onReadLocalCredentials;
   final Future<String?> Function(PluginPromptRequest request)? _onPromptInput;
-  final PluginPromptFormHandler? Function()? _readPromptFormHandler;
+  final Future<Map<String, Object?>?> Function(PluginPromptFormRequest request)?
+  _onPromptForm;
+  final Future<Map<String, Object?>?> Function({required bool prompt})?
+  onModelProxy;
+  final bool Function()? canProvideNetworkProxy;
   final Future<Map<String, Object?>?> Function(
     String server,
     Map<String, Object?> message,
@@ -230,6 +246,7 @@ class PluginProcess {
   Future<void>? _stopping;
   Timer? _idleTimer;
   int _generation = 0;
+  bool _initialized = false;
   int _negotiatedProtocolVersion = 1;
   PluginHostInfo? _activeHostInfo;
 
@@ -238,6 +255,8 @@ class PluginProcess {
   Future<void> _logWrite = Future.value();
 
   bool get isRunning =>
+      _initialized &&
+      _starting == null &&
       _channel != null &&
       _peer != null &&
       !_peer!.isClosed &&
@@ -279,6 +298,9 @@ class PluginProcess {
     if (_stopping case final stopping?) {
       await stopping;
     }
+    if (_starting case final starting?) {
+      return starting;
+    }
     if (isRunning) return;
     final starting = _starting ??= _start().whenComplete(() {
       _starting = null;
@@ -293,6 +315,18 @@ class PluginProcess {
         throw StateError('Plugin "$pluginId" was stopped while starting.');
       }
     }
+
+    final Map<String, Object?> config;
+    final Map<String, String> secrets;
+    try {
+      config = _readConfig?.call() ?? const <String, Object?>{};
+      secrets = _readSecrets == null
+          ? const <String, String>{}
+          : await _readSecrets();
+    } on Object catch (error) {
+      throw StateError('Plugin "$pluginId" failed to initialize: $error');
+    }
+    checkActive();
 
     final PluginTransportChannel channel;
     final PluginHostInfo resolvedHostInfo;
@@ -353,7 +387,11 @@ class PluginProcess {
       checkActive();
       resolvedProxyEnv = await _safeReadEnv(_readProxyEnvironment, const {});
       checkActive();
-      final env = {...baseEnv, ...resolvedProxyEnv};
+      final mergedEnv = {...baseEnv, ...resolvedProxyEnv};
+      final env = {
+        ...mergedEnv,
+        ...BuiltinScheduler.environmentOverlay(baseEnvironment: mergedEnv),
+      };
 
       final args = buildRunnerArgs(
         runtime,
@@ -363,7 +401,7 @@ class PluginProcess {
 
       final Process process;
       try {
-        process = await Process.start(
+        process = await IsolateProcess.start(
           bun,
           args,
           workingDirectory: pluginDir,
@@ -379,9 +417,23 @@ class PluginProcess {
         );
       }
 
+      final childJob = process is IsolateProcess
+          ? null
+          : WindowsChildJob.attach(process.pid);
+      if (process is! IsolateProcess && childJob == null) {
+        trackManagedChildProcess(process.pid);
+      }
       if (_generation != gen) {
         process.stdin.done.ignore();
-        unawaited(_killProcessTree(process.pid));
+        unawaited(
+          stopProcessTree(
+            process.pid,
+            exited: process.exitCode.then<void>((_) {}),
+            force: true,
+            childJob: childJob,
+            terminateJob: isolateProcessJobTerminator(process),
+          ).whenComplete(() => childJob?.close()),
+        );
         throw StateError('Plugin "$pluginId" was stopped while starting.');
       }
       final platform = _safePlatform();
@@ -398,6 +450,7 @@ class PluginProcess {
         process,
         registry: _processRegistry,
         shutdownGrace: shutdownGrace,
+        childJob: childJob,
       );
       unawaited(_processRegistry.add(process.pid));
     }
@@ -453,24 +506,6 @@ class PluginProcess {
     );
 
     try {
-      final config = _readConfig?.call() ?? const <String, Object?>{};
-      final secrets = _readSecrets == null
-          ? const <String, String>{}
-          : await _readSecrets();
-      final canPromptForm = _readPromptFormHandler?.call() != null;
-      if (canPromptForm) {
-        peer.handlers['host/promptForm'] = (params, _) async {
-          final handler = _readPromptFormHandler?.call();
-          if (handler == null) {
-            throw UnsupportedError('Plugin forms are not available.');
-          }
-          if (params is! Map) {
-            throw const FormatException('host/promptForm requires an object.');
-          }
-          final request = PluginPromptFormRequest.fromJson(params);
-          return {'values': await handler(request)};
-        };
-      }
       final result = await peer
           .request('initialize', {
             'protocolVersion': protocolVersion,
@@ -484,9 +519,19 @@ class PluginProcess {
             'secrets': secrets,
             'proxyEnv': resolvedProxyEnv,
             'hostInfo': resolvedHostInfo.toJson(),
-            if (canPromptForm) 'hostCapabilities': const {'promptForm': true},
           })
           .timeout(initializeTimeout);
+
+      if (_generation != gen) {
+        await _terminateChannel(
+          gen,
+          channel,
+          peer,
+          rpcLines,
+          notifySessions: false,
+        );
+        throw StateError('Plugin "$pluginId" was stopped while starting.');
+      }
 
       if (result is Map) {
         if (result['protocolVersion'] case final num ver) {
@@ -497,7 +542,14 @@ class PluginProcess {
           if (parsed.isNotEmpty) _onCapabilities?.call(parsed);
         }
       }
+      _initialized = true;
+      if (channel is _LocalProcessChannel) {
+        // Refresh registry metadata after initialize so the child's isolated
+        // POSIX PGID (set by runner.ts at startup) is captured reliably.
+        unawaited(_processRegistry.add(channel.pid));
+      }
     } on Object catch (error) {
+      if (_generation != gen) rethrow;
       await _terminateChannel(
         gen,
         channel,
@@ -599,6 +651,47 @@ class PluginProcess {
       if (handler == null) return const {'value': null};
       final value = await handler(request);
       return {'value': value};
+    };
+
+    peer.handlers['host/promptForm'] = (params, _) async {
+      if (params is! Map) {
+        throw const FormatException('host/promptForm requires an object.');
+      }
+      final request = PluginPromptFormRequest.fromJson(params);
+      final handler = _onPromptForm;
+      if (handler == null) return const {'values': null};
+      final values = await handler(request);
+      if (values == null) return const {'values': null};
+      return {'values': _sanitizePromptFormValues(request, values)};
+    };
+
+    peer.handlers['host/networkProxy'] = (params, _) async {
+      if (params is! Map) throw const FormatException('Invalid proxy request');
+      return pluginProxy.request(
+        caller: peer,
+        pluginId: pluginId,
+        params: params,
+        allowed: () =>
+            identical(_peer, peer) &&
+            !peer.isClosed &&
+            _remoteLauncher == null &&
+            hostInfo?.isRemote == false &&
+            canProvideNetworkProxy?.call() == true,
+        verify: verifyPluginProxy,
+      );
+    };
+
+    peer.handlers['host/modelProxy'] = (params, _) async {
+      final prompt = params is Map && params['prompt'] == false ? false : true;
+      final handler = onModelProxy;
+      if (handler == null) {
+        throw const RemoteException(
+          'PERMISSION_NOT_DECLARED: Plugin does not declare usesAppModels.',
+          code: -32001,
+        );
+      }
+      final proxy = await handler(prompt: prompt);
+      return {'proxy': proxy};
     };
 
     peer.handlers['host/downloadAsset'] = (params, _) async {
@@ -1188,6 +1281,7 @@ class PluginProcess {
     final rpcLines = _rpcLines;
     if (channel == null || peer == null || rpcLines == null) {
       _generation++;
+      _initialized = false;
       _cancelIdleTimer();
       _live.remove(this);
       final starting = _starting;
@@ -1224,6 +1318,7 @@ class PluginProcess {
     final stderrSub = _stderrSub;
     if (_generation == gen) {
       _generation++;
+      _initialized = false;
       _channel = null;
       _peer = null;
       _rpcLines = null;
@@ -1232,6 +1327,7 @@ class PluginProcess {
     }
     _live.remove(this);
 
+    if (pluginProxy.owns(peer)) pluginProxy.clear();
     if (!peer.isClosed) {
       try {
         await peer.request('shutdown').timeout(shutdownGrace);
@@ -1267,6 +1363,7 @@ class PluginProcess {
     final rpcLines = _rpcLines;
     final stdoutSub = _stdoutSub;
     final stderrSub = _stderrSub;
+    _initialized = false;
     _channel = null;
     _peer = null;
     _rpcLines = null;
@@ -1275,6 +1372,7 @@ class PluginProcess {
     _live.remove(this);
     unawaited(stdoutSub?.cancel());
     unawaited(stderrSub?.cancel());
+    if (pluginProxy.owns(peer)) pluginProxy.clear();
     if (peer != null && !peer.isClosed) peer.close();
     if (rpcLines != null && !rpcLines.isClosed) unawaited(rpcLines.close());
 
@@ -1292,6 +1390,10 @@ class PluginProcess {
     if (idleTtl <= Duration.zero) return;
     _idleTimer = Timer(idleTtl, () {
       if (_sessions.isEmpty && isRunning) {
+        if (pluginProxy.owns(_peer)) {
+          _scheduleIdleTimer();
+          return;
+        }
         unawaited(stop());
       }
     });
@@ -1382,24 +1484,26 @@ class PluginProcess {
     }
   }
 
-  static Future<void> _killProcessTree(
-    int childPid, [
-    ProcessSignal signal = ProcessSignal.sigterm,
-  ]) async {
-    if (!Platform.isWindows) {
-      Process.killPid(childPid, signal);
-      return;
+  static Map<String, Object?> _sanitizePromptFormValues(
+    PluginPromptFormRequest request,
+    Map<String, Object?> raw,
+  ) {
+    final sanitized = <String, Object?>{};
+    for (final field in request.fields) {
+      if (!raw.containsKey(field.key)) continue;
+      final value = raw[field.key];
+      switch (field.type) {
+        case PluginPromptFormFieldType.string:
+          if (value is String) sanitized[field.key] = value;
+        case PluginPromptFormFieldType.number:
+          if (value is num && value.isFinite) sanitized[field.key] = value;
+        case PluginPromptFormFieldType.boolean:
+          if (value is bool) sanitized[field.key] = value;
+        case PluginPromptFormFieldType.enumeration:
+          if (value is String) sanitized[field.key] = value;
+      }
     }
-    try {
-      await runCommandOnProcessIsolate('taskkill', [
-        '/T',
-        '/F',
-        '/PID',
-        '$childPid',
-      ], timeout: const Duration(seconds: 5));
-    } on Object {
-      Process.killPid(childPid);
-    }
+    return sanitized;
   }
 }
 
@@ -1408,16 +1512,25 @@ class _LocalProcessChannel implements PluginTransportChannel {
     this._process, {
     required this._registry,
     required this._shutdownGrace,
+    this.childJob,
   }) {
     _process.stdin.done.ignore();
     unawaited(
-      _process.exitCode.whenComplete(() => _registry.remove(_process.pid)),
+      _process.exitCode.whenComplete(() {
+        final job = childJob;
+        childJob = null;
+        job?.close();
+        unawaited(_registry.remove(_process.pid));
+      }),
     );
   }
 
   final Process _process;
   final ChildProcessRegistry _registry;
   final Duration _shutdownGrace;
+  WindowsChildJob? childJob;
+
+  int get pid => _process.pid;
 
   @override
   late final Stream<String> stdoutLines = _process.stdout
@@ -1443,29 +1556,21 @@ class _LocalProcessChannel implements PluginTransportChannel {
 
   @override
   Future<void> close() async {
-    try {
-      await _process.stdin.close().timeout(const Duration(milliseconds: 500));
-    } on Object {
-      // Stdin may already be closed.
-    }
-    var exited = false;
-    try {
-      await _process.exitCode.timeout(_shutdownGrace);
-      exited = true;
-    } on TimeoutException {
-      exited = false;
-    }
-    if (!exited) {
-      await PluginProcess._killProcessTree(_process.pid, ProcessSignal.sigterm);
-      try {
-        await _process.exitCode.timeout(const Duration(seconds: 1));
-      } on TimeoutException {
-        await PluginProcess._killProcessTree(
-          _process.pid,
-          ProcessSignal.sigkill,
-        );
-      }
-    }
+    final job = childJob;
+    childJob = null;
+    await stopProcessTree(
+      _process.pid,
+      exited: _process.exitCode.then<void>((_) {}),
+      timeout: const Duration(seconds: 1),
+      childJob: job,
+      terminateJob: isolateProcessJobTerminator(_process),
+      gracefulClose: () => _process.stdin
+          .close()
+          .timeout(const Duration(milliseconds: 500))
+          .catchError((Object _) {}),
+      gracefulTimeout: _shutdownGrace,
+    );
+    job?.close();
     await _registry.remove(_process.pid);
   }
 }
@@ -1517,4 +1622,25 @@ Map<String, Object?> _projectStoreEntryForPlugin(
     for (final MapEntry(:key, :value) in entry.entries)
       if (key != 'toolUseResult') key: value,
   };
+}
+
+/// The plugin proves it controls this listener. Never send the proof to a
+/// candidate port or follow redirects to a different service.
+Future<void> verifyPluginProxy(int port, String proof) async {
+  final client = HttpClient()..findProxy = (_) => 'DIRECT';
+  try {
+    await (() async {
+      final request = await client.getUrl(
+        Uri.http('127.0.0.1:$port', '/.well-known/morning-mist-proxy'),
+      );
+      request.followRedirects = false;
+      final response = await request.close();
+      if (response.statusCode != 204 ||
+          response.headers.value('X-Morning-Mist-Proof') != proof) {
+        throw StateError('NETWORK_PROXY_VERIFICATION_FAILED');
+      }
+    })().timeout(const Duration(seconds: 3));
+  } finally {
+    client.close(force: true);
+  }
 }

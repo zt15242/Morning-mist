@@ -24,6 +24,7 @@ import '../theme/thickness_border.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/workspace.dart';
 import 'sidebar.dart' show SidebarIconButton, StatusIndicator, relativeTime;
+import 'thread_tag_view.dart';
 
 /// How long an idle thread completed in this run gets the live-completion boost.
 const sidebarAttentionRecentWindow = Duration(hours: 2);
@@ -110,14 +111,14 @@ class AttentionEntry {
 class AttentionProjectGroup {
   const AttentionProjectGroup({
     required this.project,
-    required this.hasRunning,
+    required this.activity,
     required this.badge,
   });
 
   final Project project;
 
-  /// Whether any candidate conversation in this project is currently running.
-  final bool hasRunning;
+  /// Active agents take priority over background commands in the same chip.
+  final ThreadIndicator? activity;
 
   /// Highest-priority attention dot for this project (`needsInput` > `unread`).
   final ThreadStatus? badge;
@@ -198,7 +199,8 @@ SidebarAttentionSnapshot collectSidebarAttention(
     if (thread.archived ||
         workspace.isHidden(thread.project) ||
         !workspace.listsInSidebar(thread) ||
-        thread.untouched) {
+        thread.untouched ||
+        !workspace.matchesSidebarTagFilter(thread)) {
       continue;
     }
 
@@ -210,8 +212,8 @@ SidebarAttentionSnapshot collectSidebarAttention(
             : 0.0) +
         (thread.diff != null ? _boostPendingDiff : 0.0);
 
-    switch (thread.shownStatus) {
-      case ThreadStatus.needsInput:
+    switch (thread.indicator) {
+      case ThreadIndicator.needsInput:
         final at = thread.needsInputSince ?? thread.updatedAt;
         active.add(
           AttentionEntry(
@@ -223,7 +225,7 @@ SidebarAttentionSnapshot collectSidebarAttention(
             pinned: pinned,
           ),
         );
-      case ThreadStatus.unread:
+      case ThreadIndicator.unread:
         final at = thread.lastCompletedAt ?? thread.updatedAt;
         active.add(
           AttentionEntry(
@@ -235,7 +237,7 @@ SidebarAttentionSnapshot collectSidebarAttention(
             pinned: pinned,
           ),
         );
-      case ThreadStatus.running:
+      case ThreadIndicator.running || ThreadIndicator.command:
         final at = thread.runningSince ?? thread.updatedAt;
         active.add(
           AttentionEntry(
@@ -247,7 +249,7 @@ SidebarAttentionSnapshot collectSidebarAttention(
             pinned: pinned,
           ),
         );
-      case ThreadStatus.idle:
+      case ThreadIndicator.idle:
         final completedAt = thread.lastCompletedAt;
         final isLiveCompleted =
             completedAt != null &&
@@ -279,16 +281,14 @@ SidebarAttentionSnapshot collectSidebarAttention(
   }
 
   passive.sort(_compareEntries);
-  final baseEntries = [
-    ...active,
-    ...passive.take(sidebarAttentionMaxRecent),
-  ]..sort(_compareEntries);
+  final baseEntries = [...active, ...passive.take(sidebarAttentionMaxRecent)]
+    ..sort(_compareEntries);
 
   // Aggregate project groups strictly from the capped attention list so only
   // projects present in the total attention list appear as filter chips,
   // preserving rank order and each project's attention indicators.
   final projectOrder = <String, Project>{};
-  final projectRunning = <String>{};
+  final projectActivity = <String, ThreadIndicator>{};
   final projectBadge = <String, ThreadStatus>{};
   for (final entry in baseEntries) {
     final project = entry.thread.project;
@@ -300,7 +300,12 @@ SidebarAttentionSnapshot collectSidebarAttention(
       case AttentionBucket.unread:
         projectBadge.putIfAbsent(path, () => ThreadStatus.unread);
       case AttentionBucket.running:
-        projectRunning.add(path);
+        final indicator = entry.thread.indicator;
+        if (indicator == ThreadIndicator.running) {
+          projectActivity[path] = ThreadIndicator.running;
+        } else {
+          projectActivity.putIfAbsent(path, () => ThreadIndicator.command);
+        }
       case AttentionBucket.pinned:
       case AttentionBucket.recentCompleted:
         break;
@@ -310,7 +315,7 @@ SidebarAttentionSnapshot collectSidebarAttention(
     for (final MapEntry(key: path, value: project) in projectOrder.entries)
       AttentionProjectGroup(
         project: project,
-        hasRunning: projectRunning.contains(path),
+        activity: projectActivity[path],
         badge: projectBadge[path],
       ),
   ];
@@ -675,12 +680,58 @@ class _AttentionPopoverState extends State<_AttentionPopover> {
 
         final Widget body;
         if (!snapshot.hasAny) {
+          final tagFiltering = widget.workspace.hasSidebarTagFilter;
           body = Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
-            child: Text(
-              l10n.sidebarAttentionEmpty,
-              textAlign: TextAlign.center,
-              style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  tagFiltering
+                      ? l10n.sidebarTagFilterEmpty
+                      : l10n.sidebarAttentionEmpty,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+                ),
+                if (tagFiltering) ...[
+                  const SizedBox(height: 10),
+                  Semantics(
+                    button: true,
+                    label: l10n.sidebarTagFilterClear,
+                    child: HoverBuilder(
+                      cursor: SystemMouseCursors.click,
+                      builder: (context, hovered) => GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: widget.workspace.clearSidebarTagFilter,
+                        child: OpticalControlSurface(
+                          tier: OpticalControlTier.glass,
+                          hovered: hovered,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          fallbackDecoration: BoxDecoration(
+                            color: hovered
+                                ? AppColors.hover
+                                : Colors.transparent,
+                            border: Border.all(color: AppColors.border),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            l10n.sidebarTagFilterClear,
+                            style: TextStyle(
+                              color: hovered
+                                  ? AppColors.text
+                                  : AppColors.textMuted,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
           );
         } else {
@@ -1138,9 +1189,9 @@ class _ProjectFilterChip extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (group.hasRunning) ...[
+                if (group.activity case final activity?) ...[
                   const SizedBox(width: 5),
-                  const StatusIndicator(ThreadStatus.running),
+                  StatusIndicator.from(activity),
                 ],
                 if (badge != null) ...[
                   const SizedBox(width: 5),
@@ -1223,7 +1274,7 @@ class _AttentionRowState extends State<_AttentionRow> {
     AttentionReason.question => l10n.sidebarAttentionQuestion,
     AttentionReason.plan => l10n.sidebarAttentionPlan,
     AttentionReason.unread => l10n.sidebarAttentionNewReply,
-    AttentionReason.running => l10n.sidebarRunning,
+    AttentionReason.running => widget.entry.thread.indicator.label(l10n),
     AttentionReason.completed => null,
   };
 
@@ -1241,7 +1292,9 @@ class _AttentionRowState extends State<_AttentionRow> {
       ThreadStatus.needsInput,
     ),
     AttentionBucket.unread => const StatusIndicator(ThreadStatus.unread),
-    AttentionBucket.running => const StatusIndicator(ThreadStatus.running),
+    AttentionBucket.running => StatusIndicator.from(
+      widget.entry.thread.indicator,
+    ),
     AttentionBucket.pinned => Icon(
       Icons.push_pin,
       size: 11,
@@ -1269,6 +1322,7 @@ class _AttentionRowState extends State<_AttentionRow> {
     final reasonColor = _reasonColor();
     final diff = thread.diff;
     final leading = _leadingIndicator();
+    final tags = widget.workspace.tagsOf(thread);
     final emphasized = entry.isActive || entry.pinned;
     final showInlinePin = entry.pinned && entry.isActive;
     final canPin =
@@ -1302,6 +1356,7 @@ class _AttentionRowState extends State<_AttentionRow> {
                 child: Row(
                   children: [
                     if (leading != null) ...[leading, const SizedBox(width: 6)],
+                    if (tags.isNotEmpty) ThreadTagStrip(tags: tags),
                     Expanded(
                       child: Text(
                         thread.localizedTitle(l10n),

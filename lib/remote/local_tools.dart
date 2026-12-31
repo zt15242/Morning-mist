@@ -3,7 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/local.dart'
-    show ClaudeEnvironment, runCommandOnProcessIsolate;
+    show
+        ClaudeEnvironment,
+        IsolateProcess,
+        isolateProcessJobTerminator,
+        stopProcessTree,
+        trackManagedChildProcess;
 import 'package:path/path.dart' as p;
 
 import '../ide/file_service_io.dart';
@@ -17,14 +22,14 @@ import 'remote_location.dart';
 import 'remote_services.dart';
 import 'ssh_host.dart';
 
-/// The tools an agent on an SSH host has for the user's own computer, this
-/// machine: running a command here (`local_run`, the user asked first
-/// unless their approvals are full access), copying files here and there (`local_push`, `local_pull`) and
-/// forwarding ports either way (`port_forward`), over the host's
-/// connection. Only an agent of an SSH project is offered them, and only
-/// while the user lets that host act on this machine
-/// ([RemoteHostSettings.localAccess], on until turned off in Settings →
-/// SSH Servers). Turned off, its agents are told where to turn it on.
+/// The tools an agent on a remote host (SSH or peer link) has for the user's
+/// own computer, this machine: running a command here (`local_run`, the user
+/// asked first unless their approvals are full access), copying files here and
+/// there (`local_push`, `local_pull`) and forwarding ports either way
+/// (`port_forward`), over the host's connection. Only an agent of a remote
+/// project (not WSL) is offered them, and only while the user lets that host
+/// act on this machine ([RemoteHostSettings.localAccess], on until turned off
+/// in Settings). Turned off, its agents are told where to turn it on.
 abstract final class LocalTools {
   static const run = 'local_run';
   static const push = 'local_push';
@@ -85,6 +90,13 @@ abstract final class LocalTools {
     ClaudeSdkTools.instructFor(feature, instructions);
   }
 
+  static String _transportPhrase(String host) =>
+      RemoteLocation.isPeer(host) ? 'over peer link' : 'over SSH';
+
+  static String _settingsLocation(String host) => RemoteLocation.isPeer(host)
+      ? 'Settings → Peers'
+      : 'Settings → SSH Servers';
+
   /// What an agent working in [cwd] is told of the tools, where it is
   /// offered them; where its host's user turned them off, where to turn
   /// them on.
@@ -92,14 +104,15 @@ abstract final class LocalTools {
     final host = RemoteLocation.hostOf(cwd);
     if (host == null || RemoteLocation.isWsl(host)) return null;
     final name = RemoteLocation.hostName(host);
+    final transport = _transportPhrase(host);
     if (!_settings.localAccess(host)) {
-      return 'The project lives on $name over SSH; the user sits at their own '
+      return 'The project lives on $name $transport; the user sits at their own '
           'computer ($thisSystem), not on $name. They have turned off '
           'acting on their computer for $name: asked to run '
           'something or copy files there, tell them they can turn it on '
-          'in BaoCode\'s Settings → SSH Servers.';
+          'in BaoCode\'s ${_settingsLocation(host)}.';
     }
-    return 'The project lives on $name (${_hostSystem(host)}) over SSH; the '
+    return 'The project lives on $name (${_hostSystem(host)}) $transport; the '
         'user sits at their own computer ($thisSystem), not on $name. '
         'The tools below act on the user\'s computer ($thisSystem) — NOT on '
         '$name: $run runs a command on it (the user may be asked '
@@ -135,7 +148,7 @@ abstract final class LocalTools {
     name: run,
     description:
         'Runs a shell command on the user\'s own computer ($thisSystem), '
-        'not on the SSH host you work on: '
+        'not on the remote host you work on: '
         '${Platform.isWindows ? 'in Windows PowerShell' : 'in their login shell'}. '
         'The user may be asked to approve it first. Returns its exit code '
         'and output (stdout, then stderr; the end of it where long).',
@@ -243,7 +256,7 @@ abstract final class LocalTools {
         : await ClaudeEnvironment.of();
     final Process process;
     if (Platform.isWindows) {
-      process = await Process.start(
+      process = await IsolateProcess.start(
         windowsPowerShell,
         [
           '-NoProfile',
@@ -258,12 +271,15 @@ abstract final class LocalTools {
       );
     } else {
       final shell = environment['SHELL'] ?? '/bin/sh';
-      process = await Process.start(
+      process = await IsolateProcess.start(
         File(shell).existsSync() ? shell : '/bin/sh',
         ['-c', command],
         workingDirectory: cwd,
         environment: environment,
       );
+    }
+    if (process is! IsolateProcess) {
+      trackManagedChildProcess(process.pid);
     }
     unawaited(process.stdin.close().catchError((Object _) {}));
     final stdout = process.stdout
@@ -301,17 +317,14 @@ abstract final class LocalTools {
   }
 
   static void _killTree(Process process) {
-    if (Platform.isWindows) {
-      unawaited(
-        runCommandOnProcessIsolate(
-          'taskkill',
-          ['/pid', '${process.pid}', '/T', '/F'],
-          timeout: const Duration(seconds: 5),
-        ).then((_) {}, onError: (Object _) {}),
-      );
-    } else {
-      process.kill(ProcessSignal.sigkill);
-    }
+    unawaited(
+      stopProcessTree(
+        process.pid,
+        exited: process.exitCode.then<void>((_) {}),
+        force: true,
+        terminateJob: isolateProcessJobTerminator(process),
+      ),
+    );
   }
 
   // --- local_push, local_pull -----------------------------------------------
@@ -320,7 +333,7 @@ abstract final class LocalTools {
     name: push,
     description:
         'Copies a file or folder of the user\'s own computer ($thisSystem) '
-        'to the SSH host you work on. A folder is copied with all in it.',
+        'to the remote host you work on. A folder is copied with all in it.',
     inputSchema: const {
       'type': 'object',
       'properties': {
@@ -378,7 +391,7 @@ abstract final class LocalTools {
   static ClaudeSdkTool _pullTool() => ClaudeSdkTool(
     name: pull,
     description:
-        'Copies a file or folder of the SSH host you work on to the user\'s '
+        'Copies a file or folder of the remote host you work on to the user\'s '
         'own computer ($thisSystem): into their Downloads folder unless '
         'told where. A folder is copied with all in it.',
     inputSchema: const {
@@ -460,7 +473,7 @@ abstract final class LocalTools {
   static ClaudeSdkTool _forwardTool() => ClaudeSdkTool(
     name: forward,
     description:
-        'Forwards a port between the SSH host you work on and the user\'s '
+        'Forwards a port between the remote host you work on and the user\'s '
         'own computer, lists the forwards, or stops one. remote_to_local: a '
         'server listening on the host\'s loopback opened on the user\'s '
         'computer (on the same port where free, else another: the answer '

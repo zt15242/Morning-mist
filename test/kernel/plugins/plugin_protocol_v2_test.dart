@@ -738,6 +738,17 @@ void main() {
           onSetSecret: (key, value) async => secrets[key] = value,
           onDeleteSecret: (key) async => secrets.remove(key),
           onPromptInput: (req) async => 'typed:${req.title.fallback}',
+          onPromptForm: (req) async {
+            if (req.title.fallback == 'Cancel') return null;
+            return {
+              'modelId': 'gpt-4o',
+              'apiKey': 'sk-never-logged-secret',
+              'maxTokens': 8192,
+              'supportsTools': true,
+              'protocol': 'openai-chat',
+              'extra': 'should-be-dropped',
+            };
+          },
           onDownloadAsset: (req) async => (path: req.destPath, size: 42),
           onForwardLoopback: (port) async => (localPort: port + 1, id: 'l1'),
           onCloseLoopback: (id) async => closedLoopbacks.add(id),
@@ -848,6 +859,121 @@ void main() {
               as Map)['value'],
           'typed:Code',
         );
+        final formRes =
+            ((await channel.callHost('host/promptForm', {
+                      'title': {'en': 'Add Model', 'zh': '添加模型'},
+                      'fields': [
+                        {
+                          'key': 'modelId',
+                          'type': 'string',
+                          'label': 'Model ID',
+                          'required': true,
+                        },
+                        {
+                          'key': 'apiKey',
+                          'type': 'string',
+                          'label': 'API Key',
+                          'secret': true,
+                        },
+                        {
+                          'key': 'maxTokens',
+                          'type': 'number',
+                          'label': 'Max Tokens',
+                          'min': 1,
+                          'max': 200000,
+                          'integer': true,
+                        },
+                        {
+                          'key': 'supportsTools',
+                          'type': 'boolean',
+                          'label': 'Tool Call',
+                          'defaultValue': true,
+                        },
+                        {
+                          'key': 'protocol',
+                          'type': 'enum',
+                          'label': 'Protocol',
+                          'options': [
+                            {'value': 'openai-chat', 'label': 'OpenAI Chat'},
+                            {'value': 'anthropic', 'label': 'Anthropic'},
+                          ],
+                        },
+                      ],
+                    }))['result']
+                    as Map)['values']
+                as Map;
+        expect(formRes, {
+          'modelId': 'gpt-4o',
+          'apiKey': 'sk-never-logged-secret',
+          'maxTokens': 8192,
+          'supportsTools': true,
+          'protocol': 'openai-chat',
+        });
+        expect(formRes.containsKey('extra'), isFalse);
+        expect(
+          process.recentLogs.join('\n'),
+          isNot(contains('sk-never-logged-secret')),
+        );
+        expect(
+          ((await channel.callHost('host/promptForm', {
+                'title': 'Cancel',
+                'fields': [
+                  {'key': 'a', 'type': 'string', 'label': 'A'},
+                ],
+              }))['result']
+              as Map)['values'],
+          isNull,
+        );
+        for (final invalidPayload in [
+          {'title': 'Empty', 'fields': <Object>[]},
+          {
+            'title': 'Proto',
+            'fields': [
+              {'key': '__proto__', 'type': 'string', 'label': 'Bad'},
+            ],
+          },
+          {
+            'title': 'Ctor',
+            'fields': [
+              {'key': 'constructor', 'type': 'string', 'label': 'Bad'},
+            ],
+          },
+          {
+            'title': 'Dup',
+            'fields': [
+              {'key': 'x', 'type': 'string', 'label': 'X1'},
+              {'key': 'x', 'type': 'boolean', 'label': 'X2'},
+            ],
+          },
+          {
+            'title': 'BadType',
+            'fields': [
+              {'key': 'x', 'type': 'date', 'label': 'X'},
+            ],
+          },
+          {
+            'title': 'EmptyEnum',
+            'fields': [
+              {'key': 'e', 'type': 'enum', 'label': 'E', 'options': <Object>[]},
+            ],
+          },
+          {
+            'title': 'BadRange',
+            'fields': [
+              {'key': 'n', 'type': 'number', 'label': 'N', 'min': 10, 'max': 1},
+            ],
+          },
+        ]) {
+          final errRes = await channel.callHost(
+            'host/promptForm',
+            invalidPayload,
+          );
+          expect(
+            errRes['error'],
+            isNotNull,
+            reason: 'Expected error for $invalidPayload',
+          );
+        }
         expect(
           ((await channel.callHost('host/downloadAsset', {
                 'url': 'https://example.com/a.tgz',
@@ -936,131 +1062,6 @@ void main() {
         expect(storeNotes[1].$2, 'rewindTo');
       },
     );
-  });
-
-  group('PluginProcess promptForm', () {
-    for (final available in [true, false]) {
-      test(
-        'advertises and serves forms only with a handler ($available)',
-        () async {
-          late _MockChannel channel;
-          Map<String, Object?>? initParams;
-          final requests = <PluginPromptFormRequest>[];
-          var inputCalls = 0;
-          final process = PluginProcess(
-            pluginId: 'prompt-form',
-            pluginDir: temp.path,
-            entryPath: 'src/index.ts',
-            pluginDataDir: p.join(temp.path, 'data'),
-            logsDir: p.join(temp.path, 'logs'),
-            channelFactory: (_) async {
-              channel = _MockChannel(
-                onFrame: (ch, msg) {
-                  if (msg case {'id': final id?, 'method': 'initialize'}) {
-                    initParams = msg['params'] as Map<String, Object?>;
-                    ch.sendResult(id, {'protocolVersion': 2});
-                  } else if (msg case {'id': final id?, 'method': 'shutdown'}) {
-                    ch.sendResult(id, {'ok': true});
-                  }
-                },
-              );
-              return channel;
-            },
-            readPromptFormHandler: () => available
-                ? (request) async {
-                    requests.add(request);
-                    return requests.length == 1
-                        ? {'mode': 'api', 'account': 'dev', 'token': 'typed'}
-                        : null;
-                  }
-                : null,
-            onPromptInput: (request) async {
-              inputCalls++;
-              return 'typed:${request.title.fallback}';
-            },
-          );
-          addTearDown(process.stop);
-
-          await process.ensureStarted();
-          expect(
-            initParams?['hostCapabilities'],
-            available ? {'promptForm': true} : null,
-          );
-
-          const form = {
-            'title': 'Connect',
-            'message': 'Enter details',
-            'submitLabel': 'Save',
-            'fields': [
-              {
-                'key': 'mode',
-                'label': 'Mode',
-                'type': 'select',
-                'defaultValue': 'api',
-                'options': [
-                  {'value': 'api', 'label': 'API'},
-                  {'value': 'other', 'label': 'Other'},
-                ],
-              },
-              {'key': 'account', 'label': 'Account', 'defaultValue': 'dev'},
-              {
-                'key': 'token',
-                'label': 'Token',
-                'placeholder': 'Enter token',
-                'required': true,
-                'secret': true,
-                'showWhen': [
-                  {
-                    'key': 'mode',
-                    'anyOf': ['api'],
-                  },
-                  {
-                    'key': 'account',
-                    'anyOf': ['dev', 'staging'],
-                  },
-                ],
-              },
-            ],
-          };
-          final response = await channel.callHost('host/promptForm', form);
-          if (available) {
-            expect(response['result'], {
-              'values': {'mode': 'api', 'account': 'dev', 'token': 'typed'},
-            });
-            final request = requests.single;
-            expect(request.title.fallback, 'Connect');
-            expect(request.message?.fallback, 'Enter details');
-            expect(request.submitLabel?.fallback, 'Save');
-            final mode = request.fields.first;
-            expect(mode.type, PluginPromptFormFieldType.select);
-            expect(mode.defaultValue, 'api');
-            expect(mode.options.map((o) => (o.value, o.label.fallback)), [
-              ('api', 'API'),
-              ('other', 'Other'),
-            ]);
-            final token = request.fields.last;
-            expect(token.type, PluginPromptFormFieldType.text);
-            expect(token.placeholder?.fallback, 'Enter token');
-            expect(token.required, isTrue);
-            expect(token.secret, isTrue);
-            expect(token.showWhen.map((c) => c.key), ['mode', 'account']);
-            expect(token.showWhen.last.anyOf, ['dev', 'staging']);
-
-            final cancelled = await channel.callHost('host/promptForm', form);
-            expect(cancelled['result'], {'values': null});
-          } else {
-            expect(response['error'], isNotNull);
-            expect(requests, isEmpty);
-          }
-          expect(inputCalls, 0);
-          final input = await channel.callHost('host/promptInput', {
-            'title': 'Code',
-          });
-          expect(input['result'], {'value': 'typed:Code'});
-          expect(inputCalls, 1);
-        },
-      );
-    }
   });
 
   group('PluginClaudeTransport v2', () {
@@ -1720,7 +1721,14 @@ void main() {
         'uuid': 'u1',
         'message': {'role': 'user', 'content': 'run checks'},
       });
-      await Future<void>.delayed(const Duration(milliseconds: 40));
+      // Desktop MCP registration may complete after the first event-loop turns.
+      for (
+        var i = 0;
+        i < 200 && !emitted.any((m) => m['type'] == 'assistant');
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
       expect(process1Starts, 1);
       expect(process1.activeInstances, 1);
 

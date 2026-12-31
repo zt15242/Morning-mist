@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.23.10+64
+version: 1.23.11+65
 
 environment:
   sdk: ^3.13.4
@@ -25,12 +25,14 @@ environment:
 # pub.dev yet): see each one's HANDOFF.md.
 workspace:
   - packages/bao_agent
+  - packages/bao_asr
   - packages/bao_conpty
   - packages/bao_editor
   - packages/bao_exthost
   - packages/bao_iroh
   - packages/bao_link
   - packages/bao_markdown
+  - packages/bao_proto
   - packages/bao_pty
   - packages/bao_remote
   - packages/bao_sampler
@@ -49,10 +51,14 @@ dependencies:
     path: packages/bao_agent
   bao_exthost:
     path: packages/bao_exthost
+  bao_asr:
+    path: packages/bao_asr
   bao_editor:
     path: packages/bao_editor
   bao_link:
     path: packages/bao_link
+  bao_proto:
+    path: packages/bao_proto
   bao_pty:
     path: packages/bao_pty
   bao_remote:
@@ -139,6 +145,8 @@ flutter:
     # Models' and their makers' logos, in one color (lib/icons/brand_logos.dart;
     # each says where it is from).
     - assets/model_icons/
+    # Full-color editor and system tool icons (lib/icons/editor_icons.dart).
+    - assets/editor_icons/
     # Antigravity's own logo, in its colors (antigravity.google's
     # assets/image/antigravity-logo.png; lib/models/model_icons.dart).
     - assets/provider_logos/

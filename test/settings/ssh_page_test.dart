@@ -10,6 +10,8 @@ import 'package:baocode/remote/remote_host_settings.dart';
 import 'package:baocode/remote/remote_skills.dart';
 import 'package:baocode/remote/ssh_host.dart';
 import 'package:baocode/remote/ssh_passwords.dart';
+import 'package:baocode/remote/ssh_server_form.dart';
+import 'package:baocode/settings/pages/settings_widgets.dart';
 import 'package:baocode/settings/pages/ssh_page.dart';
 import 'package:baocode/settings/user_settings.dart';
 import 'package:baocode/workspace/preference_store.dart';
@@ -64,7 +66,7 @@ void main() {
   });
 
   Future<void> pumpPage(WidgetTester tester) async {
-    tester.view.physicalSize = const Size(1000, 1000);
+    tester.view.physicalSize = const Size(1000, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -84,8 +86,9 @@ void main() {
   testWidgets('the servers as saved; ~/.ssh/config\'s apart, not edited '
       'here', (tester) async {
     await pumpPage(tester);
-    // Each host is named again under whether it may act on this machine.
-    expect(find.text('Production'), findsNWidgets(2));
+    // Each host is named under servers/config, remote Claude Code models, and
+    // whether it may act on this machine.
+    expect(find.text('Production'), findsNWidgets(3));
     expect(
       find.text(
         'Not connected · deploy@10.0.0.5 · Password · through bastion · '
@@ -96,8 +99,8 @@ void main() {
     expect(find.text('Not connected · As typed'), findsOneWidget);
     expect(find.text('Hosts of ~/.ssh/config'), findsOneWidget);
     // bastion is ~/.ssh/config's: listed there alone, with no Edit.
-    expect(find.text('bastion'), findsNWidgets(2));
-    expect(find.text('gpu'), findsNWidgets(2));
+    expect(find.text('bastion'), findsNWidgets(3));
+    expect(find.text('gpu'), findsNWidgets(3));
     expect(find.text('Edit…'), findsNWidgets(2));
   });
 
@@ -318,7 +321,7 @@ void main() {
       await secrets.read(SshPasswords.serverId('root@new.example')),
       'hunter2',
     );
-    expect(find.text('root@new.example'), findsNWidgets(2));
+    expect(find.text('root@new.example'), findsNWidgets(3));
   });
 
   testWidgets('removed, once asked: its password with it', (tester) async {
@@ -412,5 +415,175 @@ void main() {
       RemoteSkillsSetting.enabled(userSettings[RemoteSkillsSetting.settingKey]),
       isTrue,
     );
+  });
+
+  testWidgets(
+    'remote Claude Code models group renders per host, persists independently '
+    'in RemoteHostSettings, and hints when a host uses built-in core',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppLocalizations.delegate],
+          home: Scaffold(
+            body: SshSettingsPage(
+              workspace: workspace,
+              configHosts: () async => ['bastion', 'gpu'],
+              channelBuild: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final groupFinder = find.byWidgetPredicate(
+        (widget) =>
+            widget is SettingsGroup &&
+            widget.title == 'Show Remote Claude Code Models',
+      );
+      expect(groupFinder, findsOneWidget);
+      expect(
+        find.descendant(of: groupFinder, matching: find.text('Production')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: groupFinder, matching: find.text('me@typed')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: groupFinder, matching: find.text('bastion')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: groupFinder, matching: find.text('gpu')),
+        findsOneWidget,
+      );
+
+      // Only `prod` uses built-in core, so only its row shows the hint.
+      final prodRow = tester.widget<SettingsSwitchRow>(
+        find.descendant(
+          of: groupFinder,
+          matching: find.byWidgetPredicate(
+            (w) => w is SettingsSwitchRow && w.label == 'Production',
+          ),
+        ),
+      );
+      final gpuRow = tester.widget<SettingsSwitchRow>(
+        find.descendant(
+          of: groupFinder,
+          matching: find.byWidgetPredicate(
+            (w) => w is SettingsSwitchRow && w.label == 'gpu',
+          ),
+        ),
+      );
+      expect(
+        prodRow.description,
+        'Uses the built-in core, which already hides the server’s own Claude '
+        'Code models.',
+      );
+      expect(gpuRow.description, isNull);
+      expect(settings.showClaudeModels('gpu'), isTrue);
+      expect(settings.showClaudeModels('bastion'), isTrue);
+
+      // Toggle `gpu` off without touching `bastion`, `prod`, or localAccess.
+      await tester.tap(
+        find.descendant(of: groupFinder, matching: find.text('gpu')),
+      );
+      await tester.pump();
+      expect(settings.showClaudeModels('gpu'), isFalse);
+      expect(settings.showClaudeModels('bastion'), isTrue);
+      expect(settings.showClaudeModels('prod'), isTrue);
+      expect(settings.localAccess('gpu'), isTrue);
+
+      // Persisted to remote-hosts.json.
+      final reloaded = RemoteHostSettings(
+        file: p.join(dir.path, 'remote-hosts.json'),
+      );
+      expect(reloaded.showClaudeModels('gpu'), isFalse);
+      expect(reloaded.showClaudeModels('bastion'), isTrue);
+
+      // Toggle `gpu` back on.
+      await tester.tap(
+        find.descendant(of: groupFinder, matching: find.text('gpu')),
+      );
+      await tester.pump();
+      expect(settings.showClaudeModels('gpu'), isTrue);
+    },
+  );
+
+  testWidgets('editing a server persists its showClaudeModels choice to '
+      'RemoteHostSettings', (tester) async {
+    await pumpPage(tester);
+    await tester.tap(find.text('Edit…').first);
+    await tester.pumpAndSettle();
+    // `prod` starts on built-in core -> toggle is hidden until core changes.
+    final formSwitch = find.descendant(
+      of: find.byType(SshServerForm),
+      matching: find.byType(SettingsSwitch),
+    );
+    expect(formSwitch, findsNothing);
+    await tester.tap(find.text('Automatic').last);
+    await tester.pump();
+    expect(formSwitch, findsOneWidget);
+    await tester.tap(formSwitch);
+    await tester.pump();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(workspace.sshServers['prod']!.core, SshCore.auto);
+    expect(settings.showClaudeModels('prod'), isFalse);
+    expect(settings.showClaudeModels('gpu'), isTrue);
+  });
+
+  testWidgets('remote Claude Code models group is hidden in channel builds '
+      'and when no hosts exist', (tester) async {
+    final userSettings = UserSettings(p.join(dir.path, 'settings.json'));
+    addTearDown(userSettings.dispose);
+    await tester.runAsync(() => userSettings.load());
+
+    tester.view.physicalSize = const Size(1000, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: const [AppLocalizations.delegate],
+        home: Scaffold(
+          body: SshSettingsPage(
+            workspace: workspace,
+            settings: userSettings,
+            configHosts: () async => ['bastion'],
+            channelBuild: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Share Local User Skills'), findsOneWidget);
+    expect(find.text('Show Remote Claude Code Models'), findsNothing);
+    expect(
+      find.text('Allow Remote Agents to Act on This Computer'),
+      findsOneWidget,
+    );
+
+    // Non-channel build with no hosts also omits the per-host models group.
+    final emptyWorkspace = Workspace(preferences: MemoryPreferenceStore());
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: const [AppLocalizations.delegate],
+        home: Scaffold(
+          body: SshSettingsPage(
+            key: const ValueKey('empty'),
+            workspace: emptyWorkspace,
+            settings: userSettings,
+            configHosts: () async => const [],
+            channelBuild: false,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Show Remote Claude Code Models'), findsNothing);
   });
 }

@@ -3,7 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/local.dart'
-    show WatchChange, stopProcessTree, watchRecursively;
+    show
+        IsolateProcess,
+        WatchChange,
+        WindowsChildJob,
+        isolateProcessJobTerminator,
+        stopProcessTree,
+        trackManagedChildProcess,
+        watchRecursively;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -17,18 +24,28 @@ import 'lsp_workspace_resolver.dart';
 class _IoLspProcess implements LspProcess {
   _IoLspProcess(this._process) {
     LspProcesses._live.add(this);
+    if (_process is! IsolateProcess) {
+      _childJob = WindowsChildJob.attach(_process.pid);
+      if (_childJob == null) {
+        trackManagedChildProcess(_process.pid);
+      }
+    }
     // Writes to a server that died fail here, not as uncaught errors.
     _process.stdin.done.then<void>((_) {}, onError: (Object _) {});
     unawaited(LspProcesses.registry.add(_process.pid));
     unawaited(
       _process.exitCode.then((_) {
         LspProcesses._live.remove(this);
+        final job = _childJob;
+        _childJob = null;
+        job?.close();
         unawaited(LspProcesses.registry.remove(_process.pid));
       }),
     );
   }
 
   final Process _process;
+  WindowsChildJob? _childJob;
   bool _stopRequested = false;
   bool _stdinClosed = false;
   Future<void>? _closeStdinFuture;
@@ -71,6 +88,8 @@ class _IoLspProcess implements LspProcess {
   @override
   void kill({bool force = false}) {
     _stopRequested = true;
+    final childJob = _childJob;
+    _childJob = null;
     // Signal the process tree before closing stdin so EOF-triggered self-exit
     // cannot race ahead of descendant discovery or SIGTERM delivery.
     unawaited(
@@ -79,19 +98,29 @@ class _IoLspProcess implements LspProcess {
         exited: _process.exitCode.then<void>((_) {}),
         timeout: const Duration(milliseconds: 1500),
         force: force,
+        childJob: childJob,
+        terminateJob: isolateProcessJobTerminator(_process),
         onSignaled: () => unawaited(closeStdin()),
-      ).whenComplete(closeStdin),
+      ).whenComplete(() {
+        childJob?.close();
+        unawaited(closeStdin());
+      }),
     );
   }
 
   Future<void> _stop(Duration timeout) async {
     _stopRequested = true;
+    final childJob = _childJob;
+    _childJob = null;
     await stopProcessTree(
       _process.pid,
       exited: _process.exitCode.then<void>((_) {}),
       timeout: timeout,
+      childJob: childJob,
+      terminateJob: isolateProcessJobTerminator(_process),
       onSignaled: () => unawaited(closeStdin()),
     );
+    childJob?.close();
     await closeStdin();
   }
 }
@@ -119,7 +148,7 @@ abstract final class LspProcesses {
     };
     final executable = launch.executable;
     try {
-      final process = await Process.start(
+      final process = await IsolateProcess.start(
         executable,
         launch.arguments,
         workingDirectory: launch.workingDirectory,

@@ -6,6 +6,7 @@ enum IdeSideView {
   explorer,
   search,
   sourceControl,
+  todoTree,
   debug,
   extensions,
   contributed,

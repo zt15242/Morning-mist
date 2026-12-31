@@ -226,6 +226,60 @@ class LinkPathCounts {
   Map<String, int> toJson() => {..._counts};
 }
 
+/// Web-safe summary of one peer's persisted Mesh policy shown in Settings.
+class MeshPeerPolicyEntry {
+  const MeshPeerPolicyEntry({
+    required this.peerId,
+    required this.revoked,
+    required this.capabilities,
+  });
+
+  final String peerId;
+  final bool revoked;
+  final List<String> capabilities;
+}
+
+/// Web-safe bridge exposing `DesktopV3Runtime` Mesh pairing, permission
+/// management, and graceful shutdown to `LinkHost` and Settings without
+/// importing `dart:io`.
+abstract interface class MeshSettingsBridge implements Listenable {
+  /// Currently generated 8-char formatted Crockford pairing code, if any.
+  String? get activePairingCode;
+
+  /// Connected v3 Mesh peer count.
+  int get connectedMeshPeerCount;
+
+  /// Snapshot of known peer policies for display and one-click revocation.
+  List<MeshPeerPolicyEntry> get meshPolicyEntries;
+
+  /// Generates a fresh 8-char Crockford Base32 pairing code.
+  Future<String?> generatePairingCode();
+
+  /// Clears the displayed pairing short code.
+  void clearPairingCode();
+
+  /// Immediately revokes [peerId] across workspace, remote broker, and mesh.
+  Future<void> revokeMeshPeer(String peerId);
+
+  /// Whether [peerId] currently has an active Protocol v3 Mesh connection.
+  bool isPeerConnected(String peerId);
+
+  /// Latest known transport path / RTT for a connected Protocol v3 [peerId],
+  /// or `null` if not connected or not yet reported.
+  LinkPath? peerPathOf(String peerId);
+
+  /// Whether [peerId] is currently connected over Protocol v3 in the
+  /// foreground (not marked `away`).
+  bool isPeerInForeground(String peerId);
+
+  /// Restores/grants standard paired-phone capabilities for [peerId] after a
+  /// fresh pairing or re-pairing flow completes.
+  void authorizePairedPhone(String peerId);
+
+  /// Graceful shutdown hook invoked before application exit.
+  Future<void> shutdown();
+}
+
 /// The desktop's end of the link with its phones: on the network as its
 /// key (iroh: phones reach it directly when they can, through a relay when
 /// not), pairs new ones by QR code, and gives each one paired a
@@ -246,17 +300,25 @@ class LinkHost extends ChangeNotifier {
     this.quota,
     this.filesOf = hostFilesOf,
     this.reachHost = reachProjectHost,
+    this.autoRelays,
     this.pathSettle = const Duration(seconds: 15),
     this.mobileAccountRequest,
     this.relayFailover = const Duration(seconds: 5),
     this.relayRecheck = const Duration(minutes: 2),
     this.relayHeal = const Duration(seconds: 30),
+    this.wakeCheckInterval = const Duration(seconds: 15),
+    this.wakeJumpThreshold = const Duration(seconds: 45),
+    DateTime Function()? clock,
   }) : platform = platform ?? LinkPlatform.current(),
        screenHost = screenHost ?? ScreenHostService(),
-       _ownsScreenHost = screenHost == null {
+       _ownsScreenHost = screenHost == null,
+       _clock = clock ?? DateTime.now {
     this.screenHost.addListener(_onScreenHostChanged);
     if (this.platform case final LinkBranchUpdates updates) {
       updates.onBranchUpdated = _onBranchUpdated;
+    }
+    if (this.platform case final LinkProxyUpdates updates) {
+      updates.onProxyChanged = _onProxyChanged;
     }
   }
 
@@ -284,6 +346,13 @@ class LinkHost extends ChangeNotifier {
   /// Sub2API's authenticated mobile-account proxy, absent outside a signed-in
   /// Sub2API channel build.
   final MobileAccountRequest? mobileAccountRequest;
+  /// Optional override supplying ordered relays in [LinkRelayMode.auto]
+  /// (for example from a signed `RelayDirectoryClient` with
+  /// `last_good_home_relay` promoted first).
+  List<String> Function()? autoRelays;
+
+  /// Optional desktop v3 / Mesh runtime bridge exposed to Settings UI.
+  MeshSettingsBridge? meshSettings;
 
   /// None on the web: the link is not there.
   final LinkPlatform? platform;
@@ -320,6 +389,18 @@ class LinkHost extends ChangeNotifier {
   /// pinned relay to fail over to) before probing and rebinding a wedged
   /// endpoint (e.g. after sleep/wake or VPN/TUN changes).
   final Duration relayHeal;
+
+  /// How often the wall clock is checked for sleep/wake jumps.
+  final Duration wakeCheckInterval;
+
+  /// Minimum wall-clock jump between wake ticks treated as a system wake.
+  final Duration wakeJumpThreshold;
+
+  final DateTime Function() _clock;
+  Timer? _wakeTimer;
+  DateTime? _lastWakeTick;
+  bool _rebindingForProxy = false;
+  bool _proxyRebindPending = false;
 
   bool get supported => platform != null;
 
@@ -381,11 +462,15 @@ class LinkHost extends ChangeNotifier {
   /// [_recheck] is for the relay kept to being out of reach.
   bool _recheckDown = false;
   bool _rechecking = false;
+  bool _recheckPending = false;
+  int _recheckGen = 0;
 
   /// Self-healing timer for auto mode or single-relay pinned mode when the
   /// endpoint loses its relay connection while the relay itself is reachable.
   Timer? _healTimer;
   bool _healing = false;
+  bool _healPending = false;
+  int _healGen = 0;
   int _healStep = 0;
 
   int _linkPort = defaultLinkPort;
@@ -430,7 +515,10 @@ class LinkHost extends ChangeNotifier {
   /// The relays kept to; while [relayMode] is pinned, those listed, in
   /// order.
   List<String> get relays => switch (_relayMode) {
-    LinkRelayMode.auto => linkRelays(),
+    LinkRelayMode.auto => switch (autoRelays?.call()) {
+      final list? when list.isNotEmpty => list,
+      _ => linkRelays(),
+    },
     LinkRelayMode.pinned =>
       _pinnedRelays.isEmpty ? [defaultLinkRelays.first] : _pinnedRelays,
     LinkRelayMode.direct => const [],
@@ -472,15 +560,20 @@ class LinkHost extends ChangeNotifier {
 
   final List<_Connection> _connections = [];
 
-  /// Whether the phone [id] is connected now.
+  /// Whether the phone [id] is connected now (via v2 or v3).
   bool isConnected(String id) =>
-      _connections.any((connection) => connection.phone?.id == id);
+      _connections.any((connection) => connection.phone?.id == id) ||
+      (meshSettings?.isPeerConnected(id) ?? false);
 
-  /// The path to the phone [id], while it is connected.
-  LinkPath? pathOf(String id) => _connections
-      .where((connection) => connection.phone?.id == id)
-      .lastOrNull
-      ?.path;
+  /// The path to the phone [id], while it is connected (via v2 or v3).
+  LinkPath? pathOf(String id) {
+    final v2Path = _connections
+        .where((connection) => connection.phone?.id == id)
+        .lastOrNull
+        ?.path;
+    if (v2Path != null && v2Path.kind != LinkPathKind.none) return v2Path;
+    return meshSettings?.peerPathOf(id) ?? v2Path;
+  }
 
   PairingOffer? _offer;
 
@@ -647,6 +740,7 @@ class LinkHost extends ChangeNotifier {
     final json = _toJson();
     return _saving = _saving.then(
       (_) => platform.write(json).catchError((Object error) {
+        appEvent('link', 'save mobile.json failed: $error');
         debugPrint('mobile.json not kept: $error');
       }),
     );
@@ -809,9 +903,10 @@ class LinkHost extends ChangeNotifier {
     for (final phone in _phones.values)
       if (phone.push case final push?
           when !_connections.any(
-            (connection) =>
-                connection.phone?.id == phone.id && !connection.away,
-          ))
+                (connection) =>
+                    connection.phone?.id == phone.id && !connection.away,
+              ) &&
+              !(meshSettings?.isPeerInForeground(phone.id) ?? false))
         push,
   ];
 
@@ -923,6 +1018,104 @@ class LinkHost extends ChangeNotifier {
     for (final connection in _connections) {
       connection.bridge?.refreshState();
     }
+  }
+
+  void _onProxyChanged() {
+    if (_disposed || !_enabled) return;
+    if (_rebindingForProxy) {
+      _proxyRebindPending = true;
+      return;
+    }
+    if (_status != LinkHostStatus.listening &&
+        _status != LinkHostStatus.failed) {
+      return;
+    }
+    _rebindingForProxy = true;
+    unawaited(() async {
+      try {
+        do {
+          _proxyRebindPending = false;
+          appEvent('link', 'proxy route changed; rebinding endpoint');
+          await _stop();
+          if (_enabled && !_disposed) await _start();
+        } while (_proxyRebindPending &&
+            _enabled &&
+            !_disposed &&
+            (_status == LinkHostStatus.listening ||
+                _status == LinkHostStatus.failed));
+      } finally {
+        _proxyRebindPending = false;
+        _rebindingForProxy = false;
+      }
+    }());
+  }
+
+  void _startWakeMonitor() {
+    _cancelWakeMonitor();
+    if (wakeCheckInterval <= Duration.zero) return;
+    _lastWakeTick = _clock();
+    _wakeTimer = Timer.periodic(wakeCheckInterval, (_) => _checkWakeJump());
+  }
+
+  void _cancelWakeMonitor() {
+    _wakeTimer?.cancel();
+    _wakeTimer = null;
+    _lastWakeTick = null;
+  }
+
+  void _checkWakeJump() {
+    final now = _clock();
+    final last = _lastWakeTick;
+    _lastWakeTick = now;
+    if (_disposed || !_enabled || _status != LinkHostStatus.listening) return;
+    if (last == null) return;
+    final gap = now.difference(last);
+    if (gap >= wakeJumpThreshold) {
+      appEvent(
+        'link',
+        'clock jump detected (${gap.inSeconds}s); refreshing network',
+      );
+      notifyNetworkChanged();
+    }
+  }
+
+  /// Notifies the active node that network routes or power state changed so
+  /// relays and paths refresh immediately instead of waiting for backoff.
+  void notifyNetworkChanged() {
+    final node = _node;
+    if (node == null || _disposed || !_enabled) return;
+    _healStep = 0;
+    node.networkChanged();
+    if (node case final LinkForceNetworkChange force) {
+      unawaited(
+        force.forceNetworkChange().catchError((Object error) {
+          appEvent('link', 'forceNetworkChange failed: $error');
+        }),
+      );
+    }
+    if (_status != LinkHostStatus.listening ||
+        _relayMode == LinkRelayMode.direct ||
+        _info?.online == true ||
+        _info?.denied != null) {
+      return;
+    }
+    if (activeRelay != null && relays.length >= 2) {
+      _cancelRecheck();
+      if (_rechecking) {
+        _recheckPending = true;
+        _recheckGen++;
+        return;
+      }
+      unawaited(_fallBack());
+      return;
+    }
+    _cancelHeal();
+    if (_healing) {
+      _healPending = true;
+      _healGen++;
+      return;
+    }
+    unawaited(_healRelay());
   }
 
   Future<void> setRelayMode(LinkRelayMode mode) async {
@@ -1086,7 +1279,8 @@ class LinkHost extends ChangeNotifier {
         _disposed ||
         !_enabled ||
         _status != LinkHostStatus.listening ||
-        _relayMode == LinkRelayMode.direct) {
+        _relayMode == LinkRelayMode.direct ||
+        _info?.denied != null) {
       return;
     }
     if (_info?.online == true) {
@@ -1095,7 +1289,9 @@ class LinkHost extends ChangeNotifier {
     }
     final list = relays;
     if (list.isEmpty) return;
+    final gen = _healGen;
     _healing = true;
+    var shouldReschedule = false;
     try {
       var reachable = false;
       for (final url in list) {
@@ -1103,11 +1299,14 @@ class LinkHost extends ChangeNotifier {
           reachable = true;
           break;
         }
+        if (gen != _healGen) break;
       }
+      if (gen != _healGen) return;
       if (_disposed ||
           !_enabled ||
           _status != LinkHostStatus.listening ||
-          _info?.online == true) {
+          _info?.online == true ||
+          _info?.denied != null) {
         return;
       }
       _healStep = (_healStep + 1).clamp(0, 2);
@@ -1118,10 +1317,24 @@ class LinkHost extends ChangeNotifier {
         if (_enabled && !_disposed) await _start();
         return;
       }
+      shouldReschedule = true;
     } finally {
       _healing = false;
+      if (_healPending) {
+        _healPending = false;
+        final rerun =
+            !_disposed &&
+            _enabled &&
+            _status == LinkHostStatus.listening &&
+            _relayMode != LinkRelayMode.direct &&
+            _info?.online != true &&
+            _info?.denied == null &&
+            (activeRelay == null || relays.length < 2);
+        if (rerun) unawaited(_healRelay());
+      } else if (shouldReschedule) {
+        _scheduleHeal();
+      }
     }
-    _scheduleHeal();
   }
 
   /// [relay], the one kept to, cannot be kept to now.
@@ -1151,12 +1364,18 @@ class LinkHost extends ChangeNotifier {
     if (platform == null || relay == null || _rechecking) return;
     final down = _down(relay);
     final list = relays;
+    final gen = _recheckGen;
     _rechecking = true;
+    var reran = false;
     try {
       for (var i = 0; i < list.length; i++) {
         if (i == _active || (!down && i > _active)) continue;
         if (_turnedAway.contains(list[i])) continue;
-        if (!await platform.probeRelay(list[i])) continue;
+        if (!await platform.probeRelay(list[i])) {
+          if (gen != _recheckGen) return;
+          continue;
+        }
+        if (gen != _recheckGen) return;
         // The settings, or the link, changed meanwhile.
         if (!listEquals(list, relays) ||
             activeRelay != relay ||
@@ -1174,7 +1393,20 @@ class LinkHost extends ChangeNotifier {
       }
     } finally {
       _rechecking = false;
+      if (_recheckPending) {
+        _recheckPending = false;
+        reran =
+            !_disposed &&
+            _enabled &&
+            _status == LinkHostStatus.listening &&
+            activeRelay != null &&
+            relays.length >= 2 &&
+            _info?.online != true &&
+            _info?.denied == null;
+        if (reran) unawaited(_fallBack());
+      }
     }
+    if (reran) return;
     // Still where it was: looked at again later.
     if (activeRelay == relay &&
         _status == LinkHostStatus.listening &&
@@ -1225,6 +1457,7 @@ class LinkHost extends ChangeNotifier {
         notifyListeners();
       });
       _status = LinkHostStatus.listening;
+      _startWakeMonitor();
     } on Object catch (error) {
       _status = LinkHostStatus.failed;
       _error = '$error';
@@ -1237,7 +1470,12 @@ class LinkHost extends ChangeNotifier {
     final node = _node;
     _node = null;
     _cancelRecheck();
+    _recheckPending = false;
+    _recheckGen++;
     _cancelHeal();
+    _healPending = false;
+    _healGen++;
+    _cancelWakeMonitor();
     await _accepting?.cancel();
     _accepting = null;
     await _watching?.cancel();
@@ -1298,6 +1536,64 @@ class LinkHost extends ChangeNotifier {
     final lanCount = lan.length.clamp(0, limit - reservedPublic);
     final publicCount = (limit - lanCount).clamp(0, publicAddrs.length);
     return [...lan.take(lanCount), ...publicAddrs.take(publicCount)];
+  }
+
+  /// Current desktop [DeviceInfo] matching what v2 `LinkHost` advertises.
+  DeviceInfo get deviceInfo => _deviceInfo();
+
+  /// Cached Git branch for [project] when hosted locally.
+  String? branchOfProject(Project project) =>
+      project.host == null ? platform?.branchOf(project.root) : null;
+
+  /// Whether paired phone [peerId] has an active push token registered.
+  bool hasPushTokenFor(String peerId) =>
+      _phones[peerId.toLowerCase()]?.push != null;
+
+  /// Display name (falling back to OS/system) for paired phone [peerId].
+  String? phoneNameOf(String peerId) {
+    final phone = _phones[peerId.toLowerCase()];
+    if (phone == null) return null;
+    return phone.name.isNotEmpty ? phone.name : phone.system;
+  }
+
+  /// Updates the APNs push registration for paired phone [peerId]
+  /// ([LinkMethods.push]). Returns `true` if the phone is paired.
+  bool updatePhonePush(String peerId, Map<String, Object?> params) {
+    final phone = _phones[peerId.toLowerCase()];
+    if (phone == null) return false;
+    _setPush(phone, params);
+    return true;
+  }
+
+  /// Records a fresh `lastSeen` timestamp for paired phone [peerId] (e.g.
+  /// when a Protocol v3 session disconnects).
+  void touchPhoneLastSeen(String peerId) {
+    final normalized = peerId.toLowerCase();
+    final phone = _phones[normalized];
+    if (phone == null) return;
+    _phones[normalized] = phone.copyWith(lastSeen: DateTime.now());
+    unawaited(_save());
+    notifyListeners();
+  }
+
+  /// Removes paired phone [peerId] in response to a remote [LinkMethods.unpair]
+  /// RPC over Protocol v3 (closes any active v2 connections and stops remote
+  /// screen without synchronously tearing down the caller's v3 reply stream).
+  bool removePhoneFromRemoteUnpair(String peerId) {
+    final normalized = peerId.toLowerCase();
+    if (_phones.remove(normalized) == null) return false;
+    unawaited(screenHost.stopForPeer(normalized));
+    for (final connection in [..._connections]) {
+      if (connection.phone?.id == normalized) {
+        connection.revoked = true;
+        connection.peer.onChannel = null;
+        unawaited(connection.peer.close());
+      }
+    }
+    unawaited(_save());
+    _syncPush();
+    notifyListeners();
+    return true;
   }
 
   DeviceInfo _deviceInfo() =>
@@ -1505,6 +1801,9 @@ class LinkHost extends ChangeNotifier {
         unawaited(_notifyUnpairedAndClose(connection.peer));
       }
     }
+    if (meshSettings case final mesh?) {
+      unawaited(mesh.revokeMeshPeer(phone.id));
+    }
     unawaited(_save());
     _syncPush();
     notifyListeners();
@@ -1523,6 +1822,19 @@ class LinkHost extends ChangeNotifier {
 
   // --- Phones -----------------------------------------------------------------
 
+  /// Accepts a legacy `baocode/link/2` connection forwarded by a dual-ALPN
+  /// `MeshNode` sharing this host's underlying `IrohLinkNode`.
+  void acceptLegacyConnection(LinkConnection connection) {
+    if (_disposed || !_enabled) {
+      connection.close();
+      return;
+    }
+    unawaited(_accept(connection));
+  }
+
+  /// Active underlying network node, if currently bound.
+  LinkNode? get activeNode => _node;
+
   Future<void> _accept(LinkConnection link) async {
     final key = keyOfDeviceId(link.remote);
     if (key == null) {
@@ -1535,7 +1847,7 @@ class LinkHost extends ChangeNotifier {
     } on Object {
       return;
     }
-    final connection = _Connection(peer, key);
+    final connection = _Connection(peer, key, link);
     connection.authTimer = Timer(authTimeout, () {
       if (_disposed ||
           connection.bridge != null ||
@@ -1579,6 +1891,9 @@ class LinkHost extends ChangeNotifier {
       throw const LinkRemoteException(LinkErrors.unpaired, 'Not paired');
     }
     if (connection.bridge case final bridge?) {
+      if (method == LinkMethods.ping) {
+        return linkPingReply();
+      }
       if (method == LinkMethods.push) {
         if (connection.phone case final phone?) _setPush(phone, params);
         return null;
@@ -1593,6 +1908,9 @@ class LinkHost extends ChangeNotifier {
         if (connection.phone case final phone?) {
           unawaited(screenHost.stopForPeer(phone.id));
           _phones.remove(phone.id);
+          if (meshSettings case final mesh?) {
+            unawaited(mesh.revokeMeshPeer(phone.id));
+          }
           unawaited(_save());
           _syncPush();
           notifyListeners();
@@ -1746,6 +2064,7 @@ class LinkHost extends ChangeNotifier {
     _offer = null;
     _expiry?.cancel();
     _justPaired = phone;
+    meshSettings?.authorizePairedPhone(phone.id);
     unawaited(_save());
     _connect(connection, phone, acks: pending.acks);
     return {'device': _deviceInfo().toJson()};
@@ -1761,6 +2080,9 @@ class LinkHost extends ChangeNotifier {
       if (other != connection && other.phone?.id == phone.id) {
         unawaited(other.peer.close());
       }
+    }
+    if (connection.link case final LinkConnectionHoldOpen holdOpen) {
+      holdOpen.setHoldOpen(true);
     }
     connection.peer.onChannel = (method, params, channel) {
       if (connection.revoked) {
@@ -1906,6 +2228,10 @@ class LinkHost extends ChangeNotifier {
     if (platform case final LinkBranchUpdates updates) {
       updates.onBranchUpdated = null;
     }
+    if (platform case final LinkProxyUpdates updates) {
+      updates.onProxyChanged = null;
+    }
+    _cancelWakeMonitor();
     _expiry?.cancel();
     _syncPush();
     unawaited(_stop());
@@ -1918,9 +2244,10 @@ class LinkHost extends ChangeNotifier {
 }
 
 class _Connection {
-  _Connection(this.peer, this.key) : id = deviceIdOf(key);
+  _Connection(this.peer, this.key, this.link) : id = deviceIdOf(key);
 
   final LinkPeer peer;
+  final LinkConnection link;
 
   /// The phone's key, and its id from it.
   final Uint8List key;

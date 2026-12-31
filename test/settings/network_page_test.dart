@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:baocode/network/network_proxy.dart';
+import 'package:baocode/network/plugin_proxy.dart';
 import 'package:baocode/settings/pages/network_page.dart';
 import 'package:baocode/settings/pages/network_test_view.dart';
 import 'package:baocode/settings/pages/settings_dropdown.dart';
@@ -81,6 +82,41 @@ void main() {
     await tester.tap(find.text(label).last);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('disconnect plugin proxy without changing saved settings', (
+    tester,
+  ) async {
+    await show(tester);
+    pluginProxy.consent = (_, _, _, _) async => true;
+    addTearDown(() {
+      pluginProxy.clear();
+      pluginProxy.consent = null;
+    });
+    await pluginProxy.request(
+      caller: Object(),
+      pluginId: 'sample',
+      params: {
+        'action': 'activate',
+        'nodeId': 'test-node',
+        'port': 8123,
+        'proof': 'a' * 64,
+        'expiresAt': DateTime.now()
+            .toUtc()
+            .add(const Duration(minutes: 1))
+            .toIso8601String(),
+      },
+      allowed: () => true,
+      verify: (_, _) async {},
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('sample · test-node'), findsOneWidget);
+    await tester.tap(find.text('Disconnect'));
+    await tester.pumpAndSettle();
+    expect(pluginProxy.route, isNull);
+    expect(find.text('sample · test-node'), findsNothing);
+    expect(settings[ProxyMode.settingKey], isNull);
+    expect(settings[ProxyMode.urlKey], isNull);
+  });
 
   testWidgets('follows the system proxy, and says which it is', (tester) async {
     await show(tester);
