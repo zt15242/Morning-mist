@@ -22,8 +22,8 @@ import '../l10n/l10n.dart';
 import '../models/model_welcome.dart';
 import '../orchestrator/orchestrator_board.dart'
     show OrchestratorLiveStatus, orchestratorCoordinatorName;
-import '../orchestrator/ui/orchestrator_board_dock.dart';
 import '../orchestrator/ui/orchestrator_coordinator_blocked_banner.dart';
+import '../orchestrator/ui/orchestrator_running_bar.dart';
 import '../bash_exe/bao_bash.dart';
 import '../bash_exe/bao_bash_view.dart' show BaoBashHint;
 import '../remote/remote_location.dart';
@@ -123,6 +123,7 @@ class ChatScreen extends StatefulWidget {
     this.fileLinks,
     this.followPlan,
     this.onOpenTerminalTask,
+    this.onOpenOrchestrator,
     this.colorizeCode,
     this.colorizeCodeBlock,
     this.codeSyntax,
@@ -138,6 +139,10 @@ class ChatScreen extends StatefulWidget {
     this.onForkBefore,
     this.asideAt,
     this.back,
+    this.backTitle,
+    this.secondaryConversation,
+    this.secondaryConversationKey,
+    this.animateSecondaryExit = true,
   });
 
   final String title;
@@ -268,6 +273,9 @@ class ChatScreen extends StatefulWidget {
 
   final ValueChanged<KernelTask>? onOpenTerminalTask;
 
+  /// Opens (or toggles) the right side panel on the Orchestrator board section.
+  final VoidCallback? onOpenOrchestrator;
+
   /// Colors the code the agent cites.
   final CodeColorizer? colorizeCode;
 
@@ -327,6 +335,27 @@ class ChatScreen extends StatefulWidget {
   /// Over the conversation, as over a subagent's: the way back to the one
   /// it was asked beside, [label] that one's title. None for most.
   final ({String label, VoidCallback onBack})? back;
+
+  /// Optional trailing title shown beside [back] in [SubagentHeader], e.g.
+  /// the worker name when this conversation is hosted as a second-level view
+  /// inside its coordinator card.
+  final String? backTitle;
+
+  /// Optional second-level conversation overlaid inside this screen's body
+  /// (under its card header, leaving the outer card chrome and side panel
+  /// untouched while keeping this conversation mounted underneath).
+  final Widget? secondaryConversation;
+
+  /// Stable identity key for [secondaryConversation] so switching directly
+  /// between two secondary conversations replaces the inner layer cleanly
+  /// without flashing the underlying primary conversation.
+  final Object? secondaryConversationKey;
+
+  /// Whether dismissing [secondaryConversation] may keep the previous widget
+  /// mounted while sliding out. Set to `false` when the leaving conversation
+  /// was disposed, deleted, or moved into another pane so it unmounts
+  /// immediately without touching disposed sessions or colliding on keys.
+  final bool animateSecondaryExit;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -513,6 +542,7 @@ class _ChatScreenState extends State<ChatScreen>
   /// The mouse's back button: out of a subagent shown, or out of the
   /// conversation asked beside another ([ChatScreen.back]).
   bool _mouseBack() {
+    if (widget.secondaryConversation != null) return false;
     if (_agentShown != null) {
       _back();
       return true;
@@ -526,6 +556,7 @@ class _ChatScreenState extends State<ChatScreen>
 
   /// The mouse's forward button: into the subagent gone back from.
   bool _mouseForward() {
+    if (widget.secondaryConversation != null) return false;
     final left = _leftAgents;
     final shown = _agentShown?.feed.path ?? const <String>[];
     if (left == null || left.length <= shown.length) return false;
@@ -713,26 +744,29 @@ class _ChatScreenState extends State<ChatScreen>
   };
 
   @override
-  Map<String, VoidCallback> get chatCommands => {
-    ChatCommandIds.focusInput: _focusInput,
-    ChatCommandIds.focusList: _focusList,
-    ChatCommandIds.find: _findIn,
-    if (_session.isStreaming || _session.hasRunningOrchestratorMembers)
-      ChatCommandIds.cancel: () => unawaited(stopTurn(context, _session)),
-    if (_session.pendingInteraction is ApprovalRequest) ...{
-      ChatCommandIds.acceptTool: () =>
-          _answer(const ApprovalAnswer(ApprovalDecision.allowOnce)),
-      ChatCommandIds.skipTool: () =>
-          _answer(const ApprovalAnswer(ApprovalDecision.deny)),
-    },
-    ChatCommandIds.toggleContextPanel: _toggleContextPanel,
-    if (_renames)
-      ChatCommandIds.renameAgent: () => setState(() => _renaming = true),
-    if (_agentShown != null)
-      ChatCommandIds.closeSubagent: _back
-    else if (widget.back case final back?)
-      ChatCommandIds.closeSubagent: back.onBack,
-  };
+  Map<String, VoidCallback> get chatCommands {
+    if (widget.secondaryConversation != null) return const {};
+    return {
+      ChatCommandIds.focusInput: _focusInput,
+      ChatCommandIds.focusList: _focusList,
+      ChatCommandIds.find: _findIn,
+      if (_session.isStreaming || _session.hasRunningOrchestratorMembers)
+        ChatCommandIds.cancel: () => unawaited(stopTurn(context, _session)),
+      if (_session.pendingInteraction is ApprovalRequest) ...{
+        ChatCommandIds.acceptTool: () =>
+            _answer(const ApprovalAnswer(ApprovalDecision.allowOnce)),
+        ChatCommandIds.skipTool: () =>
+            _answer(const ApprovalAnswer(ApprovalDecision.deny)),
+      },
+      ChatCommandIds.toggleContextPanel: _toggleContextPanel,
+      if (_renames)
+        ChatCommandIds.renameAgent: () => setState(() => _renaming = true),
+      if (_agentShown != null)
+        ChatCommandIds.closeSubagent: _back
+      else if (widget.back case final back?)
+        ChatCommandIds.closeSubagent: back.onBack,
+    };
+  }
 
   /// The session's title, renamed in place by a double click; its
   /// [ChatScreen.subtitle] after it, or [ChatScreen.titleTabs] instead.
@@ -975,6 +1009,22 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
+  Future<void> _stopHanded(
+    SessionLinkActions actions,
+    HandedConversation conversation,
+  ) async {
+    final target = actions.openSessionOf(conversation.id);
+    if (target != null &&
+        !target.isDisposed &&
+        (target.runningOrchestratorMemberCount > 0 ||
+            (target.stopEndsBackgroundTasks &&
+                (target.tasks?.isNotEmpty ?? false)))) {
+      if (!await confirmStopTurn(context, target)) return;
+      if (!mounted) return;
+    }
+    actions.stop(conversation.id);
+  }
+
   /// The strip over the composer, with the conversations this one handed
   /// work to as they stand (see [SessionLinks]).
   Widget _activityStrip() {
@@ -1015,6 +1065,10 @@ class _ChatScreenState extends State<ChatScreen>
       onOpenHanded: sessionLinks == null
           ? null
           : (conversation) => sessionLinks.open(conversation.id),
+      onStopHanded: sessionActions == null
+          ? null
+          : (conversation) =>
+                unawaited(_stopHanded(sessionActions, conversation)),
       onArchiveHanded: sessionActions == null
           ? null
           : (conversation) => sessionActions.archive(conversation.id),
@@ -1574,6 +1628,19 @@ class _ChatScreenState extends State<ChatScreen>
   Widget _buildScaffold() {
     final island = widget.island;
     final conversation = _buildConversation();
+    final primaryBody = Column(children: conversation);
+    final secondary = widget.secondaryConversation;
+    final secondaryWrapped = secondary == null
+        ? null
+        : island != null
+        ? IslandSurface(color: island, footer: 0, child: secondary)
+        : secondary;
+    final contentBody = _SecondaryConversationHost(
+      primary: primaryBody,
+      secondary: secondaryWrapped,
+      secondaryKey: widget.secondaryConversationKey,
+      animateExit: widget.animateSecondaryExit,
+    );
     final footer = _footer;
     final titled = _titled;
     final showTopBar =
@@ -1588,18 +1655,18 @@ class _ChatScreenState extends State<ChatScreen>
         if (showTopBar) _buildTitleBar(title: island == null),
         // Its card even with no row under it (the terminal's then).
         if (island == null && footer == 0)
-          ...conversation
+          Expanded(child: contentBody)
         else ...[
           Expanded(
             child: island == null
-                ? Column(children: conversation)
+                ? contentBody
                 : Island(
                     color: island,
                     borderColor: widget.islandBorder,
                     child: Column(
                       children: [
                         if (titled) _buildCardHeader(),
-                        ...conversation,
+                        Expanded(child: contentBody),
                       ],
                     ),
                   ),
@@ -1640,7 +1707,7 @@ class _ChatScreenState extends State<ChatScreen>
   /// where the row has more after it (the IDE's status bar's items).
   Widget _buildFoot() {
     final below = _agentShown == null ? widget.below : null;
-    final meter = _agentShown == null
+    final meter = _agentShown == null && widget.secondaryConversation == null
         ? ListenableBuilder(
             listenable: _session,
             builder: (context, _) => switch (_session.context) {
@@ -1989,13 +2056,14 @@ class _ChatScreenState extends State<ChatScreen>
   Widget _withBack(Widget history) {
     final back = widget.back;
     if (back == null) return history;
+    final backTitle = widget.backTitle;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         ValueListenableBuilder(
           valueListenable: _backMinimapRoom,
           builder: (context, room, _) => SubagentHeader(
-            trail: const [],
+            trail: backTitle == null ? const [] : [backTitle],
             backText: back.label,
             onBack: (_) => back.onBack(),
             maxContentWidth: _maxContentWidth,
@@ -2067,12 +2135,12 @@ class _ChatScreenState extends State<ChatScreen>
           listenable: _session.draft,
           builder: (context, _) => _SoftSlot(child: _buildReplySuggestions()),
         ),
-        // Right beneath suggestions and above all cards: Orchestrator board dock
-        // and the agent's live todo plan.
-        OrchestratorBoardDock(
-          key: ValueKey(('orchestrator-board-dock', _session)),
+        // Right beneath suggestions and above all cards: minimalist running-state
+        // Orchestrator pill (clicking opens the right side panel) and live todo.
+        OrchestratorRunningBar(
+          key: ValueKey(('orchestrator-running-bar', _session)),
           runtime: _session.orchestratorOrNull,
-          stateKey: _session,
+          onTap: widget.onOpenOrchestrator,
         ),
         TodoDock(
           key: ObjectKey(_session),
@@ -2964,6 +3032,132 @@ class _LargePasteOffloadFormatter extends TextInputFormatter {
     return TextEditingValue(
       text: replaced,
       selection: TextSelection.collapsed(offset: prefix + note.length),
+    );
+  }
+}
+
+/// Hosts an optional second-level conversation over a conversation's primary
+/// body inside its card without ever unmounting [primary], so toggling into
+/// and out of a child conversation slides smoothly via [ConversationLayer]
+/// while preserving scroll position, draft state, and surrounding panels.
+class _SecondaryConversationHost extends StatefulWidget {
+  const _SecondaryConversationHost({
+    required this.primary,
+    this.secondary,
+    this.secondaryKey,
+    this.animateExit = true,
+  });
+
+  final Widget primary;
+  final Widget? secondary;
+  final Object? secondaryKey;
+  final bool animateExit;
+
+  @override
+  State<_SecondaryConversationHost> createState() =>
+      _SecondaryConversationHostState();
+}
+
+class _SecondaryConversationHostState extends State<_SecondaryConversationHost>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: ConversationLayer.duration,
+    value: widget.secondary == null ? 0 : 1,
+  );
+  late final CurvedAnimation _animation = ConversationLayer.curve(_controller);
+
+  Widget? _leaving;
+  Object? _leavingKey;
+
+  @override
+  void didUpdateWidget(_SecondaryConversationHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final had = oldWidget.secondary != null;
+    final has = widget.secondary != null;
+    if (!had && has) {
+      final reopeningSame =
+          _leaving != null && _leavingKey == widget.secondaryKey;
+      _leaving = null;
+      _leavingKey = null;
+      if (reopeningSame) {
+        unawaited(_controller.forward());
+      } else {
+        unawaited(_controller.forward(from: 0));
+      }
+    } else if (had && !has) {
+      if (!widget.animateExit) {
+        _controller
+          ..stop()
+          ..value = 0;
+        _leaving = null;
+        _leavingKey = null;
+        return;
+      }
+      _leaving = oldWidget.secondary;
+      _leavingKey = oldWidget.secondaryKey;
+      unawaited(
+        _controller.reverse().whenComplete(() {
+          if (mounted && widget.secondary == null) {
+            setState(() {
+              _leaving = null;
+              _leavingKey = null;
+            });
+          }
+        }),
+      );
+    } else if (!has && !widget.animateExit && _leaving != null) {
+      _controller
+        ..stop()
+        ..value = 0;
+      _leaving = null;
+      _leavingKey = null;
+    } else if (had && has && oldWidget.secondaryKey != widget.secondaryKey) {
+      _leaving = null;
+      _leavingKey = null;
+      if (_controller.value < 1) {
+        unawaited(_controller.forward());
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _animation.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final over = widget.secondary ?? _leaving;
+    final overKey = widget.secondary != null
+        ? widget.secondaryKey
+        : _leavingKey;
+    return Stack(
+      fit: StackFit.expand,
+      clipBehavior: over != null ? Clip.hardEdge : Clip.none,
+      children: [
+        ConversationLayer(
+          entrance: kAlwaysCompleteAnimation,
+          cover: over == null ? null : _animation,
+          interactive: widget.secondary == null,
+          child: ExcludeFocus(
+            excluding: widget.secondary != null,
+            child: widget.primary,
+          ),
+        ),
+        if (over != null)
+          ConversationLayer(
+            key: overKey == null ? null : ValueKey(overKey),
+            entrance: _animation,
+            interactive: widget.secondary != null,
+            child: ExcludeFocus(
+              excluding: widget.secondary == null,
+              child: over,
+            ),
+          ),
+      ],
     );
   }
 }

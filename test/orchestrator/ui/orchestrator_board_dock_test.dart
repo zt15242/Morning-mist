@@ -1,21 +1,35 @@
 import 'dart:async';
 
 import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/chat/panels/panel_card.dart' show DockBar;
 import 'package:baocode/chat/session_links.dart';
 import 'package:baocode/chat/widgets/agent_message_block.dart'
     show ChatKernelAvatar;
+import 'package:baocode/chat/widgets/edge_fade_mask.dart';
 import 'package:baocode/chat/widgets/pixel_loader.dart';
+import 'package:baocode/chat/widgets/scroll_edge_fade.dart';
+import 'package:baocode/chat/widgets/shimmer_text.dart';
+import 'package:baocode/icons/brand_logos.dart' show BrandLogo, ClaudeColorLogo;
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
+import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
-import 'package:baocode/orchestrator/ui/orchestrator_board_dock.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_board_feed.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_graph_view.dart';
+import 'package:baocode/orchestrator/ui/orchestrator_running_bar.dart';
+import 'package:baocode/orchestrator/ui/orchestrator_side_panel.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/theme_optical_widgets.dart'
-    show OpticalControlSurface, OpticalRunningBorder;
+    show OpticalControlSurface, OpticalControlTier, OpticalRunningBorder;
+import 'package:baocode/theme/thickness_border.dart'
+    show ThicknessBorderDecoration;
+import 'package:baocode/theme/workbench_theme.dart'
+    show ThemeSettingDefaults, WorkbenchThemeService;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -47,14 +61,13 @@ class _TestHostDelegate extends NoopOrchestratorHostDelegate {
   _TestHostDelegate({
     Map<String, OrchestratorLiveProbe>? probes,
     this.coordinatorDefaultsValue,
-    this.coordinatorWorking = false,
   }) : _mutableProbes = Map<String, OrchestratorLiveProbe>.of(
          probes ?? const {},
        );
 
   final Map<String, OrchestratorLiveProbe> _mutableProbes;
   ({String agentId, String modelId, String effort})? coordinatorDefaultsValue;
-  bool coordinatorWorking;
+  bool coordinatorWorking = false;
   OrchestratorRuntime? _runtime;
   int stopAllCalls = 0;
   final List<String> pausedMembers = [];
@@ -181,6 +194,48 @@ class _TestHostDelegate extends NoopOrchestratorHostDelegate {
   }
 }
 
+class _StubPluginManager extends KernelPluginManager {
+  _StubPluginManager({
+    this.installedPlugins = const [],
+    this.customEndpoints = const {},
+  });
+
+  final List<InstalledPluginRecord> installedPlugins;
+  final Map<
+    String,
+    ({String label, Widget Function(double size, Color color)? iconBuilder})
+  >
+  customEndpoints;
+
+  @override
+  List<InstalledPluginRecord> get installed => installedPlugins;
+
+  @override
+  ({String label, Widget Function(double size, Color color)? iconBuilder})?
+  endpointOf(String id) => customEndpoints[id] ?? super.endpointOf(id);
+
+  @override
+  List<CatalogEntry> get catalog => const [];
+
+  @override
+  Map<String, PluginCliProbe> get cliProbes => const {};
+
+  @override
+  bool get initialized => true;
+
+  @override
+  BunRuntime get bun => BunRuntime.instance;
+
+  @override
+  String? installDirOf(String id) => null;
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
 class _MinimalKernel implements AgentKernel {
   final StreamController<KernelEvent> _events = StreamController.broadcast();
 
@@ -218,7 +273,7 @@ class _MinimalKernel implements AgentKernel {
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   Future<void> get stopped => Future.value();
@@ -229,23 +284,50 @@ class _MinimalKernel implements AgentKernel {
   }
 }
 
-Widget _wrapDock({
+Widget _wrapPanel({
   required Widget child,
   SessionLinkHost? linkHost,
   double width = 620,
   double height = 540,
+  Locale? locale,
 }) {
-  Widget body = Align(
-    alignment: Alignment.bottomCenter,
-    child: SizedBox(width: width, child: child),
-  );
+  Widget body = SizedBox(width: width, height: height, child: child);
   if (linkHost != null) {
     body = SessionLinks(host: linkHost, child: body);
   }
   return MaterialApp(
     theme: buildAppTheme(),
-    home: Scaffold(
-      body: SizedBox(width: width, height: height, child: body),
+    locale: locale,
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: Scaffold(body: body),
+  );
+}
+
+Widget _wrapBar({
+  required Widget child,
+  double width = 620,
+  double height = 120,
+  Locale locale = const Locale('zh'),
+  double textScale = 1.0,
+}) {
+  return MaterialApp(
+    theme: buildAppTheme(),
+    locale: locale,
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: MediaQuery(
+      data: MediaQueryData(textScaler: TextScaler.linear(textScale)),
+      child: Scaffold(
+        body: Align(
+          alignment: Alignment.bottomCenter,
+          child: SizedBox(
+            width: width,
+            height: height,
+            child: Align(alignment: Alignment.bottomCenter, child: child),
+          ),
+        ),
+      ),
     ),
   );
 }
@@ -282,86 +364,855 @@ void main() {
     OrchestratorRuntimeRegistry.clear();
   });
 
-  group('OrchestratorBoardDock visibility & open-state persistence', () {
-    testWidgets('hidden when runtime is null or empty; appears on spawn/post', (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        _wrapDock(child: const OrchestratorBoardDock(runtime: null)),
-      );
+  group('OrchestratorRunningBar visibility, kernel icons, overflow & themes', () {
+    test('resolveOrchestratorAgentKernelId strictly resolves agent/kernel id and never returns model brands', () {
       expect(
-        find.byKey(const ValueKey('orchestrator-board-dock-none')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        findsNothing,
-      );
-
-      final host = _TestHostDelegate();
-      final runtime = _makeRuntime(host: host, sessionId: 'vis-1');
-      addTearDown(runtime.dispose);
-
-      await tester.pumpWidget(
-        _wrapDock(child: OrchestratorBoardDock(runtime: runtime)),
-      );
-      expect(
-        find.byKey(const ValueKey('orchestrator-board-dock-none')),
-        findsOneWidget,
-      );
-
-      // Spawning a member brings the collapsed pill into view.
-      host.setProbe(
-        'core-bus',
-        const OrchestratorLiveProbe(
-          isOpen: true,
-          isStreaming: true,
-          stepsCount: 3,
-          currentActivity: '编写核心总线',
+        resolveOrchestratorAgentKernelId(
+          agent: 'claude-code',
+          model: '@provider/deepseek-v4.1-flash',
         ),
-      );
-      await runtime.setTitle('重构编排器');
-      await runtime.recordSpawn(
-        name: 'core-bus',
-        sessionId: 'sid-core',
-        agent: 'codex',
-        model: '@plugin:codex/gpt-5.4-codex',
-        effort: 'high',
-        brief: '实现 event-sourced board',
-      );
-      await tester.pumpAndSettle();
-
-      expect(
-        find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        findsOneWidget,
-      );
-      expect(find.text('重构编排器'), findsOneWidget);
-      expect(find.text('1 工作中'), findsOneWidget);
-
-      // Switching away from Orchestrator mode hides the dock immediately;
-      // re-entering brings it back with existing history intact.
-      runtime.exit();
-      await _settleDock(tester);
-      expect(
-        find.byKey(const ValueKey('orchestrator-board-dock-none')),
-        findsOneWidget,
+        'claude-code',
       );
       expect(
-        find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        findsNothing,
+        resolveOrchestratorAgentKernelId(
+          agent: 'claude-code',
+          model: '@plugin:antigravity/claude-opus-4-6',
+        ),
+        'antigravity',
       );
-
-      runtime.enter();
-      await _settleDock(tester);
       expect(
-        find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        findsOneWidget,
+        resolveOrchestratorAgentKernelId(
+          agent: 'antigravity',
+          model: 'claude-opus-4-6',
+        ),
+        'antigravity',
+      );
+      expect(
+        resolveOrchestratorAgentKernelId(
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+        ),
+        'codex',
+      );
+      expect(
+        resolveOrchestratorAgentKernelId(
+          agent: 'workbuddy',
+          model: 'gemini-3-pro',
+        ),
+        'workbuddy',
+      );
+      expect(
+        resolveOrchestratorAgentKernelId(agent: '', model: 'qwen-max'),
+        'claude-code',
       );
     });
 
-    testWidgets('persists expanded/collapsed state per stateKey', (
-      tester,
-    ) async {
+    testWidgets(
+      'hidden when null, empty, or all workers idle; appears only while running or alerted and triggers onTap',
+      (tester) async {
+        await tester.pumpWidget(
+          _wrapBar(child: const OrchestratorRunningBar(runtime: null)),
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-bar-none')),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .getSize(
+                find.byKey(const ValueKey('orchestrator-running-bar-none')),
+              )
+              .height,
+          0.0,
+        );
+
+        final host = _TestHostDelegate();
+        final runtime = _makeRuntime(host: host, sessionId: 'bar-vis-1');
+        addTearDown(runtime.dispose);
+
+        var tapCount = 0;
+        await tester.pumpWidget(
+          _wrapBar(
+            child: OrchestratorRunningBar(
+              runtime: runtime,
+              onTap: () => tapCount += 1,
+            ),
+          ),
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-bar-none')),
+          findsOneWidget,
+        );
+
+        // Spawn an idle (waiting) worker -> bar stays hidden at 0px!
+        host.setProbe(
+          'idle-w',
+          const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+        );
+        await runtime.setTitle('重构编排器');
+        await runtime.recordSpawn(
+          name: 'idle-w',
+          sessionId: 'sid-idle',
+          agent: 'claude-code',
+          model: '@provider/deepseek-v4.1-flash',
+          brief: '等待指令',
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-bar-none')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-bar')),
+          findsNothing,
+        );
+
+        // Worker starts running -> bar appears with ClaudeColorLogo (NEVER DeepSeek!).
+        host.setProbe(
+          'idle-w',
+          const OrchestratorLiveProbe(
+            isOpen: true,
+            isStreaming: true,
+            currentActivity: '编码中',
+          ),
+        );
+        runtime.notifyLiveChanged();
+        await _settleDock(tester);
+
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-bar')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-badge-idle-w')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('orchestrator-running-icon-stack')),
+            matching: find.byType(ClaudeColorLogo),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('orchestrator-running-ticker')),
+            matching: find.byType(ClaudeColorLogo),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byWidgetPredicate((w) => w is BrandLogo && w.name == 'deepseek'),
+          findsNothing,
+        );
+        expect(find.text('正在运行 1'), findsOneWidget);
+        expect(find.text('idle-w · 编码中', findRichText: true), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-overflow')),
+          findsNothing,
+        );
+
+        // Tapping the bar invokes onTap callback (to open right side panel).
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-running-bar')),
+        );
+        expect(tapCount, 1);
+
+        // Worker finishes -> bar auto-collapses back to 0px.
+        host.setProbe(
+          'idle-w',
+          const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+        );
+        runtime.notifyLiveChanged();
+        await _settleDock(tester);
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-bar-none')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-bar')),
+          findsNothing,
+        );
+
+        // Immediate coordinator quota/auth or stall alert shows the bar even at 0 running.
+        runtime.setCoordinatorBlock(
+          OrchestratorCoordinatorBlock(
+            kind: OrchestratorCoordinatorBlockKind.quota,
+            reason: 'Quota reached',
+            detectedAt: DateTime.utc(2026, 12, 28, 10, 0),
+          ),
+        );
+        await _settleDock(tester);
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-bar')),
+          findsOneWidget,
+        );
+        expect(find.text('额度受限'), findsOneWidget);
+
+        runtime.setCoordinatorBlock(
+          OrchestratorCoordinatorBlock(
+            kind: OrchestratorCoordinatorBlockKind.auth,
+            reason: '401 Unauthorized',
+            detectedAt: DateTime.utc(2026, 12, 28, 10, 0),
+          ),
+        );
+        await _settleDock(tester);
+        expect(find.text('需登录'), findsOneWidget);
+
+        runtime.clearCoordinatorBlock();
+        runtime.recordStallAlert(
+          OrchestratorStallAlert(
+            seq: 2,
+            reason: '所有成员静默',
+            createdAt: DateTime.utc(2026, 12, 28, 10, 1),
+          ),
+        );
+        await _settleDock(tester);
+        expect(find.text('协作停滞'), findsOneWidget);
+
+        runtime.clearStallAlert();
+        await _settleDock(tester);
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-bar-none')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'stacks at most 5 circular kernel icons with +N overflow across zh/en/vi, narrow widths, and optical themes',
+      (tester) async {
+        final previous = WorkbenchThemeService.instance;
+        final themes = WorkbenchThemeService();
+        WorkbenchThemeService.instance = themes;
+        addTearDown(() {
+          WorkbenchThemeService.instance = previous;
+          themes.dispose();
+        });
+
+        final host = _TestHostDelegate();
+        final runtime = _makeRuntime(host: host, sessionId: 'bar-stack-1');
+        addTearDown(runtime.dispose);
+        await runtime.setTitle('超长标题验证窄宽自动省略不溢出');
+
+        final agents = [
+          ('claude-code', '@provider/deepseek-v4.1-flash'),
+          ('codex', 'gpt-5.4-codex'),
+          ('antigravity', 'claude-opus-4-6'),
+          ('workbuddy', 'custom-model'),
+          ('claude-code', 'claude-sonnet-4-6'),
+          ('codex', 'gpt-5.4-mini'),
+          ('antigravity', 'gemini-4-neon'),
+          ('claude-code', 'claude-opus-4-6'),
+          ('codex', 'gpt-5.4-codex'),
+          ('workbuddy', 'custom-model'),
+          ('claude-code', 'claude-sonnet-4-6'),
+          ('codex', 'gpt-5.4-mini'),
+        ];
+        for (var i = 0; i < agents.length; i++) {
+          final name = 'w-${i + 1}';
+          host.setProbe(
+            name,
+            const OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: true,
+              currentActivity: 'running',
+            ),
+          );
+          await runtime.recordSpawn(
+            name: name,
+            sessionId: 'sid-$name',
+            agent: agents[i].$1,
+            model: agents[i].$2,
+            brief: 'slice ${i + 1}',
+          );
+        }
+
+        // 12 running workers at wide width -> 5 circular icons + "+7" overflow + "正在运行 12".
+        await tester.pumpWidget(
+          _wrapBar(
+            locale: const Locale('zh'),
+            child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+          ),
+        );
+        await _settleDock(tester);
+
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-badge-w-1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-badge-w-5')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-badge-w-6')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-overflow')),
+          findsOneWidget,
+        );
+        expect(find.text('+7'), findsOneWidget);
+        expect(find.text('正在运行 12'), findsOneWidget);
+
+        // Verify EN and VI locales.
+        await tester.pumpWidget(
+          _wrapBar(
+            locale: const Locale('en'),
+            child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+          ),
+        );
+        await _settleDock(tester);
+        expect(find.text('+7'), findsOneWidget);
+        expect(find.text('Running 12'), findsOneWidget);
+
+        await tester.pumpWidget(
+          _wrapBar(
+            locale: const Locale('vi'),
+            child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+          ),
+        );
+        await _settleDock(tester);
+        expect(find.text('+7'), findsOneWidget);
+        expect(find.text('Đang chạy 12'), findsOneWidget);
+
+        // Verify zero layout overflow on narrow widths + 2.0x textScale across
+        // both Bao Light and Obsidian Indigo optical themes.
+        for (final themeName in const [
+          ThemeSettingDefaults.colorThemeLight,
+          ThemeSettingDefaults.colorThemeObsidianIndigo,
+        ]) {
+          themes.restore(setting: themeName);
+          for (final width in const [160.0, 220.0, 320.0]) {
+            await tester.pumpWidget(
+              _wrapBar(
+                width: width,
+                textScale: width == 160.0 ? 2.0 : 1.0,
+                locale: const Locale('zh'),
+                child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+              ),
+            );
+            await _settleDock(tester);
+            expect(tester.takeException(), isNull);
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      '104 running workers renders 5 circular badges + +99 overflow + 正在运行 104 and skips rebuilds on pure step-count ticks',
+      (tester) async {
+        final host = _TestHostDelegate();
+        final runtime = _makeRuntime(host: host, sessionId: 'bar-104');
+        addTearDown(runtime.dispose);
+
+        for (var i = 1; i <= 104; i++) {
+          final name = 'w-$i';
+          host.setProbe(
+            name,
+            const OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: true,
+              stepsCount: 1,
+              currentActivity: 'working',
+            ),
+          );
+          await runtime.recordSpawn(
+            name: name,
+            sessionId: 'sid-$name',
+            agent: i % 3 == 0
+                ? 'codex'
+                : (i % 3 == 1 ? 'claude-code' : 'antigravity'),
+            model: i % 3 == 1 ? '@provider/deepseek-v4.1-flash' : 'default',
+            brief: 'task $i',
+          );
+        }
+
+        OrchestratorRunningBar.debugBuildCount = 0;
+        await tester.pumpWidget(
+          _wrapBar(
+            locale: const Locale('zh'),
+            child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+          ),
+        );
+        await _settleDock(tester);
+
+        final badges = find
+            .byWidgetPredicate(
+              (w) =>
+                  w.key is ValueKey<String> &&
+                  (w.key! as ValueKey<String>).value.startsWith(
+                    'orchestrator-running-badge-',
+                  ),
+            )
+            .evaluate()
+            .length;
+        expect(badges, 5);
+        expect(find.text('+99'), findsOneWidget);
+        expect(find.text('正在运行 104'), findsOneWidget);
+
+        // Pure step-count ticks with unchanged currentActivity MUST trigger
+        // ZERO rebuilds of OrchestratorRunningBar.
+        final buildsBefore = OrchestratorRunningBar.debugBuildCount;
+        expect(buildsBefore, greaterThan(0));
+        for (var tick = 2; tick <= 10; tick++) {
+          host.setProbe(
+            'w-1',
+            OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: true,
+              stepsCount: tick,
+              currentActivity: 'working',
+            ),
+          );
+          runtime.notifyLiveChanged(structural: false);
+        }
+        await tester.pump();
+        expect(OrchestratorRunningBar.debugBuildCount, buildsBefore);
+        expect(find.text('+99'), findsOneWidget);
+        expect(find.text('正在运行 104'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'non-interactive bar (onTap == null) omits chevron, tooltip, button semantics, and hover highlight',
+      (tester) async {
+        final host = _TestHostDelegate(
+          probes: {
+            'solo': const OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: true,
+              currentActivity: 'running',
+            ),
+          },
+        );
+        final runtime = _makeRuntime(host: host, sessionId: 'bar-non-tap');
+        addTearDown(runtime.dispose);
+        await runtime.recordSpawn(
+          name: 'solo',
+          sessionId: 'sid-solo',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'work',
+        );
+
+        await tester.pumpWidget(
+          _wrapBar(
+            locale: const Locale('zh'),
+            child: OrchestratorRunningBar(runtime: runtime, onTap: null),
+          ),
+        );
+        await _settleDock(tester);
+
+        final bar = find.byKey(const ValueKey('orchestrator-running-bar'));
+        expect(bar, findsOneWidget);
+        expect(find.byIcon(Codicons.chevronRight), findsNothing);
+        expect(
+          find.byWidgetPredicate((w) => w is Tooltip && w.message == '打开编排面板'),
+          findsNothing,
+        );
+        expect(
+          find.byWidgetPredicate(
+            (w) => w is Semantics && w.properties.button == true,
+          ),
+          findsNothing,
+        );
+
+        // Hovering does not trigger hover highlight or crash.
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(mouse.removePointer);
+        await mouse.addPointer(location: Offset.zero);
+        await tester.pump();
+        await mouse.moveTo(tester.getCenter(bar));
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'resolves plugin icons via KernelPluginManager and falls back cleanly for plugins without icons',
+      (tester) async {
+        final prevManager = KernelPluginManager.current;
+        final stubManager = _StubPluginManager(
+          installedPlugins: [
+            InstalledPluginRecord(
+              id: 'workbuddy',
+              name: '@baocode/kernel-workbuddy',
+              version: '1.0.0',
+              source: 'local:workbuddy',
+              enabled: true,
+              installedAt: DateTime(2026),
+              manifest: const KernelPluginManifest(
+                id: 'workbuddy',
+                name: '@baocode/kernel-workbuddy',
+                version: '1.0.0',
+                label: 'WorkBuddy',
+                description: 'WorkBuddy kernel',
+                entry: 'index.ts',
+                icon: BrandPluginIcon('vercel'),
+              ),
+            ),
+            InstalledPluginRecord(
+              id: 'no-icon-acp',
+              name: '@baocode/kernel-no-icon',
+              version: '1.0.0',
+              source: 'local:no-icon',
+              enabled: true,
+              installedAt: DateTime(2026),
+              manifest: const KernelPluginManifest(
+                id: 'no-icon-acp',
+                name: '@baocode/kernel-no-icon',
+                version: '1.0.0',
+                label: 'NoIcon',
+                description: 'Plugin without custom icon',
+                entry: 'index.ts',
+              ),
+            ),
+          ],
+          customEndpoints: {
+            'custom-ep': (
+              label: 'CustomEP',
+              iconBuilder: (size, _) => Icon(
+                Icons.bolt_rounded,
+                key: const ValueKey('custom-endpoint-icon'),
+                size: size,
+              ),
+            ),
+          },
+        );
+        KernelPluginManager.current = stubManager;
+        addTearDown(() {
+          KernelPluginManager.current = prevManager;
+          stubManager.dispose();
+        });
+
+        final host = _TestHostDelegate(
+          probes: {
+            'wb': const OrchestratorLiveProbe(isOpen: true, isStreaming: true),
+            'ep': const OrchestratorLiveProbe(isOpen: true, isStreaming: true),
+            'plain': const OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: true,
+            ),
+          },
+        );
+        final runtime = _makeRuntime(host: host, sessionId: 'bar-plugins');
+        addTearDown(runtime.dispose);
+
+        await runtime.recordSpawn(
+          name: 'wb',
+          sessionId: 'sid-wb',
+          agent: 'workbuddy',
+          model: 'deepseek-r1',
+          brief: 'workbuddy slice',
+        );
+        await runtime.recordSpawn(
+          name: 'ep',
+          sessionId: 'sid-ep',
+          agent: 'custom-ep',
+          model: 'gemini-3-pro',
+          brief: 'endpoint slice',
+        );
+        await runtime.recordSpawn(
+          name: 'plain',
+          sessionId: 'sid-plain',
+          agent: 'no-icon-acp',
+          model: 'qwen-max',
+          brief: 'no icon slice',
+        );
+
+        await tester.pumpWidget(
+          _wrapBar(
+            locale: const Locale('zh'),
+            child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+          ),
+        );
+        await _settleDock(tester);
+
+        // Installed manifest icon (BrandPluginIcon('vercel')) rendered in both
+        // the right badge stack and left ticker, NOT DeepSeek!
+        final stackFinder = find.byKey(
+          const ValueKey('orchestrator-running-icon-stack'),
+        );
+        expect(
+          find.descendant(
+            of: stackFinder,
+            matching: find.byWidgetPredicate(
+              (w) => w is BrandLogo && w.name == 'vercel',
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('orchestrator-running-ticker')),
+            matching: find.byWidgetPredicate(
+              (w) => w is BrandLogo && w.name == 'vercel',
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byWidgetPredicate((w) => w is BrandLogo && w.name == 'deepseek'),
+          findsNothing,
+        );
+        // Custom endpoint iconBuilder rendered.
+        expect(
+          find.byKey(const ValueKey('custom-endpoint-icon')),
+          findsOneWidget,
+        );
+        // Missing plugin icon falls back cleanly to generic hub icon (NOT Qwen!).
+        expect(find.byIcon(Icons.hub_outlined), findsOneWidget);
+        expect(
+          find.byWidgetPredicate((w) => w is BrandLogo && w.name == 'qwen'),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'renders running icons together with warning indicator cleanly at normal and narrow widths',
+      (tester) async {
+        final host = _TestHostDelegate(
+          probes: {
+            'ok': const OrchestratorLiveProbe(isOpen: true, isStreaming: true),
+            'err': const OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: false,
+              failure: 'tool crashed',
+            ),
+          },
+        );
+        final runtime = _makeRuntime(host: host, sessionId: 'bar-warn');
+        addTearDown(runtime.dispose);
+        await runtime.setTitle('运行中带告警看板');
+        await runtime.recordSpawn(
+          name: 'ok',
+          sessionId: 'sid-ok',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'ok',
+        );
+        await runtime.recordSpawn(
+          name: 'err',
+          sessionId: 'sid-err',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          brief: 'err',
+        );
+
+        for (final width in const [560.0, 280.0, 220.0, 160.0]) {
+          await tester.pumpWidget(
+            _wrapBar(
+              width: width,
+              locale: const Locale('zh'),
+              child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+            ),
+          );
+          await _settleDock(tester);
+          expect(tester.takeException(), isNull);
+          expect(find.text('正在运行 1'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('orchestrator-running-warning')),
+            findsOneWidget,
+          );
+          if (width >= 280.0) {
+            expect(find.text('1 异常'), findsOneWidget);
+          }
+        }
+      },
+    );
+  });
+
+  group('OrchestratorSidePanel tab order, persistence & Agents tab', () {
+    testWidgets(
+      'orders tabs 总览 / 智能体 / 工作过程 left-to-right, defaults to graph canvas, updates Agents on live ticks, and shows empty activity state',
+      (tester) async {
+        final host = _TestHostDelegate(
+          probes: {
+            'alpha': const OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: true,
+              stepsCount: 3,
+              currentActivity: '初始构建',
+            ),
+            'beta': const OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: false,
+            ),
+          },
+        );
+        final runtime = _makeRuntime(host: host, sessionId: 'tab-order-1');
+        addTearDown(runtime.dispose);
+
+        await runtime.recordSpawn(
+          name: 'alpha',
+          sessionId: 'sid-alpha',
+          agent: 'codex',
+          model: '@plugin:codex/gpt-5.4-codex',
+          brief: '任务 alpha',
+        );
+        await runtime.recordSpawn(
+          name: 'beta',
+          sessionId: 'sid-beta',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: '任务 beta',
+        );
+        await runtime.postMessage(from: 'alpha', text: '@beta 接口已就绪');
+
+        final opened = <OrchestratorMemberView>[];
+        await tester.pumpWidget(
+          _wrapPanel(
+            width: 560,
+            height: 620,
+            child: OrchestratorSidePanel(
+              runtime: runtime,
+              onOpenMember: opened.add,
+            ),
+          ),
+        );
+        await _settleDock(tester);
+
+        // Verify left-to-right order & labels: 总览, 智能体, 工作过程.
+        final overviewTab = find.byKey(
+          const ValueKey('orchestrator-tab-overview'),
+        );
+        final agentsTab = find.byKey(const ValueKey('orchestrator-tab-agents'));
+        final activityTab = find.byKey(
+          const ValueKey('orchestrator-tab-activity'),
+        );
+        expect(overviewTab, findsOneWidget);
+        expect(agentsTab, findsOneWidget);
+        expect(activityTab, findsOneWidget);
+
+        expect(
+          find.descendant(of: overviewTab, matching: find.text('总览')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: agentsTab, matching: find.text('智能体')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: activityTab, matching: find.text('工作过程')),
+          findsOneWidget,
+        );
+
+        final overviewX = tester.getTopLeft(overviewTab).dx;
+        final agentsX = tester.getTopLeft(agentsTab).dx;
+        final activityX = tester.getTopLeft(activityTab).dx;
+        expect(overviewX, lessThan(agentsX));
+        expect(agentsX, lessThan(activityX));
+
+        // Tab counts: edgeCount, activeCount, msgCount.
+        final snap = runtime.snapshot;
+        expect(
+          find.descendant(
+            of: overviewTab,
+            matching: find.text('${snap.edges.length}'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: agentsTab,
+            matching: find.text('${snap.activeMemberCount}'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: activityTab,
+            matching: find.text('${snap.messages.length}'),
+          ),
+          findsOneWidget,
+        );
+
+        // Default tab is 总览 rendering full-height OrchestratorGraphView.
+        expect(
+          find.byKey(const ValueKey('orchestrator-graph-tab-view')),
+          findsOneWidget,
+        );
+        expect(find.byType(OrchestratorGraphView), findsOneWidget);
+        expect(
+          tester.getSize(find.byType(InteractiveViewer)).height,
+          greaterThan(500),
+        );
+
+        // Switch to 智能体 -> live non-structural ticks still refresh member row.
+        await tester.tap(agentsTab);
+        await _settleDock(tester);
+        expect(
+          find.byKey(const ValueKey('orchestrator-overview-scroll')),
+          findsOneWidget,
+        );
+        expect(find.text('初始构建'), findsOneWidget);
+        expect(find.text('3 步 · 1 帖'), findsOneWidget);
+
+        host.setProbe(
+          'alpha',
+          const OrchestratorLiveProbe(
+            isOpen: true,
+            isStreaming: true,
+            stepsCount: 9,
+            currentActivity: '实时更新活动文本',
+          ),
+        );
+        runtime.notifyLiveChanged(structural: false);
+        await _settleDock(tester);
+        expect(find.text('实时更新活动文本'), findsOneWidget);
+        expect(find.text('9 步 · 1 帖'), findsOneWidget);
+
+        // Switch to 工作过程 -> tapping sender opens that member's conversation.
+        await tester.tap(activityTab);
+        await _settleDock(tester);
+        expect(
+          find.byKey(const ValueKey('orchestrator-board-feed-view')),
+          findsOneWidget,
+        );
+        expect(find.byType(OrchestratorBoardFeed), findsOneWidget);
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const ValueKey('board-msg-3')),
+            matching: find.text('alpha'),
+          ),
+        );
+        expect(opened.map((m) => m.name), ['alpha']);
+
+        // Empty board activity tab shows updated empty-state copy & hides 0 edge count.
+        final emptyRuntime = _makeRuntime(
+          host: _TestHostDelegate(),
+          sessionId: 'tab-order-empty',
+        );
+        addTearDown(emptyRuntime.dispose);
+        await tester.pumpWidget(
+          _wrapPanel(
+            width: 560,
+            height: 480,
+            child: OrchestratorSidePanel(runtime: emptyRuntime),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('orchestrator-tab-overview')),
+            matching: find.text('0'),
+          ),
+          findsNothing,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-tab-activity')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('暂无工作过程记录'), findsOneWidget);
+        expect(find.text('消息板暂无记录'), findsNothing);
+      },
+    );
+
+    testWidgets('persists active sub-tab per stateKey', (tester) async {
       final keyA = Object();
       final keyB = Object();
       final host = _TestHostDelegate(
@@ -395,54 +1246,66 @@ void main() {
       );
 
       await tester.pumpWidget(
-        _wrapDock(
-          child: OrchestratorBoardDock(runtime: runtimeA, stateKey: keyA),
+        _wrapPanel(
+          child: OrchestratorSidePanel(runtime: runtimeA, stateKey: keyA),
         ),
       );
       await tester.pumpAndSettle();
-      // Collapsed by default.
       expect(
-        find.byKey(const ValueKey('orchestrator-tab-overview')),
-        findsNothing,
-      );
-
-      // Expand session A.
-      await tester.tap(
-        find.byKey(const ValueKey('orchestrator-board-dock-header')),
-      );
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('orchestrator-tab-overview')),
+        find.byKey(const ValueKey('orchestrator-graph-tab-view')),
         findsOneWidget,
       );
 
-      // Switch to session B -> starts collapsed.
-      await tester.pumpWidget(
-        _wrapDock(
-          child: OrchestratorBoardDock(runtime: runtimeB, stateKey: keyB),
-        ),
-      );
+      // Switch session A to Activity (工作过程) tab.
+      await tester.tap(find.byKey(const ValueKey('orchestrator-tab-activity')));
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('orchestrator-tab-overview')),
-        findsNothing,
+        find.byKey(const ValueKey('orchestrator-board-feed-view')),
+        findsOneWidget,
       );
 
-      // Switch back to session A -> remembered open.
+      // Switch to session B -> starts on default Overview (关系图) tab, then switch to Agents (智能体).
       await tester.pumpWidget(
-        _wrapDock(
-          child: OrchestratorBoardDock(runtime: runtimeA, stateKey: keyA),
+        _wrapPanel(
+          child: OrchestratorSidePanel(runtime: runtimeB, stateKey: keyB),
         ),
       );
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('orchestrator-tab-overview')),
+        find.byKey(const ValueKey('orchestrator-graph-tab-view')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('orchestrator-overview-scroll')),
+        findsOneWidget,
+      );
+
+      // Switch back to session A -> remembered Activity tab.
+      await tester.pumpWidget(
+        _wrapPanel(
+          child: OrchestratorSidePanel(runtime: runtimeA, stateKey: keyA),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('orchestrator-board-feed-view')),
+        findsOneWidget,
+      );
+
+      // Switch back to session B -> remembered Agents tab.
+      await tester.pumpWidget(
+        _wrapPanel(
+          child: OrchestratorSidePanel(runtime: runtimeB, stateKey: keyB),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('orchestrator-overview-scroll')),
         findsOneWidget,
       );
     });
-  });
-
-  group('OrchestratorBoardDock Overview tab', () {
     testWidgets(
       'orders working first, hides killed until toggled, opens member via callback & SessionLinks, shows alerts & stop button',
       (tester) async {
@@ -515,34 +1378,30 @@ void main() {
         );
 
         final openedCallbacks = <OrchestratorMemberView>[];
-        var stopAllTapped = 0;
         final sessionKey = Object();
 
         await tester.pumpWidget(
-          _wrapDock(
-            child: OrchestratorBoardDock(
+          _wrapPanel(
+            child: OrchestratorSidePanel(
               runtime: runtime,
               stateKey: sessionKey,
               onOpenMember: openedCallbacks.add,
-              onStopAll: () => stopAllTapped += 1,
             ),
           ),
         );
         await _settleDock(tester);
 
+        // Switch to 智能体 tab to inspect member list & alert strip.
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));
+        await _settleDock(tester);
+
         // Header shows default title, warning, and factual working/waiting counts.
         expect(find.text('编排协作'), findsOneWidget);
         expect(
-          find.byKey(const ValueKey('orchestrator-board-dock-warning')),
+          find.byKey(const ValueKey('orchestrator-panel-warning')),
           findsOneWidget,
         );
         expect(find.text('1 工作中 · 2 等待'), findsOneWidget);
-
-        // Expand dock.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        );
-        await _settleDock(tester);
 
         // Alert strip renders stall + quota alerts.
         expect(
@@ -635,19 +1494,23 @@ void main() {
         );
         expect(openedCallbacks.map((m) => m.name), ['worker']);
 
-        // Pause-all button fires onStopAll when runningCount > 0.
-        await tester.tap(
+        // Pause/resume bulk controls are omitted from the side panel.
+        expect(
           find.byKey(const ValueKey('orchestrator-dock-pause-all')),
+          findsNothing,
         );
-        expect(stopAllTapped, 1);
+        expect(
+          find.byKey(const ValueKey('orchestrator-dock-resume-all')),
+          findsNothing,
+        );
 
         // Fallback to SessionLinks when onOpenMember is omitted.
         final linkHost = _RecordingSessionLinkHost();
         addTearDown(linkHost.dispose);
         await tester.pumpWidget(
-          _wrapDock(
+          _wrapPanel(
             linkHost: linkHost,
-            child: OrchestratorBoardDock(
+            child: OrchestratorSidePanel(
               runtime: runtime,
               stateKey: sessionKey,
             ),
@@ -662,7 +1525,7 @@ void main() {
     );
   });
 
-  group('OrchestratorBoardDock Board tab', () {
+  group('OrchestratorSidePanel Activity tab', () {
     testWidgets(
       'filters by poster, highlights @mentions, and clicking #seq citation scrolls & highlights target post',
       (tester) async {
@@ -712,36 +1575,58 @@ void main() {
         }
 
         await tester.pumpWidget(
-          _wrapDock(width: 380, child: OrchestratorBoardDock(runtime: runtime)),
+          _wrapPanel(
+            width: 380,
+            child: OrchestratorSidePanel(runtime: runtime),
+          ),
         );
         await tester.pumpAndSettle();
 
-        // Open dock and switch to 消息板 tab.
+        // Switch to 工作过程 tab.
         await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
+          find.byKey(const ValueKey('orchestrator-tab-activity')),
         );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-board')));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // Filter chips rendered with real ChatKernelAvatar icons.
-        expect(find.byKey(const ValueKey('board-filter-all')), findsOneWidget);
+        // Selected tab uses BaoCode's raised glass capsule (OpticalControlSurface
+        // + ThicknessBorderDecoration), matching Priority popover & reply pills.
+        final activityTabSurface = tester.widget<OpticalControlSurface>(
+          find.descendant(
+            of: find.byKey(const ValueKey('orchestrator-tab-activity')),
+            matching: find.byType(OpticalControlSurface),
+          ),
+        );
+        expect(activityTabSurface.tier, OpticalControlTier.glass);
+        expect(
+          activityTabSurface.fallbackDecoration,
+          isA<ThicknessBorderDecoration>(),
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('orchestrator-tab-overview')),
+            matching: find.byType(OpticalControlSurface),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('orchestrator-tab-agents')),
+            matching: find.byType(OpticalControlSurface),
+          ),
+          findsNothing,
+        );
+
+        // Poster filter strip is removed.
+        expect(find.byKey(const ValueKey('board-filter-all')), findsNothing);
         expect(
           find.byKey(const ValueKey('board-filter-core-bus')),
-          findsOneWidget,
+          findsNothing,
         );
         expect(
           find.byKey(const ValueKey('board-filter-dock-ui')),
-          findsOneWidget,
+          findsNothing,
         );
-        final coreChipAvatar = tester.widget<ChatKernelAvatar>(
-          find.descendant(
-            of: find.byKey(const ValueKey('board-filter-core-bus')),
-            matching: find.byType(ChatKernelAvatar),
-          ),
-        );
-        expect(coreChipAvatar.kernelId, 'codex');
 
         // Visible message rows show real ChatKernelAvatar + sender model info.
         final msg10Row = find.byKey(const ValueKey('board-msg-10'));
@@ -770,16 +1655,7 @@ void main() {
           );
         }
 
-        // Filter to dock-ui only -> #1 (from 指挥官) hidden.
-        final dockUiFilter = find.byKey(const ValueKey('board-filter-dock-ui'));
-        await tester.ensureVisible(dockUiFilter);
-        await tester.pumpAndSettle();
-        await tester.tap(dockUiFilter);
-        await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('board-msg-1')), findsNothing);
-        expect(find.byKey(const ValueKey('board-msg-10')), findsOneWidget);
-
-        // Click #1 citation inside post #10 -> clears filter, reveals & highlights #1!
+        // Click #1 citation inside post #10 -> reveals & highlights #1!
         final citeFinder = find.byKey(const ValueKey('board-cite-10-1'));
         expect(citeFinder, findsOneWidget);
         await tester.ensureVisible(citeFinder);
@@ -817,9 +1693,9 @@ void main() {
     );
   });
 
-  group('OrchestratorBoardDock Graph tab & Replay scrubber', () {
+  group('OrchestratorSidePanel Overview (Graph) tab & EdgeFadeMask', () {
     testWidgets(
-      'renders nodes/edges, opens member on node tap, and replay scrubber steps cleanly without overflow',
+      'uses EdgeFadeMask without header divider or painted shadow, renders graph nodes/edges, opens member on tap, and omits replay scrubber chrome',
       (tester) async {
         final host = _TestHostDelegate(
           coordinatorDefaultsValue: (
@@ -880,9 +1756,9 @@ void main() {
         final opened = <OrchestratorMemberView>[];
         // Test at a narrow 360px viewport to catch any flex/layout overflow!
         await tester.pumpWidget(
-          _wrapDock(
+          _wrapPanel(
             width: 360,
-            child: OrchestratorBoardDock(
+            child: OrchestratorSidePanel(
               runtime: runtime,
               onOpenMember: opened.add,
             ),
@@ -890,14 +1766,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Expand and switch to 关系图 tab.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
-        await tester.pumpAndSettle();
-
+        // Default tab is 总览 (graph view).
         expect(tester.takeException(), isNull);
         // v2 canvas chrome: InteractiveViewer + dot-grid + edge painter + zoom indicator.
         expect(find.byType(InteractiveViewer), findsOneWidget);
@@ -980,88 +1849,77 @@ void main() {
         // Coordinator sent 1 @all broadcast.
         expect(find.text('@all 1'), findsOneWidget);
 
+        // Header uses pure alpha EdgeFadeMask without a hard Divider or painted shadow bar.
+        expect(find.byType(Divider), findsNothing);
+        expect(find.byType(EdgeFadeMask), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('orchestrator-header-mask-shadow')),
+          findsNothing,
+        );
+        // Floating zoom HUD sits outside EdgeFadeMask so edge fade never clips it.
+        expect(
+          find.ancestor(
+            of: find.byKey(const ValueKey('canvas-zoom-controls')),
+            matching: find.byType(EdgeFadeMask),
+          ),
+          findsNothing,
+        );
+
+        // Agents and Activity tabs wrap scroll views in ScrollEdgeFade.
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));
+        await tester.pumpAndSettle();
+        expect(find.byType(ScrollEdgeFade), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-tab-activity')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(ScrollEdgeFade), findsAtLeastNWidgets(1));
+
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-tab-overview')),
+        );
+        await tester.pumpAndSettle();
+
         // Tapping a worker node opens its conversation.
         await tester.tap(dockNode);
         expect(opened.map((m) => m.name), ['dock-ui']);
 
-        // Live counter shows 6/6.
-        expect(find.text('6/6'), findsOneWidget);
-
-        // Jump to start -> 0/6.
-        await tester.tap(find.byKey(const ValueKey('graph-replay-start')));
-        await tester.pump();
-        expect(find.text('0/6'), findsOneWidget);
-        expect(find.textContaining('起始状态'), findsOneWidget);
-
-        // Step forward twice -> 2/6 (#2).
-        await tester.tap(find.byKey(const ValueKey('graph-replay-next')));
-        await tester.pump();
-        expect(find.text('1/6'), findsOneWidget);
-        expect(find.textContaining('#1'), findsOneWidget);
-
-        await tester.tap(find.byKey(const ValueKey('graph-replay-next')));
-        await tester.pump();
-        expect(find.text('2/6'), findsOneWidget);
-        expect(find.textContaining('#2'), findsOneWidget);
-
-        // Step back -> 1/6.
-        await tester.tap(find.byKey(const ValueKey('graph-replay-prev')));
-        await tester.pump();
-        expect(find.text('1/6'), findsOneWidget);
-
-        // Play advances timer and stops cleanly when Live is tapped.
-        await tester.tap(find.byKey(const ValueKey('graph-replay-play')));
-        await tester.pump(const Duration(milliseconds: 950));
-        expect(find.text('2/6'), findsOneWidget);
-
-        await tester.tap(find.byKey(const ValueKey('graph-replay-live')));
-        await tester.pumpAndSettle();
-        expect(find.text('6/6'), findsOneWidget);
+        // Bottom timeline replay caption & playback scrubber are removed.
+        expect(
+          find.byKey(const ValueKey('graph-replay-caption')),
+          findsNothing,
+        );
+        expect(find.byKey(const ValueKey('graph-replay-slider')), findsNothing);
+        expect(find.byKey(const ValueKey('graph-replay-live')), findsNothing);
+        expect(find.byKey(const ValueKey('graph-replay-play')), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );
-  });
 
-  group('OrchestratorBoardDock Pause & Resume controls', () {
     testWidgets(
-      'per-member inline pause/resume updates 已暂停 status without opening member conversation',
+      'large balanced graph focuses coordinator on first frame, pans to bottom off-screen workers, supports node drag & reset, and clamps pan bounds',
       (tester) async {
-        final host = _TestHostDelegate(
-          probes: {
-            'builder': const OrchestratorLiveProbe(
-              isOpen: true,
-              isStreaming: true,
-              stepsCount: 4,
-              currentActivity: '构建中',
-            ),
-            'idle-dev': const OrchestratorLiveProbe(
-              isOpen: false,
-              isStreaming: false,
-            ),
-          },
-        );
-        final runtime = _makeRuntime(host: host, sessionId: 'pause-member-1');
+        final host = _TestHostDelegate();
+        final runtime = _makeRuntime(host: host, sessionId: 'graph-wide-pan');
         addTearDown(runtime.dispose);
 
-        await runtime.recordSpawn(
-          name: 'builder',
-          sessionId: 'sid-builder',
-          agent: 'codex',
-          model: 'gpt-5.4-codex',
-          brief: '构建任务',
-        );
-        await runtime.recordSpawn(
-          name: 'idle-dev',
-          sessionId: 'sid-idle',
-          agent: 'claude-code',
-          model: 'claude-sonnet-4-6',
-          brief: '待恢复任务',
-        );
+        for (var i = 1; i <= 36; i++) {
+          final name = 'w-${i.toString().padLeft(2, '0')}';
+          await runtime.recordSpawn(
+            name: name,
+            sessionId: 'sid-$name',
+            agent: 'claude-code',
+            model: 'claude-sonnet-4-6',
+            brief: 'Worker $i',
+          );
+        }
 
         final opened = <OrchestratorMemberView>[];
         await tester.pumpWidget(
-          _wrapDock(
-            child: OrchestratorBoardDock(
+          _wrapPanel(
+            width: 560,
+            child: OrchestratorSidePanel(
               runtime: runtime,
               onOpenMember: opened.add,
             ),
@@ -1069,208 +1927,147 @@ void main() {
         );
         await _settleDock(tester);
 
-        // Expand dock.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
+        final viewerFinder = find.byType(InteractiveViewer);
+        final coordFinder = find.byKey(
+          const ValueKey('graph-node-coordinator'),
         );
-        await _settleDock(tester);
+        // Historical archive orders newest-first in a balanced grid (4 cols x
+        // 9 rows for 36 workers), so `w-34` sits near the top center beneath
+        // the coordinator while earliest `w-01` sits at the bottom-right
+        // corner off-screen.
+        final centerTopWorkerFinder = find.byKey(
+          const ValueKey('graph-node-w-34'),
+        );
+        final earliestWorkerFinder = find.byKey(
+          const ValueKey('graph-node-w-01'),
+        );
 
-        // Working member has inline pause; stopped unfinished member has inline resume.
+        final viewport = tester.getRect(viewerFinder);
+        // Smart focus frames coordinator + top center rows at readable scale
+        // while viewport-culling bottom off-screen nodes.
         expect(
-          find.byKey(const ValueKey('orchestrator-member-pause-builder')),
+          find.byKey(const ValueKey('canvas-zoom-fit-btn')),
           findsOneWidget,
         );
+        final coordInit = tester.getRect(coordFinder);
+        expect(coordInit.top, greaterThanOrEqualTo(viewport.top));
+        expect(coordInit.bottom, lessThanOrEqualTo(viewport.bottom));
+        expect(centerTopWorkerFinder, findsOneWidget);
+        expect(earliestWorkerFinder, findsNothing);
+
+        // Dragging a visible node moves it cleanly and Reset clears the offset.
+        final coordDrag = await tester.startGesture(
+          coordInit.center,
+          kind: PointerDeviceKind.mouse,
+        );
+        await coordDrag.moveBy(const Offset(0, 10));
+        await tester.pump();
+        await coordDrag.moveBy(const Offset(0, 24));
+        await tester.pump();
+        await coordDrag.up();
+        await tester.pumpAndSettle();
         expect(
-          find.byKey(const ValueKey('orchestrator-member-resume-idle-dev')),
-          findsOneWidget,
+          tester.getRect(coordFinder).center.dy,
+          greaterThan(coordInit.center.dy + 12),
         );
 
-        // Tap inline pause on builder -> pauses builder without opening conversation.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-member-pause-builder')),
-        );
-        await _settleDock(tester);
-
-        expect(opened, isEmpty);
-        expect(host.pausedMembers, ['builder']);
-        expect(runtime.snapshot.memberByNameOrSession('builder')?.paused, true);
-        expect(find.text('已暂停'), findsOneWidget);
-        expect(find.text('1 已暂停 · 2 成员'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await tester.pumpAndSettle();
         expect(
-          find.byKey(const ValueKey('orchestrator-member-resume-builder')),
-          findsOneWidget,
+          tester.getRect(coordFinder).center.dy,
+          closeTo(coordInit.center.dy, 0.5),
         );
 
-        // Tap inline resume on builder -> resumes without opening conversation.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-member-resume-builder')),
-        );
-        await _settleDock(tester);
+        // Tap a top-tier worker to verify click-through opens its conversation.
+        await tester.tapAt(tester.getRect(centerTopWorkerFinder).center);
+        await tester.pump();
+        expect(opened.map((m) => m.name), ['w-34']);
 
-        expect(opened, isEmpty);
-        expect(host.resumedMembers, ['builder']);
+        // Pan toward the bottom-right corner from open canvas space (avoiding
+        // cards that scroll past the pointer) to reach earliest worker `w-01`
+        // and verify tight bottom pan clamping.
+        Offset findOpenCanvasPoint() {
+          final cardRects = [
+            for (final element
+                in find
+                    .byWidgetPredicate(
+                      (w) =>
+                          w.key is ValueKey<String> &&
+                          (w.key! as ValueKey<String>).value.startsWith(
+                            'graph-node-',
+                          ),
+                    )
+                    .evaluate())
+              tester.getRect(find.byWidget(element.widget)),
+          ];
+          for (var y = viewport.top + 10; y < viewport.bottom - 10; y += 16) {
+            for (var x = viewport.left + 10; x < viewport.right - 10; x += 24) {
+              final pt = Offset(x, y);
+              if (cardRects.every((r) => !r.inflate(4).contains(pt))) {
+                return pt;
+              }
+            }
+          }
+          return Offset(viewport.left + 8, viewport.top + 8);
+        }
+
+        for (var i = 0; i < 4; i++) {
+          await tester.dragFrom(
+            findOpenCanvasPoint(),
+            const Offset(-100, -260),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        final earliestAfterPan = tester.getRect(earliestWorkerFinder);
+        expect(earliestAfterPan.left, greaterThanOrEqualTo(viewport.left));
+        expect(earliestAfterPan.right, lessThanOrEqualTo(viewport.right));
+        expect(earliestAfterPan.top, greaterThanOrEqualTo(viewport.top));
+        expect(earliestAfterPan.bottom, lessThanOrEqualTo(viewport.bottom));
         expect(
-          runtime.snapshot.memberByNameOrSession('builder')?.paused,
-          false,
+          viewport.bottom - earliestAfterPan.bottom,
+          lessThanOrEqualTo(242.0),
         );
-        expect(find.text('已暂停'), findsNothing);
-        expect(find.text('继续执行'), findsOneWidget);
+
+        // Off-screen node panned into view must remain tappable & draggable.
+        final earlyDrag = await tester.startGesture(
+          earliestAfterPan.center,
+          kind: PointerDeviceKind.mouse,
+        );
+        await earlyDrag.moveBy(const Offset(10, 0));
+        await tester.pump();
+        await earlyDrag.moveBy(const Offset(24, 0));
+        await tester.pump();
+        await earlyDrag.up();
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(earliestWorkerFinder).center.dx,
+          greaterThan(earliestAfterPan.center.dx + 12),
+        );
+
+        await tester.tapAt(tester.getRect(earliestWorkerFinder).center);
+        await tester.pump();
+        expect(opened.map((m) => m.name), ['w-34', 'w-01']);
+
+        // Reset restores the top focused view (culling bottom w-01 again).
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await tester.pumpAndSettle();
+        expect(earliestWorkerFinder, findsNothing);
+        expect(coordFinder, findsOneWidget);
+
+        // Overview Fit button reveals both top coordinator and bottom w-01 at once.
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await tester.pumpAndSettle();
+        expect(coordFinder, findsOneWidget);
+        expect(earliestWorkerFinder, findsOneWidget);
       },
     );
 
     testWidgets(
-      'pause-all / resume-all toggle and coordinator pause/resume controls work cleanly',
+      'small graph preserves +/-240 pan bounds and expands bounds for dragged nodes',
       (tester) async {
-        final host = _TestHostDelegate(
-          coordinatorDefaultsValue: (
-            agentId: 'antigravity',
-            modelId: '@plugin:antigravity/gemini-4-neon',
-            effort: 'xhigh',
-          ),
-          coordinatorWorking: false,
-          probes: {
-            'fe': const OrchestratorLiveProbe(
-              isOpen: true,
-              isStreaming: true,
-              currentActivity: '前端开发中',
-            ),
-            'be': const OrchestratorLiveProbe(
-              isOpen: true,
-              isStreaming: true,
-              currentActivity: '后端开发中',
-            ),
-          },
-        );
-        final runtime = _makeRuntime(host: host, sessionId: 'pause-all-1');
-        addTearDown(runtime.dispose);
-
-        await runtime.recordSpawn(
-          name: 'fe',
-          sessionId: 'sid-fe',
-          agent: 'codex',
-          model: 'gpt-5.4-codex',
-          brief: '前端实现',
-        );
-        await runtime.recordSpawn(
-          name: 'be',
-          sessionId: 'sid-be',
-          agent: 'claude-code',
-          model: 'claude-opus-4-6',
-          brief: '后端实现',
-        );
-
-        await tester.pumpWidget(
-          _wrapDock(child: OrchestratorBoardDock(runtime: runtime)),
-        );
-        await _settleDock(tester);
-
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        );
-        await _settleDock(tester);
-
-        // Tab bar shows coordinator pause + 暂停全部 while running.
-        expect(
-          find.byKey(const ValueKey('orchestrator-coordinator-pause')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('orchestrator-dock-pause-all')),
-          findsOneWidget,
-        );
-        expect(find.text('暂停全部'), findsOneWidget);
-
-        // Tap 暂停全部 -> pauses ONLY workers via pauseWorkers(), NEVER coordinator.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-dock-pause-all')),
-        );
-        await _settleDock(tester);
-
-        expect(host.pauseCoordinatorCalls, 0);
-        expect(host.pausedMembers, containsAll(['fe', 'be']));
-        expect(runtime.snapshot.coordinatorPaused, false);
-        expect(runtime.snapshot.pausedCount, 2);
-        expect(
-          find.byKey(const ValueKey('orchestrator-coordinator-paused-row')),
-          findsNothing,
-        );
-        expect(
-          find.byKey(const ValueKey('orchestrator-dock-resume-all')),
-          findsOneWidget,
-        );
-        expect(find.text('恢复全部'), findsOneWidget);
-
-        // Tap 恢复全部 -> resumes ONLY paused workers, NEVER touching coordinator.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-dock-resume-all')),
-        );
-        await _settleDock(tester);
-
-        expect(host.resumeCoordinatorCalls, 0);
-        expect(host.resumedMembers, containsAll(['fe', 'be']));
-        expect(runtime.snapshot.coordinatorPaused, false);
-        expect(runtime.snapshot.pausedCount, 0);
-
-        // Pause coordinator individually, then resume via inline coordinator row.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-coordinator-pause')),
-        );
-        await _settleDock(tester);
-        expect(host.pauseCoordinatorCalls, 1);
-        expect(runtime.snapshot.coordinatorPaused, true);
-        final coordPausedRow = find.byKey(
-          const ValueKey('orchestrator-coordinator-paused-row'),
-        );
-        expect(coordPausedRow, findsOneWidget);
-        final coordPausedAvatar = tester.widget<ChatKernelAvatar>(
-          find.descendant(
-            of: coordPausedRow,
-            matching: find.byType(ChatKernelAvatar),
-          ),
-        );
-        expect(coordPausedAvatar.kernelId, 'antigravity');
-        expect(coordPausedAvatar.outbound, isTrue);
-        expect(
-          find.descendant(
-            of: coordPausedRow,
-            matching: find.text('gemini-4-neon · XHigh'),
-          ),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('orchestrator-coordinator-resume-inline')),
-          findsOneWidget,
-        );
-
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-coordinator-resume-inline')),
-        );
-        await _settleDock(tester);
-        expect(host.resumeCoordinatorCalls, 1);
-        expect(runtime.snapshot.coordinatorPaused, false);
-        expect(
-          find.byKey(const ValueKey('orchestrator-coordinator-paused-row')),
-          findsNothing,
-        );
-      },
-    );
-
-    testWidgets(
-      '恢复全部 is hidden when workers are merely waiting (not paused), and appears only when paused',
-      (tester) async {
-        final host = _TestHostDelegate(
-          probes: {
-            'alpha': const OrchestratorLiveProbe(
-              isOpen: true,
-              isStreaming: false,
-            ),
-            'beta': const OrchestratorLiveProbe(
-              isOpen: true,
-              isStreaming: false,
-            ),
-          },
-        );
-        final runtime = _makeRuntime(host: host, sessionId: 'waiting-idle-1');
+        final host = _TestHostDelegate();
+        final runtime = _makeRuntime(host: host, sessionId: 'graph-small-pan');
         addTearDown(runtime.dispose);
 
         await runtime.recordSpawn(
@@ -1278,147 +2075,222 @@ void main() {
           sessionId: 'sid-alpha',
           agent: 'claude-code',
           model: 'claude-sonnet-4-6',
-          brief: '等待指令 A',
+          brief: 'Alpha task',
         );
         await runtime.recordSpawn(
           name: 'beta',
           sessionId: 'sid-beta',
-          agent: 'codex',
-          model: 'gpt-5.4-codex',
-          brief: '等待指令 B',
+          agent: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          brief: 'Beta task',
         );
 
+        final opened = <OrchestratorMemberView>[];
         await tester.pumpWidget(
-          _wrapDock(child: OrchestratorBoardDock(runtime: runtime)),
-        );
-        await _settleDock(tester);
-
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        );
-        await _settleDock(tester);
-
-        // Both workers are merely waiting (unpaused): neither 暂停全部 nor 恢复全部 should appear.
-        expect(
-          find.byKey(const ValueKey('orchestrator-dock-pause-all')),
-          findsNothing,
-        );
-        expect(
-          find.byKey(const ValueKey('orchestrator-dock-resume-all')),
-          findsNothing,
-        );
-        expect(find.text('恢复全部'), findsNothing);
-
-        // Even if coordinator is paused, 恢复全部 (for workers) stays hidden; only 恢复主控 shows.
-        await runtime.pauseMember(orchestratorCoordinatorName);
-        await _settleDock(tester);
-        expect(
-          find.byKey(const ValueKey('orchestrator-coordinator-resume')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('orchestrator-dock-resume-all')),
-          findsNothing,
-        );
-
-        // Pausing a worker makes 恢复全部 appear, and clicking it resumes ONLY the paused worker.
-        await runtime.pauseMember('alpha');
-        await _settleDock(tester);
-        expect(
-          find.byKey(const ValueKey('orchestrator-dock-resume-all')),
-          findsOneWidget,
-        );
-        expect(find.text('恢复全部'), findsOneWidget);
-
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-dock-resume-all')),
-        );
-        await _settleDock(tester);
-        expect(host.resumedMembers, ['alpha']);
-        expect(host.resumeCoordinatorCalls, 0);
-      },
-    );
-
-    testWidgets(
-      'in-flight pending state prevents double-click and catches OrchestratorGateException with dismissible inline error',
-      (tester) async {
-        final gate = Completer<void>();
-        final host = _TestHostDelegate(
-          probes: {
-            'worker': const OrchestratorLiveProbe(
-              isOpen: true,
-              isStreaming: true,
-              currentActivity: '处理任务',
+          _wrapPanel(
+            width: 560,
+            child: OrchestratorSidePanel(
+              runtime: runtime,
+              onOpenMember: opened.add,
             ),
-          },
-        )..pauseGate = gate;
-        final runtime = _makeRuntime(host: host, sessionId: 'pending-err-1');
-        addTearDown(runtime.dispose);
-
-        await runtime.recordSpawn(
-          name: 'worker',
-          sessionId: 'sid-worker',
-          agent: 'codex',
-          model: 'gpt-5.4-codex',
-          brief: '执行构建',
-        );
-
-        await tester.pumpWidget(
-          _wrapDock(child: OrchestratorBoardDock(runtime: runtime)),
+          ),
         );
         await _settleDock(tester);
 
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
+        final viewerFinder = find.byType(InteractiveViewer);
+        final coordFinder = find.byKey(
+          const ValueKey('graph-node-coordinator'),
         );
-        await _settleDock(tester);
+        final betaFinder = find.byKey(const ValueKey('graph-node-beta'));
+        final viewport = tester.getRect(viewerFinder);
+        final coordInit = tester.getRect(coordFinder);
+        final panY = viewport.top + 12;
 
-        // First tap starts async pauseWorkers and enters pending state.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-dock-pause-all')),
-        );
-        await tester.pump();
-        expect(host.pausedMembers, ['worker']);
-        expect(find.byType(CircularProgressIndicator), findsWidgets);
+        expect(find.text('100%'), findsOneWidget);
+        expect(coordInit.left, greaterThanOrEqualTo(viewport.left));
 
-        // Second tap while still pending must be ignored (no duplicate call).
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-dock-pause-all')),
-        );
-        await tester.pump();
-        expect(host.pausedMembers, ['worker']);
-
-        // Fail with OrchestratorGateException -> surfaced inline, no unhandled error.
-        host.pauseError = const OrchestratorGateException(
-          code: 'pause_blocked',
-          message: '工作节点正在执行临界写入，暂不可暂停',
-        );
-        gate.complete();
-        await _settleDock(tester);
-
-        expect(tester.takeException(), isNull);
+        // Panning far right clamps at exactly +240px around the viewport.
+        for (var i = 0; i < 2; i++) {
+          await tester.dragFrom(
+            Offset(viewport.left + 20, panY),
+            const Offset(360, 0),
+          );
+          await tester.pumpAndSettle();
+        }
         expect(
-          find.byKey(const ValueKey('orchestrator-control-error')),
-          findsOneWidget,
+          tester.getRect(coordFinder).left - coordInit.left,
+          closeTo(240.0, 2.0),
         );
-        expect(find.textContaining('工作节点正在执行临界写入，暂不可暂停'), findsOneWidget);
 
-        // Dismiss inline error notice cleanly.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-control-error-dismiss')),
-        );
-        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await tester.pumpAndSettle();
+
+        // Panning far left clamps at exactly -240px around the viewport.
+        for (var i = 0; i < 2; i++) {
+          await tester.dragFrom(
+            Offset(viewport.right - 20, panY),
+            const Offset(-360, 0),
+          );
+          await tester.pumpAndSettle();
+        }
         expect(
-          find.byKey(const ValueKey('orchestrator-control-error')),
-          findsNothing,
+          tester.getRect(coordFinder).left - coordInit.left,
+          closeTo(-240.0, 2.0),
         );
+
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await tester.pumpAndSettle();
+
+        // Dragging a node past the initial scene width expands sceneSize and
+        // pan bounds so the moved node stays reachable and tappable.
+        for (var step = 0; step < 2; step++) {
+          final betaNow = tester.getRect(betaFinder);
+          final drag = await tester.startGesture(
+            betaNow.center,
+            kind: PointerDeviceKind.mouse,
+          );
+          await drag.moveBy(const Offset(10, 0));
+          await tester.pump();
+          await drag.moveBy(const Offset(260, 0));
+          await tester.pump();
+          await drag.up();
+          await tester.pumpAndSettle();
+
+          await tester.dragFrom(
+            Offset(viewport.right - 20, panY),
+            const Offset(-260, 0),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        final betaMoved = tester.getRect(betaFinder);
+        expect(betaMoved.left, greaterThanOrEqualTo(viewport.left));
+        expect(betaMoved.right, lessThanOrEqualTo(viewport.right));
+        await tester.tapAt(betaMoved.center);
+        await tester.pump();
+        expect(opened.map((m) => m.name), ['beta']);
       },
     );
   });
 
-  group('State preservation across collapse/expand', () {
+  group('OrchestratorSidePanel narrow layout & pause UI removal', () {
     testWidgets(
-      'preserves board feed filter and graph replay cursor across dock collapse and expand',
+      'at 280px minimum side panel width, all 3 tabs fit cleanly and zero pause/resume UI is rendered even when runtime has paused members',
+      (tester) async {
+        final host = _TestHostDelegate(
+          probes: {
+            'w1': const OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: true,
+              currentActivity: '构建中',
+            ),
+            'w2': const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+          },
+        );
+        final runtime = _makeRuntime(host: host, sessionId: 'narrow-280');
+        addTearDown(runtime.dispose);
+        await runtime.setTitle('超长编排任务标题测试最小侧栏宽度');
+        await runtime.recordSpawn(
+          name: 'w1',
+          sessionId: 'sid-w1',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          brief: 'task 1',
+        );
+        await runtime.recordSpawn(
+          name: 'w2',
+          sessionId: 'sid-w2',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'task 2',
+        );
+        await runtime.postMessage(from: 'w1', text: '@w2 同步接口');
+        await runtime.pauseMember('w2');
+        await runtime.pauseMember(orchestratorCoordinatorName);
+        runtime.recordStallAlert(
+          OrchestratorStallAlert(
+            seq: 3,
+            reason: '短暂停滞',
+            createdAt: DateTime.utc(2026, 12, 30, 10, 0),
+          ),
+        );
+
+        await tester.pumpWidget(
+          _wrapPanel(
+            width: 280,
+            height: 500,
+            child: OrchestratorSidePanel(runtime: runtime),
+          ),
+        );
+        await _settleDock(tester);
+        expect(tester.takeException(), isNull);
+
+        for (final key in const [
+          'orchestrator-tab-overview',
+          'orchestrator-tab-agents',
+          'orchestrator-tab-activity',
+        ]) {
+          final finder = find.byKey(ValueKey(key));
+          expect(finder, findsOneWidget, reason: 'missing $key at 280px');
+          final rect = tester.getRect(finder);
+          expect(
+            rect.left,
+            greaterThanOrEqualTo(0.0),
+            reason: '$key clipped on left',
+          );
+          expect(
+            rect.right,
+            lessThanOrEqualTo(280.0 + 0.01),
+            reason: '$key overflows 280px (right=${rect.right})',
+          );
+        }
+
+        // Default Overview (Graph) tab omits pause icons / 已暂停 labels.
+        expect(find.textContaining('已暂停'), findsNothing);
+        expect(find.byIcon(Codicons.debugPause), findsNothing);
+
+        // Switching to Agents tab also renders zero pause/resume controls,
+        // paused rows, or 已暂停 labels.
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));
+        await _settleDock(tester);
+        expect(
+          find.byKey(const ValueKey('orchestrator-dock-pause-all')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-dock-resume-all')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-coordinator-pause')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-coordinator-resume')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-coordinator-paused-row')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-member-pause-w1')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-member-resume-w2')),
+          findsNothing,
+        );
+        expect(find.textContaining('已暂停'), findsNothing);
+        expect(find.text('恢复全部'), findsNothing);
+        expect(find.text('暂停全部'), findsNothing);
+      },
+    );
+  });
+
+  group('State preservation across tab switches', () {
+    testWidgets(
+      'full-height side panel expands graph canvas beyond 208px without bottom replay bar',
       (tester) async {
         final host = _TestHostDelegate(
           probes: {
@@ -1453,131 +2325,36 @@ void main() {
         await runtime.postMessage(from: 'bob', text: '@alice 收到，开始实现');
 
         await tester.pumpWidget(
-          _wrapDock(child: OrchestratorBoardDock(runtime: runtime)),
-        );
-        await _settleDock(tester);
-
-        // Expand, switch to 消息板, select filter 'alice'.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        );
-        await _settleDock(tester);
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-board')));
-        await _settleDock(tester);
-        await tester.tap(find.byKey(const ValueKey('board-filter-alice')));
-        await _settleDock(tester);
-        expect(find.byKey(const ValueKey('board-msg-3')), findsOneWidget);
-        expect(find.byKey(const ValueKey('board-msg-4')), findsNothing);
-
-        // Collapse dock, then expand again -> alice filter is preserved!
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        );
-        await _settleDock(tester);
-        expect(find.byKey(const ValueKey('board-msg-3')), findsNothing);
-
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        );
-        await _settleDock(tester);
-        expect(find.byKey(const ValueKey('board-msg-3')), findsOneWidget);
-        expect(find.byKey(const ValueKey('board-msg-4')), findsNothing);
-
-        // Switch to 关系图, enter replay mode at step 2/4.
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
-        await _settleDock(tester);
-        await tester.tap(find.byKey(const ValueKey('graph-replay-start')));
-        await tester.pump();
-        await tester.tap(find.byKey(const ValueKey('graph-replay-next')));
-        await tester.pump();
-        await tester.tap(find.byKey(const ValueKey('graph-replay-next')));
-        await tester.pump();
-        expect(find.text('2/4'), findsOneWidget);
-
-        // Collapse and expand -> graph replay cursor 2/4 is preserved!
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        );
-        await _settleDock(tester);
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        );
-        await _settleDock(tester);
-        expect(find.text('2/4'), findsOneWidget);
-
-        // Switch back to Overview with a working worker -> PixelLoader runs while
-        // open, and TickerMode is disabled when collapsed into Offstage.
-        host.setProbe(
-          'alice',
-          const OrchestratorLiveProbe(
-            isOpen: true,
-            isStreaming: true,
-            currentActivity: '编码中',
+          _wrapPanel(
+            width: 560,
+            height: 680,
+            child: OrchestratorSidePanel(runtime: runtime),
           ),
         );
-        runtime.notifyLiveChanged();
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-tab-overview')),
-        );
         await _settleDock(tester);
 
-        final overviewLoader = find.byType(PixelLoader);
-        expect(overviewLoader, findsOneWidget);
-        final openTickerMode = tester.widget<TickerMode>(
-          find
-              .ancestor(of: overviewLoader, matching: find.byType(TickerMode))
-              .first,
-        );
-        expect(openTickerMode.enabled, isTrue);
-
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        );
-        await _settleDock(tester);
-
-        final collapsedLoader = find.byType(PixelLoader, skipOffstage: false);
-        expect(collapsedLoader, findsOneWidget);
-        final collapsedOffstage = tester.widget<Offstage>(
-          find
-              .ancestor(
-                of: collapsedLoader,
-                matching: find.byType(Offstage, skipOffstage: false),
-              )
-              .first,
-        );
-        expect(collapsedOffstage.offstage, isTrue);
-        final collapsedTickerMode = tester.widget<TickerMode>(
-          find
-              .ancestor(
-                of: collapsedLoader,
-                matching: find.byType(TickerMode, skipOffstage: false),
-              )
-              .first,
-        );
-        expect(collapsedTickerMode.enabled, isFalse);
+        // Default tab is 总览 (graph view) -> InteractiveViewer utilizes full side panel height (680 - 36px header = 644px).
+        final viewerSize = tester.getSize(find.byType(InteractiveViewer));
+        expect(viewerSize.height, greaterThan(550));
+        expect(find.byKey(const ValueKey('graph-replay-slider')), findsNothing);
+        expect(find.byKey(const ValueKey('graph-replay-live')), findsNothing);
       },
     );
   });
 
-  group('OrchestratorBoardFeed filtered unseen counter & scrollToBottom', () {
+  group('OrchestratorBoardFeed circular scroll-to-bottom & auto-follow', () {
     testWidgets(
-      'filtered unseen badge ignores other posters, resets on filter switch, and clears even when content does not overflow',
+      'shows circular scroll-to-bottom button when scrolled up, re-anchors on reaching bottom, and auto-follows new posts',
       (tester) async {
         final baseTs = DateTime.utc(2026, 12, 25, 10, 0, 0);
         final messages = <OrchestratorBoardMessage>[
-          for (var i = 1; i <= 12; i++)
+          for (var i = 1; i <= 14; i++)
             OrchestratorBoardMessage(
               seq: i,
               ts: baseTs.add(Duration(seconds: i)),
-              from: 'alice',
-              text: 'alice 的进度消息 #$i，内容足够长以保证列表可以滚动查看历史记录',
+              from: i.isOdd ? 'alice' : 'bob',
+              text: '进度消息 #$i，内容足够长以保证列表可以滚动查看历史记录',
             ),
-          OrchestratorBoardMessage(
-            seq: 13,
-            ts: baseTs.add(const Duration(seconds: 13)),
-            from: 'bob',
-            text: 'bob 的单条消息',
-          ),
         ];
 
         Widget buildFeed(List<OrchestratorBoardMessage> list) {
@@ -1587,107 +2364,86 @@ void main() {
               body: SizedBox(
                 width: 480,
                 height: 200,
-                child: OrchestratorBoardFeed(messages: list, members: const []),
+                child: OrchestratorBoardFeed(
+                  messages: list,
+                  members: const [],
+                  fillHeight: true,
+                ),
               ),
             ),
           );
         }
 
+        bool isJumpButtonVisible() {
+          final op = tester.widget<AnimatedOpacity>(
+            find.byKey(const ValueKey('board-jump-latest-opacity')),
+          );
+          final ign = tester.widget<IgnorePointer>(
+            find.byKey(const ValueKey('board-jump-latest-ignore')),
+          );
+          return op.opacity == 1.0 && !ign.ignoring;
+        }
+
         await tester.pumpWidget(buildFeed(List.of(messages)));
         await tester.pumpAndSettle();
 
-        // Filter to alice and scroll to the very top (not at bottom).
-        await tester.tap(find.byKey(const ValueKey('board-filter-alice')));
-        await tester.pumpAndSettle();
+        // Starts anchored at bottom with scroll-to-bottom button hidden.
+        expect(isJumpButtonVisible(), isFalse);
+        expect(find.byKey(const ValueKey('board-filter-all')), findsNothing);
+        expect(find.byIcon(Icons.arrow_downward_rounded), findsOneWidget);
 
+        // Scroll up to top -> circular scroll-to-bottom button appears.
         final scrollFinder = find.byKey(
           const ValueKey('orchestrator-board-scroll'),
         );
-        final scrollState = tester.widget<ListView>(scrollFinder);
-        scrollState.controller!.jumpTo(0);
+        final scrollView = tester.widget<BoxScrollView>(scrollFinder);
+        scrollView.controller!.jumpTo(0);
         await tester.pumpAndSettle();
+        expect(isJumpButtonVisible(), isTrue);
 
-        // Jump-latest pill visible without unseen badge.
-        expect(find.byKey(const ValueKey('board-jump-latest')), findsOneWidget);
-        expect(find.text('最新'), findsOneWidget);
-
-        // Bob posts twice while filtered to alice -> unseen badge MUST NOT inflate!
-        messages.addAll([
-          OrchestratorBoardMessage(
-            seq: 14,
-            ts: baseTs.add(const Duration(seconds: 14)),
-            from: 'bob',
-            text: 'bob 新增消息 14',
-          ),
+        // New message arriving while scrolled up does NOT yank scroll away from top.
+        messages.add(
           OrchestratorBoardMessage(
             seq: 15,
             ts: baseTs.add(const Duration(seconds: 15)),
             from: 'bob',
             text: 'bob 新增消息 15',
           ),
-        ]);
+        );
         await tester.pumpWidget(buildFeed(List.of(messages)));
         await tester.pumpAndSettle();
-        expect(find.text('最新'), findsOneWidget);
-        expect(find.textContaining('(+'), findsNothing);
+        expect(scrollView.controller!.position.pixels, lessThan(20));
+        expect(isJumpButtonVisible(), isTrue);
 
-        // Alice posts once -> unseen badge shows (+1).
+        // Scrolling back down to bottom manually hides button and re-anchors!
+        scrollView.controller!.jumpTo(
+          scrollView.controller!.position.maxScrollExtent,
+        );
+        await tester.pumpAndSettle();
+        expect(isJumpButtonVisible(), isFalse);
+
+        // Next incoming message auto-scrolls to bottom automatically!
         messages.add(
           OrchestratorBoardMessage(
             seq: 16,
             ts: baseTs.add(const Duration(seconds: 16)),
             from: 'alice',
-            text: 'alice 新增消息 16',
+            text: 'alice 触底自动跟随消息 16',
           ),
         );
         await tester.pumpWidget(buildFeed(List.of(messages)));
         await tester.pumpAndSettle();
-        expect(find.text('最新 (+1)'), findsOneWidget);
+        expect(find.byKey(const ValueKey('board-msg-16')), findsOneWidget);
+        expect(isJumpButtonVisible(), isFalse);
 
-        // Switching filter to bob (only 3 messages, does not overflow) resets unseen count & hides pill.
-        await tester.tap(find.byKey(const ValueKey('board-filter-bob')));
+        // Scroll up again and tap the circular scroll-to-bottom button.
+        scrollView.controller!.jumpTo(0);
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('board-jump-latest')), findsNothing);
-        expect(find.textContaining('(+'), findsNothing);
-
-        // Verify tapping 最新 (+N) clears badge even if maxScrollExtent becomes <= 0.
-        await tester.tap(find.byKey(const ValueKey('board-filter-alice')));
+        expect(isJumpButtonVisible(), isTrue);
+        await tester.tap(find.byKey(const ValueKey('board-jump-latest')));
         await tester.pumpAndSettle();
-        scrollState.controller!.jumpTo(0);
-        await tester.pumpAndSettle();
-        messages.add(
-          OrchestratorBoardMessage(
-            seq: 17,
-            ts: baseTs.add(const Duration(seconds: 17)),
-            from: 'alice',
-            text: 'alice 新增消息 17',
-          ),
-        );
-        await tester.pumpWidget(buildFeed(List.of(messages)));
-        await tester.pumpAndSettle();
-        expect(find.text('最新 (+1)'), findsOneWidget);
-
-        // Shrink list to 1 message (maxScrollExtent <= 0) while keeping unseen state, then tap pill.
-        final shortMessages = <OrchestratorBoardMessage>[
-          messages.last,
-          OrchestratorBoardMessage(
-            seq: 18,
-            ts: baseTs.add(const Duration(seconds: 18)),
-            from: 'bob',
-            text: 'bob 18',
-          ),
-        ];
-        await tester.pumpWidget(buildFeed(shortMessages));
-        await tester.pump();
-        if (find
-            .byKey(const ValueKey('board-jump-latest'))
-            .evaluate()
-            .isNotEmpty) {
-          await tester.tap(find.byKey(const ValueKey('board-jump-latest')));
-          await tester.pump();
-        }
-        expect(find.byKey(const ValueKey('board-jump-latest')), findsNothing);
-        expect(find.textContaining('(+'), findsNothing);
+        expect(find.byKey(const ValueKey('board-msg-16')), findsOneWidget);
+        expect(isJumpButtonVisible(), isFalse);
       },
     );
   });
@@ -1911,10 +2667,13 @@ void main() {
       'OrchestratorGraphView painter shouldRepaint compares edges and rects by value',
       (tester) async {
         final ts = DateTime.utc(2026, 12, 25, 11, 0, 0);
-        OrchestratorSnapshot makeSnap({required String activity}) {
+        OrchestratorSnapshot makeSnap({
+          required String activity,
+          int replyCount = 1,
+        }) {
           return OrchestratorSnapshot(
             title: 'Graph perf',
-            head: 2,
+            head: 1 + replyCount,
             members: [
               OrchestratorMemberView(
                 name: 'w1',
@@ -1933,16 +2692,17 @@ void main() {
                 mentions: const ['w1'],
                 isBrief: true,
               ),
-              OrchestratorBoardMessage(
-                seq: 2,
-                ts: ts.add(const Duration(seconds: 5)),
-                from: 'w1',
-                text: '@指挥官 progress',
-                mentions: const [orchestratorCoordinatorName],
-              ),
+              for (var i = 0; i < replyCount; i++)
+                OrchestratorBoardMessage(
+                  seq: 2 + i,
+                  ts: ts.add(Duration(seconds: 5 + i)),
+                  from: 'w1',
+                  text: '@指挥官 progress ${i + 1}',
+                  mentions: const [orchestratorCoordinatorName],
+                ),
             ],
-            edges: const [
-              OrchestratorEdge(
+            edges: [
+              const OrchestratorEdge(
                 from: orchestratorCoordinatorName,
                 to: 'w1',
                 directCount: 1,
@@ -1950,7 +2710,7 @@ void main() {
               OrchestratorEdge(
                 from: 'w1',
                 to: orchestratorCoordinatorName,
-                directCount: 1,
+                directCount: replyCount,
               ),
             ],
           );
@@ -2001,10 +2761,21 @@ void main() {
 
         expect(painter2.shouldRepaint(painter1), isFalse);
 
-        // Switching to replay step 1 changes active edges -> shouldRepaint must be true.
-        await tester.tap(find.byKey(const ValueKey('graph-replay-start')));
-        await tester.pump();
-        await tester.tap(find.byKey(const ValueKey('graph-replay-next')));
+        // Updating edge counts changes painted edges -> shouldRepaint must be true.
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: SizedBox(
+                width: 480,
+                height: 280,
+                child: OrchestratorGraphView(
+                  snapshot: makeSnap(activity: 'step 2', replyCount: 2),
+                ),
+              ),
+            ),
+          ),
+        );
         await tester.pump();
         final painter3 = tester
             .widget<CustomPaint>(
@@ -2016,23 +2787,43 @@ void main() {
     );
 
     testWidgets(
-      'short board feed shrinks tightly below 340px and graph scrubber keeps Live when clicking rightmost edge',
+      'OrchestratorBoardFeed(fillHeight: true) degrades safely under unbounded vertical constraints',
       (tester) async {
-        final host = _TestHostDelegate();
-        final runtime = _makeRuntime(
-          host: host,
-          sessionId: 'sess-compact-feed',
+        final ts = DateTime.utc(2026, 12, 28, 10, 0);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: OrchestratorBoardFeed(
+                  fillHeight: true,
+                  messages: [
+                    OrchestratorBoardMessage(
+                      seq: 1,
+                      ts: ts,
+                      from: 'alice',
+                      text: 'Unbounded scroll safety test',
+                    ),
+                  ],
+                  members: const [],
+                ),
+              ),
+            ),
+          ),
         );
-        addTearDown(runtime.dispose);
-        runtime.enter();
-        await runtime.recordSpawn(
-          name: 'alice',
-          sessionId: 's-a',
-          agent: 'claude-code',
-          model: 'claude-sonnet-4-6',
-          brief: 'Single compact brief',
+        await _settleDock(tester);
+        expect(tester.takeException(), isNull);
+        expect(
+          find.textContaining('Unbounded scroll safety test'),
+          findsOneWidget,
         );
+      },
+    );
 
+    testWidgets(
+      'standalone short board feed shrinks tightly when fillHeight is false',
+      (tester) async {
+        final ts = DateTime.utc(2026, 12, 28, 10, 0);
         await tester.pumpWidget(
           MaterialApp(
             theme: buildAppTheme(),
@@ -2041,7 +2832,17 @@ void main() {
                 alignment: Alignment.bottomCenter,
                 child: SizedBox(
                   width: 560,
-                  child: OrchestratorBoardDock(runtime: runtime),
+                  child: OrchestratorBoardFeed(
+                    messages: [
+                      OrchestratorBoardMessage(
+                        seq: 1,
+                        ts: ts,
+                        from: 'alice',
+                        text: 'Single compact brief',
+                      ),
+                    ],
+                    members: const [],
+                  ),
                 ),
               ),
             ),
@@ -2049,106 +2850,648 @@ void main() {
         );
         await _settleDock(tester);
 
-        // Open dock and switch to 消息板 with only 1 message -> feed must NOT
-        // balloon to 340px maxExpandedHeight!
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        );
-        await _settleDock(tester);
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-board')));
-        await _settleDock(tester);
-
         final feedHeight = tester
             .getSize(find.byKey(const ValueKey('orchestrator-board-scroll')))
             .height;
         expect(feedHeight, lessThan(160));
-
-        // Switch to 关系图: tapping the rightmost end of the scrubber while in
-        // Live mode must keep Live active (not turn off the Live pill).
-        await runtime.postMessage(from: 'alice', text: '@指挥官 [done] ok');
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
-        await _settleDock(tester);
-
-        final scrubberFinder = find.byKey(
-          const ValueKey('graph-replay-slider'),
-        );
-        final livePillFinder = find.byKey(const ValueKey('graph-replay-live'));
-        BoxDecoration liveDecoration() =>
-            tester
-                    .widget<Container>(
-                      find
-                          .descendant(
-                            of: livePillFinder,
-                            matching: find.byType(Container),
-                          )
-                          .first,
-                    )
-                    .decoration!
-                as BoxDecoration;
-
-        expect(liveDecoration().color, isNot(Colors.transparent));
-
-        final scrubberRect = tester.getRect(scrubberFinder);
-        await tester.tapAt(
-          Offset(scrubberRect.right - 2, scrubberRect.center.dy),
-        );
-        await tester.pump();
-        // Still Live: Live pill stays lit (green tinted background).
-        expect(liveDecoration().color, isNot(Colors.transparent));
-
-        // Tapping the left side enters replay mode cleanly and turns off Live.
-        await tester.tapAt(
-          Offset(scrubberRect.left + 2, scrubberRect.center.dy),
-        );
-        await tester.pump();
-        expect(find.text('0/2'), findsOneWidget);
-        expect(liveDecoration().color, Colors.transparent);
       },
     );
 
-    testWidgets('shows coordinator quota/auth warning label in header', (
-      tester,
-    ) async {
-      final host = _TestHostDelegate();
-      final runtime = OrchestratorRuntime(
-        host: host,
-        sessionId: 'dock-coord-block',
-      )..enter();
-      addTearDown(runtime.dispose);
-      await runtime.recordSpawn(
-        name: 'backend',
-        sessionId: 's-be',
-        agent: 'claude-code',
-        model: 'claude-opus-4-6',
-        brief: 'Build API',
+    testWidgets(
+      'shows coordinator quota/auth warning label in side panel header',
+      (tester) async {
+        final host = _TestHostDelegate();
+        final runtime = OrchestratorRuntime(
+          host: host,
+          sessionId: 'panel-coord-block',
+        )..enter();
+        addTearDown(runtime.dispose);
+        await runtime.recordSpawn(
+          name: 'backend',
+          sessionId: 's-be',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'Build API',
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: SizedBox(
+                width: 560,
+                height: 480,
+                child: OrchestratorSidePanel(runtime: runtime),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        runtime.setCoordinatorBlock(
+          OrchestratorCoordinatorBlock(
+            kind: OrchestratorCoordinatorBlockKind.quota,
+            reason: 'Individual quota reached',
+            detectedAt: DateTime.utc(2026, 12, 28, 10, 0),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('额度受限'), findsOneWidget);
+
+        runtime.setCoordinatorBlock(
+          OrchestratorCoordinatorBlock(
+            kind: OrchestratorCoordinatorBlockKind.auth,
+            reason: '401 Unauthorized',
+            detectedAt: DateTime.utc(2026, 12, 28, 10, 0),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('需登录'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'OrchestratorRunningBar shimmers running count label while workers run and keeps alert-only label static',
+      (tester) async {
+        final host = _TestHostDelegate();
+        final runtime = OrchestratorRuntime(
+          runtimeId: 'rt-running-shimmer',
+          sessionId: 'coord-running-shimmer',
+          host: host,
+          boardStore: OrchestratorBoardStore(
+            storage: MemoryOrchestratorBoardStorage(),
+          ),
+          clock: () => DateTime.utc(2026, 12, 30, 12, 0),
+        );
+        addTearDown(runtime.dispose);
+        runtime.restoreEnabled(true);
+        await runtime.setTitle('编排扫光验证');
+        await runtime.recordSpawn(
+          name: 'worker-1',
+          sessionId: 's-w1',
+          agent: 'antigravity',
+          model: 'gemini-4-neon',
+          brief: 'Build',
+        );
+        host.setProbe(
+          'worker-1',
+          const OrchestratorLiveProbe(isOpen: true, isStreaming: true),
+        );
+        runtime.notifyLiveChanged();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SizedBox(
+                width: 600,
+                child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          find.byWidgetPredicate(
+            (w) =>
+                w is ShimmerText &&
+                w.key == const ValueKey('orchestrator-running-label'),
+          ),
+          findsOneWidget,
+        );
+
+        // When no worker is running (alert-only state), label stays static.
+        host.setProbe(
+          'worker-1',
+          const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+        );
+        runtime.recordStallAlert(
+          OrchestratorStallAlert(
+            seq: 1,
+            reason: '等待确认',
+            createdAt: DateTime.utc(2026, 12, 30, 12, 1),
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(ShimmerText), findsNothing);
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-alert-label')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'OrchestratorRunningBar fills remaining badge slots up to maxVisibleIcons with dimmed inactive teammates and excludes killed members',
+      (tester) async {
+        final host = _TestHostDelegate();
+        final runtime = OrchestratorRuntime(
+          runtimeId: 'rt-inactive-badges',
+          sessionId: 'coord-inactive-badges',
+          host: host,
+          boardStore: OrchestratorBoardStore(
+            storage: MemoryOrchestratorBoardStorage(),
+          ),
+          clock: () => DateTime.utc(2026, 12, 30, 12, 0),
+        );
+        addTearDown(runtime.dispose);
+        runtime.restoreEnabled(true);
+        await runtime.setTitle('多成员堆叠展示');
+
+        await runtime.recordSpawn(
+          name: 'stopped-old',
+          sessionId: 's-old',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          brief: 'old',
+        );
+        await runtime.recordSpawn(
+          name: 'stopped-new',
+          sessionId: 's-new',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'new',
+        );
+        await runtime.recordSpawn(
+          name: 'waiting-1',
+          sessionId: 's-wait',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          brief: 'wait',
+        );
+        await runtime.recordSpawn(
+          name: 'killed-1',
+          sessionId: 's-killed',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'killed',
+        );
+        await runtime.recordKill('killed-1', reason: 'done');
+        await runtime.recordSpawn(
+          name: 'active-1',
+          sessionId: 's-act',
+          agent: 'antigravity',
+          model: 'gemini-4-neon',
+          brief: 'active',
+        );
+
+        host.setProbe(
+          'waiting-1',
+          const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+        );
+        host.setProbe(
+          'active-1',
+          const OrchestratorLiveProbe(isOpen: true, isStreaming: true),
+        );
+        runtime.notifyLiveChanged();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SizedBox(
+                width: 600,
+                child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+              ),
+            ),
+          ),
+        );
+        await _settleDock(tester);
+
+        // 1 active + 1 waiting + 2 stopped (newest first) = 4 icons (<= 5),
+        // killed excluded, and no "+N" overflow.
+        final activeBadge = find.byKey(
+          const ValueKey('orchestrator-running-badge-active-1'),
+        );
+        final waitingBadge = find.byKey(
+          const ValueKey('orchestrator-running-badge-waiting-1'),
+        );
+        final stoppedNewBadge = find.byKey(
+          const ValueKey('orchestrator-running-badge-stopped-new'),
+        );
+        final stoppedOldBadge = find.byKey(
+          const ValueKey('orchestrator-running-badge-stopped-old'),
+        );
+        expect(activeBadge, findsOneWidget);
+        expect(waitingBadge, findsOneWidget);
+        expect(stoppedNewBadge, findsOneWidget);
+        expect(stoppedOldBadge, findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-badge-killed-1')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-overflow')),
+          findsNothing,
+        );
+        expect(find.text('正在运行 1'), findsOneWidget);
+
+        // Active badge stays vivid (opacity 1.0), inactive teammates are dimmed (< 1.0).
+        double opacityOf(Finder badge) => tester
+            .widget<AnimatedOpacity>(
+              find.descendant(
+                of: badge,
+                matching: find.byType(AnimatedOpacity),
+              ),
+            )
+            .opacity;
+        expect(opacityOf(activeBadge), 1.0);
+        expect(opacityOf(waitingBadge), lessThan(0.6));
+        expect(opacityOf(stoppedNewBadge), lessThan(0.6));
+        expect(opacityOf(stoppedOldBadge), lessThan(0.6));
+
+        // Left-side 3D ticker falls back to active worker's brief first line
+        // with DockBar.fontSize typography.
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-ticker')),
+          findsOneWidget,
+        );
+        final tickerText = tester.widget<Text>(
+          find.byKey(const ValueKey('orchestrator-running-ticker-text')),
+        );
+        expect(tickerText.textSpan?.toPlainText(), 'active-1 · active');
+        expect(tickerText.strutStyle?.fontSize, DockBar.fontSize);
+
+        // Verify reverse z-order: index 0 (active-1) is painted last (top-most)
+        // while trailing dimmed teammates sit underneath.
+        final stack = tester.widget<Stack>(
+          find.byKey(const ValueKey('orchestrator-running-icon-stack')),
+        );
+        expect(stack.children.map((w) => w.key).toList(), const [
+          ValueKey('orchestrator-running-badge-stopped-old'),
+          ValueKey('orchestrator-running-badge-stopped-new'),
+          ValueKey('orchestrator-running-badge-waiting-1'),
+          ValueKey('orchestrator-running-badge-active-1'),
+        ]);
+      },
+    );
+
+    test('computeOrchestratorVisibleIconCap adapts monotonically across widths, overflow cliff, title and warning budgets', () {
+      expect(
+        computeOrchestratorVisibleIconCap(
+          availableWidth: 600,
+          candidateCount: 0,
+          totalMemberCount: 0,
+          hasTitle: true,
+          hasWarning: false,
+          interactive: true,
+        ),
+        0,
+      );
+      expect(
+        computeOrchestratorVisibleIconCap(
+          availableWidth: double.infinity,
+          candidateCount: 15,
+          totalMemberCount: 15,
+          hasTitle: true,
+          hasWarning: true,
+          interactive: true,
+        ),
+        OrchestratorRunningBar.maxVisibleIcons,
+      );
+      expect(
+        computeOrchestratorVisibleIconCap(
+          availableWidth: 0,
+          candidateCount: 5,
+          totalMemberCount: 10,
+          hasTitle: true,
+          hasWarning: true,
+          interactive: true,
+        ),
+        0,
       );
 
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(body: OrchestratorBoardDock(runtime: runtime)),
+      // Wide container comfortably displays all 5 icons.
+      expect(
+        computeOrchestratorVisibleIconCap(
+          availableWidth: 560,
+          candidateCount: 5,
+          totalMemberCount: 12,
+          hasTitle: true,
+          hasWarning: false,
+          interactive: true,
         ),
+        5,
       );
-      await tester.pump();
 
-      runtime.setCoordinatorBlock(
-        OrchestratorCoordinatorBlock(
-          kind: OrchestratorCoordinatorBlockKind.quota,
-          reason: 'Individual quota reached',
-          detectedAt: DateTime.utc(2026, 12, 28, 10, 0),
-        ),
-      );
-      await tester.pump();
-      expect(find.text('额度受限'), findsOneWidget);
+      // Monotonic non-decreasing across widths, hiding gracefully to 0 when
+      // space is too tight for both ticker and badge stack.
+      var prevCap = 0;
+      for (final width in const [140.0, 220.0, 280.0, 320.0, 380.0, 520.0]) {
+        final cap = computeOrchestratorVisibleIconCap(
+          availableWidth: width,
+          candidateCount: 5,
+          totalMemberCount: 12,
+          hasTitle: true,
+          hasWarning: false,
+          interactive: true,
+        );
+        expect(cap, greaterThanOrEqualTo(prevCap));
+        expect(cap, inInclusiveRange(0, 5));
+        prevCap = cap;
+      }
+      expect(prevCap, 5);
 
-      runtime.setCoordinatorBlock(
-        OrchestratorCoordinatorBlock(
-          kind: OrchestratorCoordinatorBlockKind.auth,
-          reason: '401 Unauthorized',
-          detectedAt: DateTime.utc(2026, 12, 28, 10, 0),
-        ),
+      // Overflow cliff check: when totalMemberCount exceeds cap, "+N" width
+      // is accounted for so the row doesn't spill past availableWidth.
+      final capWithoutOverflow = computeOrchestratorVisibleIconCap(
+        availableWidth: 330,
+        candidateCount: 5,
+        totalMemberCount: 5,
+        hasTitle: true,
+        hasWarning: false,
+        interactive: true,
       );
-      await tester.pump();
-      expect(find.text('需登录'), findsOneWidget);
+      final capWithOverflow = computeOrchestratorVisibleIconCap(
+        availableWidth: 330,
+        candidateCount: 5,
+        totalMemberCount: 6,
+        hasTitle: true,
+        hasWarning: false,
+        interactive: true,
+      );
+      expect(capWithoutOverflow, 5);
+      expect(capWithOverflow, lessThan(capWithoutOverflow));
+
+      // Higher textScale and multi-digit counts tighten or hide the badge stack
+      // so the left ticker and right count never get squeezed.
+      final capAt1x = computeOrchestratorVisibleIconCap(
+        availableWidth: 300,
+        candidateCount: 5,
+        totalMemberCount: 8,
+        runningCount: 2,
+        hasTitle: true,
+        hasWarning: false,
+        interactive: true,
+        textScale: 1.0,
+      );
+      final capAt2x = computeOrchestratorVisibleIconCap(
+        availableWidth: 300,
+        candidateCount: 5,
+        totalMemberCount: 8,
+        runningCount: 2,
+        hasTitle: true,
+        hasWarning: false,
+        interactive: true,
+        textScale: 2.0,
+      );
+      expect(capAt1x, greaterThan(0));
+      expect(capAt2x, 0);
+
+      final capSingleDigit = computeOrchestratorVisibleIconCap(
+        availableWidth: 300,
+        candidateCount: 5,
+        totalMemberCount: 8,
+        runningCount: 2,
+        hasTitle: true,
+        hasWarning: false,
+        interactive: true,
+      );
+      final capThreeDigits = computeOrchestratorVisibleIconCap(
+        availableWidth: 300,
+        candidateCount: 5,
+        totalMemberCount: 104,
+        runningCount: 104,
+        hasTitle: true,
+        hasWarning: false,
+        interactive: true,
+      );
+      expect(capThreeDigits, lessThan(capSingleDigit));
+
+      // Warning and ticker tighten the icon budget on mid-width containers.
+      final capPlain = computeOrchestratorVisibleIconCap(
+        availableWidth: 400,
+        candidateCount: 5,
+        totalMemberCount: 12,
+        hasTitle: false,
+        hasWarning: false,
+        interactive: true,
+      );
+      final capWithTitleAndWarn = computeOrchestratorVisibleIconCap(
+        availableWidth: 400,
+        candidateCount: 5,
+        totalMemberCount: 12,
+        hasTitle: true,
+        hasWarning: true,
+        interactive: true,
+      );
+      expect(capWithTitleAndWarn, lessThan(capPlain));
+
+      // Never invert width by dropping from 2 or 3 candidate icons to 1 icon +
+      // "+1/+2" (returns all 2/3 when they fit, or hides completely to 0).
+      expect(
+        computeOrchestratorVisibleIconCap(
+          availableWidth: 250,
+          candidateCount: 2,
+          totalMemberCount: 2,
+          hasTitle: true,
+          hasWarning: false,
+          interactive: true,
+        ),
+        2,
+      );
+      expect(
+        computeOrchestratorVisibleIconCap(
+          availableWidth: 270,
+          candidateCount: 3,
+          totalMemberCount: 3,
+          hasTitle: true,
+          hasWarning: false,
+          interactive: true,
+        ),
+        3,
+      );
+      expect(
+        computeOrchestratorVisibleIconCap(
+          availableWidth: 160,
+          candidateCount: 2,
+          totalMemberCount: 2,
+          hasTitle: true,
+          hasWarning: true,
+          interactive: true,
+        ),
+        0,
+      );
     });
+
+    testWidgets(
+      'OrchestratorRunningBar adapts icon count to width: caps at 5 with +N for remaining active teammates, compacts for warnings, and paints index 0 on top',
+      (tester) async {
+        final host = _TestHostDelegate();
+        final runtime = _makeRuntime(host: host, sessionId: 'bar-responsive-1');
+        addTearDown(runtime.dispose);
+        await runtime.setTitle('自适应宽窄运行条测试');
+
+        // 2 actively running + 10 waiting = 12 active teammates (capped at 5).
+        for (var i = 1; i <= 2; i++) {
+          final name = 'run-$i';
+          host.setProbe(
+            name,
+            const OrchestratorLiveProbe(isOpen: true, isStreaming: true),
+          );
+          await runtime.recordSpawn(
+            name: name,
+            sessionId: 'sid-$name',
+            agent: i == 1 ? 'antigravity' : 'claude-code',
+            model: 'default',
+            brief: 'active $i',
+          );
+        }
+        for (var i = 1; i <= 10; i++) {
+          final name = 'wait-$i';
+          host.setProbe(
+            name,
+            const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+          );
+          await runtime.recordSpawn(
+            name: name,
+            sessionId: 'sid-$name',
+            agent: 'codex',
+            model: 'gpt-5.4-codex',
+            brief: 'waiting $i',
+          );
+        }
+
+        int badgeCount() => find
+            .byWidgetPredicate(
+              (w) =>
+                  w.key is ValueKey<String> &&
+                  (w.key! as ValueKey<String>).value.startsWith(
+                    'orchestrator-running-badge-',
+                  ),
+            )
+            .evaluate()
+            .length;
+
+        // 1) Wide container (620px): 2 vivid running + 3 dimmed waiting = 5 badges + "+7".
+        await tester.pumpWidget(
+          _wrapBar(
+            width: 620,
+            locale: const Locale('zh'),
+            child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+          ),
+        );
+        await _settleDock(tester);
+        expect(tester.takeException(), isNull);
+        expect(badgeCount(), 5);
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-overflow')),
+          findsOneWidget,
+        );
+        expect(find.text('+7'), findsOneWidget);
+        expect(find.text('正在运行 2'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-badge-run-1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-badge-run-2')),
+          findsOneWidget,
+        );
+
+        // Verify active badges are vivid (1.0) and trailing waiting badges are dimmed.
+        double opacityOf(String name) => tester
+            .widget<AnimatedOpacity>(
+              find.descendant(
+                of: find.byKey(ValueKey('orchestrator-running-badge-$name')),
+                matching: find.byType(AnimatedOpacity),
+              ),
+            )
+            .opacity;
+        expect(opacityOf('run-1'), 1.0);
+        expect(opacityOf('run-2'), 1.0);
+        expect(opacityOf('wait-10'), lessThan(0.6));
+
+        // Verify z-order: run-1 (index 0) is children.last (top-most), run-2 second from top.
+        final wideStack = tester.widget<Stack>(
+          find.byKey(const ValueKey('orchestrator-running-icon-stack')),
+        );
+        expect(wideStack.children.length, 5);
+        expect(
+          wideStack.children.last.key,
+          const ValueKey('orchestrator-running-badge-run-1'),
+        );
+        expect(
+          wideStack.children[wideStack.children.length - 2].key,
+          const ValueKey('orchestrator-running-badge-run-2'),
+        );
+
+        // 2) Mid-narrow container (340px): trims dimmed teammates first and increases "+N" accordingly.
+        await tester.pumpWidget(
+          _wrapBar(
+            width: 340,
+            locale: const Locale('zh'),
+            child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+          ),
+        );
+        await _settleDock(tester);
+        expect(tester.takeException(), isNull);
+        final count340 = badgeCount();
+        expect(count340, lessThan(5));
+        expect(count340, greaterThanOrEqualTo(2));
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-badge-run-1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-badge-run-2')),
+          findsOneWidget,
+        );
+        expect(find.text('+${12 - count340}'), findsOneWidget);
+
+        // 3) Adding a warning at 440px tightens icon count further without overflow.
+        host.setProbe(
+          'wait-1',
+          const OrchestratorLiveProbe(
+            isOpen: true,
+            isStreaming: false,
+            failure: 'tool timeout',
+          ),
+        );
+        runtime.notifyLiveChanged();
+        await tester.pumpWidget(
+          _wrapBar(
+            width: 440,
+            locale: const Locale('zh'),
+            child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+          ),
+        );
+        await _settleDock(tester);
+        expect(tester.takeException(), isNull);
+        final count440WithWarning = badgeCount();
+        expect(count440WithWarning, lessThan(5));
+        expect(count440WithWarning, greaterThanOrEqualTo(1));
+        expect(find.text('+${12 - count440WithWarning}'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-warning')),
+          findsOneWidget,
+        );
+        expect(find.text('1 异常'), findsOneWidget);
+
+        // 4) Very narrow width (220px): hides badge stack to preserve running count & ticker.
+        await tester.pumpWidget(
+          _wrapBar(
+            width: 220,
+            locale: const Locale('zh'),
+            child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+          ),
+        );
+        await _settleDock(tester);
+        expect(tester.takeException(), isNull);
+        expect(badgeCount(), 0);
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-overflow')),
+          findsNothing,
+        );
+        expect(find.text('正在运行 2'), findsOneWidget);
+      },
+    );
   });
 }

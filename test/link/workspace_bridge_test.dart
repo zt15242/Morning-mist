@@ -17,6 +17,7 @@ import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_haiku.dart'
     show ClaudeHaikuCancelled;
+import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/models/codex/codex_service.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/link/chat_codec.dart';
@@ -59,6 +60,7 @@ void main() {
   final asked = <String?>[];
 
   late Workspace workspace;
+  late ClaudeCodeKernel kernel;
   late FakeCli cli;
   late WorkspaceBridge bridge;
   late LinkPeer phone;
@@ -75,7 +77,7 @@ void main() {
       icon: Icons.auto_awesome_rounded,
       description: '',
       catalog: _KeptCatalog(),
-      create: (context) => ClaudeCodeKernel(
+      create: (context) => kernel = ClaudeCodeKernel(
         descriptor,
         KernelContext(
           cwd: '/p',
@@ -521,6 +523,116 @@ void main() {
   });
 
   group('edit', () {
+    final notFound = throwsA(
+      isA<LinkRemoteException>().having(
+        (e) => e.code,
+        'code',
+        LinkErrors.notFound,
+      ),
+    );
+
+    test(
+      'an image edit follows the same prompt when the desktop prepends history',
+      () async {
+        // The phone sees a5, u6, a6. Its index 1 is the desktop's 4.
+        await open(3);
+        final session = workspace.threads.first.session;
+        expect(session.itemIdAt(4), 'u6');
+        final edit = bridge.handle(LinkMethods.edit, {
+          'session': id,
+          'index': 1,
+          'text': 'u6 edited',
+          'images': [
+            {
+              'type': 'image/png',
+              'data': base64Encode([137, 80, 78, 71]),
+            },
+          ],
+        });
+        // Deliver history synchronously while image preparation is pending.
+        for (final n in [3, 2, 1]) {
+          kernel.emit(
+            HistoryPrepended(kernel.nextSeq, [
+              ('u$n', UserMessageItem(text: 'u$n')),
+              ('a-$n', AssistantTextItem('answer $n')),
+            ]),
+          );
+        }
+        expect(session.itemIdAt(4), 'u3');
+        await edit;
+        await pumpEventQueue();
+        expect(
+          cli.requests('rewind_conversation').single['target_message_uuid'],
+          'u6',
+        );
+        expect(session.itemIdAt(8), 'u5');
+      },
+    );
+
+    test(
+      'an edit cannot replace a different prompt at the old index',
+      () async {
+        await open(3);
+        final edit = bridge.handle(LinkMethods.edit, {
+          'session': id,
+          'index': 1,
+          'text': 'u6 edited',
+        });
+        kernel.emit(Rewound(kernel.nextSeq, itemId: 'u6'));
+        kernel.emit(
+          ItemUpserted(
+            kernel.nextSeq,
+            'other',
+            const UserMessageItem(text: 'other'),
+          ),
+        );
+        expect(workspace.threads.first.session.itemIdAt(4), 'other');
+        await expectLater(edit, notFound);
+        await pumpEventQueue();
+        expect(cli.requests('rewind_conversation'), isEmpty);
+      },
+    );
+
+    for (final method in [LinkMethods.edit, LinkMethods.rewindPlan]) {
+      test(
+        '$method rejects a conversation reloaded during the request',
+        () async {
+          await workspace.refresh();
+          final kept = workspace.threads.firstWhere((t) => t.record?.id == 'k');
+          final keptId = WorkspaceBridge.idOf(kept);
+          await bridge.handle(LinkMethods.open, {'session': keptId});
+          await pumpEventQueue();
+          final before = kept.session;
+          expect(before.itemIdAt(0), 'u4');
+          final pending = bridge.handle(method, {
+            'session': keptId,
+            'index': 0,
+            'text': 'u4 edited',
+          });
+          workspace.reload(kept);
+          expect(kept.session, isNot(same(before)));
+          await expectLater(pending, notFound);
+        },
+      );
+    }
+
+    test(
+      'a missing or negative index cannot select a prompt before the window',
+      () async {
+        await open(3);
+        for (final index in [null, -1]) {
+          await expectLater(
+            bridge.handle(LinkMethods.edit, {
+              'session': id,
+              'index': ?index,
+              'text': 'outside the window',
+            }),
+            notFound,
+          );
+        }
+      },
+    );
+
     test('an answer is not a message to edit', () async {
       await open();
       expect(
@@ -2032,24 +2144,153 @@ void main() {
       '/private/etc/master.passwd',
       r'\\?\C:\Users\alice\AppData\Roaming\baocode\state\mobile.json',
       r'C:\Users\alice\.ssh\id_rsa::$DATA',
+      r'\\server\share\state\mobile.json::$DATA',
+      r'C:.ssh\id_rsa',
+      r'C:foo\.ssh\id_rsa',
+      r'C:state\mobile.json::$DATA',
+      r'C:baocode\state\mobile.json::$DATA',
+      '/Users/alice/dir:2026/.ssh/id_rsa',
     ]) {
       expect(
-        WorkspaceBridge.isSensitiveExternalPath(blocked),
+        WorkspaceBridge.isSensitiveExternalPath(blocked, isWindows: false),
         isTrue,
         reason: 'expected blocked: $blocked',
       );
     }
+    expect(
+      WorkspaceBridge.isSensitiveExternalPath(
+        r'.baocode/state/mobile.json::$DATA',
+        isWindows: true,
+      ),
+      isTrue,
+    );
     for (final allowed in [
       '/tmp/a.log',
       '/Users/alice/Documents/notes.md',
       '/var/log/system.log',
+      // POSIX directory and file names may legitimately contain `:`.
+      '/Users/alice/project:2026/notes.md',
+      '/tmp/build:1/output.log',
     ]) {
       expect(
-        WorkspaceBridge.isSensitiveExternalPath(allowed),
+        WorkspaceBridge.isSensitiveExternalPath(allowed, isWindows: false),
         isFalse,
         reason: 'expected allowed: $allowed',
       );
     }
+  });
+
+  test('LinkMethods.ping returns ok and timestamp', () async {
+    final ws = Workspace.mock();
+    final (client, server) = await peers();
+    final b = WorkspaceBridge(
+      workspace: ws,
+      peer: server,
+      device: () => const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
+    )..start();
+    addTearDown(() async {
+      b.dispose();
+      ws.dispose();
+      await client.close();
+      await server.close();
+    });
+
+    final reply =
+        await b.handle(LinkMethods.ping, const {}) as Map<String, Object?>;
+    expect(reply['ok'], isTrue);
+    expect(reply['ts'], isA<int>());
+  });
+
+  test('urgent interaction during deferred away reload emits clean full '
+      'snapshot without slimmer race', () async {
+    FakeCli? activeCli;
+    late final KernelDescriptor desc;
+    desc = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      catalog: _KeptCatalog(),
+      create: (context) => ClaudeCodeKernel(
+        desc,
+        KernelContext(
+          cwd: '/p',
+          resume: SessionRecord(
+            id: 's-urgent',
+            title: 'urgent',
+            updatedAt: DateTime(2026),
+            cwd: '/p',
+          ),
+        ),
+        start: (_) async => activeCli = FakeCli(),
+        readHistoryPage: (session, {required turns, before}) async =>
+            page(['u1', 'u2']),
+      ),
+    );
+    final ws = Workspace(projects: const [Project('p', '/p')], kernels: [desc]);
+    await ws.refresh();
+    final thread = ws.threads.firstWhere((t) => t.record?.id == 'k');
+    final (client, server) = await peers();
+    final events = <LinkEvent>[];
+    final sub = client.events.listen(events.add);
+    final b = WorkspaceBridge(
+      workspace: ws,
+      peer: server,
+      device: () => const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
+      hasPushToken: () => false,
+      throttle: const Duration(milliseconds: 10),
+    )..start();
+    addTearDown(() async {
+      await sub.cancel();
+      b.dispose();
+      ws.dispose();
+      await client.close();
+      await server.close();
+    });
+
+    final sid = WorkspaceBridge.idOf(thread);
+    await b.handle(LinkMethods.open, {'session': sid});
+    await b.handle(LinkMethods.choose, {
+      'session': sid,
+      'kind': 'mode',
+      'option': 'default',
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    events.clear();
+
+    // Reload while away creates a deferred `_pendingFull` follow.
+    b.setAway(true);
+    ws.reload(thread);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(events.where((e) => e.name == LinkEvents.session), isEmpty);
+    expect(activeCli, isNotNull);
+
+    // An urgent permission prompt arrives without a push token: must bypass
+    // away suppression as a clean full snapshot (`start == 0`) with the
+    // interaction included.
+    activeCli!.push({
+      'type': 'control_request',
+      'request_id': 'req-1',
+      'request': {
+        'subtype': 'can_use_tool',
+        'tool_name': 'Bash',
+        'input': {'command': 'ls', 'description': 'List'},
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(thread.session.pendingInteraction, isNotNull);
+
+    b.setAway(false);
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+
+    final updates = events
+        .where((e) => e.name == LinkEvents.session)
+        .map((e) => LinkSessionUpdate.fromJson(e.data! as Map<String, Object?>))
+        .toList();
+    expect(updates, isNotEmpty);
+    expect(updates.first.start, 0);
+    expect(updates.first.interaction, isNotNull);
+    await pumpEventQueue();
   });
 
   test(
@@ -2181,6 +2422,39 @@ void main() {
     expect(resumed, isNotEmpty);
     expect(resumed.first.start, 0);
     await pumpEventQueue();
+  });
+
+  test('uploadPieces inline bytesBase64 caps at 23 MiB and pre-checks Base64 length before decoding', () async {
+    expect(WorkspaceBridge.maxInlineUploadPiecesBytes, 23 * 1024 * 1024);
+
+    // Oversized declaredSize returns tooLarge immediately without decoding.
+    final declaredTooLarge = await bridge.handle(LinkMethods.uploadPieces, {
+      'project': '/p',
+      'name': 'big.bin',
+      'size': WorkspaceBridge.maxInlineUploadPiecesBytes + 1,
+      'bytesBase64': 'not-even-valid-base64!!!',
+    });
+    expect(declaredTooLarge, {
+      'tooLarge': true,
+      'size': WorkspaceBridge.maxInlineUploadPiecesBytes + 1,
+    });
+
+    // Oversized Base64 string (> 23 MiB encoded chars) returns tooLarge
+    // BEFORE attempting Base64 decode (no FormatException thrown).
+    const maxChars =
+        ((WorkspaceBridge.maxInlineUploadPiecesBytes + 2) ~/ 3) * 4;
+    final hugeInvalidBase64 = '!' * (maxChars + 4);
+    final encodedTooLarge = await bridge.handle(LinkMethods.uploadPieces, {
+      'project': '/p',
+      'name': 'huge.bin',
+      'bytesBase64': hugeInvalidBase64,
+    });
+    expect(encodedTooLarge, isA<Map<String, Object?>>());
+    expect((encodedTooLarge! as Map)['tooLarge'], isTrue);
+    expect(
+      (encodedTooLarge as Map)['size'],
+      greaterThan(WorkspaceBridge.maxInlineUploadPiecesBytes),
+    );
   });
 }
 

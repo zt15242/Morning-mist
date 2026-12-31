@@ -190,9 +190,14 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
         'Could not start ${shell.executable}: ${error.message}',
       );
     }
+    final childJob = WindowsChildJob.attach(process.pid);
+    if (childJob == null) {
+      trackManagedChildProcess(process.pid);
+    }
     unawaited(process.stdin.close().catchError((_) {}));
     final running = ForegroundCommand(
       process: process,
+      childJob: childJob,
       command: command,
       description: description,
       toolUseId: context.toolUseId,
@@ -234,6 +239,7 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
         final task = running.task!;
         unawaited(() async {
           final code = await process.exitCode;
+          childJob?.close();
           await output.ended();
           await running.closeSink();
           task.exitCode = code;
@@ -249,18 +255,32 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
         return _backgroundOutput(task);
       case 'timeout':
         timedOut = true;
-        await killTree(process.pid);
+        await killTree(
+          process.pid,
+          exited: process.exitCode.then<void>((_) {}),
+          childJob: childJob,
+        );
       case 'cancel':
         interrupted = true;
-        await killTree(process.pid);
+        await killTree(
+          process.pid,
+          exited: process.exitCode.then<void>((_) {}),
+          childJob: childJob,
+        );
     }
     final code = await process.exitCode.timeout(
       const Duration(seconds: 5),
-      onTimeout: () {
-        Process.killPid(process.pid, ProcessSignal.sigkill);
+      onTimeout: () async {
+        await killTree(
+          process.pid,
+          force: true,
+          exited: process.exitCode.then<void>((_) {}),
+          childJob: childJob,
+        );
         return -9;
       },
     );
+    childJob?.close();
     await output.ended();
     session.tasks.foreground.remove(context.toolUseId);
     if (running.registered case final task?) {
@@ -278,8 +298,14 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
     final maxOutput =
         asInt(session.environment['BASH_MAX_OUTPUT_LENGTH']) ??
         defaultMaxOutput;
-    final stdout = truncateOutput(_trimEnd(running.stdout.toString()), maxOutput);
-    final stderr = truncateOutput(_trimEnd(running.stderr.toString()), maxOutput);
+    final stdout = truncateOutput(
+      _trimEnd(running.stdout.toString()),
+      maxOutput,
+    );
+    final stderr = truncateOutput(
+      _trimEnd(running.stderr.toString()),
+      maxOutput,
+    );
     final parts = <String>[
       if (stdout.isNotEmpty) stdout,
       if (stderr.isNotEmpty) stderr,

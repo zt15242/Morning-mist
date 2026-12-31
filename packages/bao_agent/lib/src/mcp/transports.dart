@@ -32,14 +32,38 @@ class StdioTransport extends McpTransport {
     this.arguments = const [],
     this.environment = const {},
     this.workingDirectory,
-  });
+    Future<Process> Function(
+      String executable,
+      List<String> arguments, {
+      String? workingDirectory,
+      Map<String, String>? environment,
+      bool includeParentEnvironment,
+      bool runInShell,
+    })?
+    startProcess,
+    WindowsChildJob? Function(int pid)? attachChildJob,
+  }) : _startProcess = startProcess ?? Process.start,
+       _attachChildJob = attachChildJob ?? WindowsChildJob.attach;
 
   final String command;
   final List<String> arguments;
   final Map<String, String> environment;
   final String? workingDirectory;
+  final Future<Process> Function(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    bool includeParentEnvironment,
+    bool runInShell,
+  })
+  _startProcess;
+  final WindowsChildJob? Function(int pid) _attachChildJob;
 
   Process? _process;
+  WindowsChildJob? _childJob;
+  bool _closed = false;
+  Future<void>? _closing;
   final StreamController<Map<String, Object?>> _messages =
       StreamController.broadcast();
   final List<String> _stderr = [];
@@ -52,7 +76,8 @@ class StdioTransport extends McpTransport {
 
   @override
   Future<void> start() async {
-    final process = await Process.start(
+    if (_closed) throw const JsonRpcError('Transport closed');
+    final process = await _startProcess(
       command,
       arguments,
       environment: environment,
@@ -65,7 +90,37 @@ class StdioTransport extends McpTransport {
           Platform.isWindows &&
           !(p.isAbsolute(command) && command.toLowerCase().endsWith('.exe')),
     );
+    final childJob = _attachChildJob(process.pid);
+    if (childJob == null) {
+      trackManagedChildProcess(process.pid);
+    }
+    if (_closed) {
+      // Closed while Process.start was in flight: snapshot descendants before
+      // closing stdin so a launcher (e.g. `npx`/`sh`) exiting on EOF cannot
+      // orphan grandchildren, terminate any Windows child job atomically, close
+      // stdin with a strict bound, and force-kill the process tree.
+      final snapshot = snapshotProcessTreeSync(process.pid);
+      childJob?.terminateAndClose();
+      try {
+        await process.stdin
+            .close()
+            .timeout(const Duration(milliseconds: 500))
+            .catchError((Object _) {});
+      } on Object {
+        // Gone already.
+      }
+      await killTree(
+        process.pid,
+        force: true,
+        exited: process.exitCode.then<void>((_) {}),
+        initialSnapshot: snapshot,
+        childJob: childJob,
+      );
+      if (!_messages.isClosed) unawaited(_messages.close());
+      throw const JsonRpcError('Transport closed');
+    }
     _process = process;
+    _childJob = childJob;
     process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
@@ -96,6 +151,10 @@ class StdioTransport extends McpTransport {
     unawaited(
       process.exitCode.then((code) {
         if (code != 0) _note('Process exited with code $code');
+        if (identical(_childJob, childJob)) {
+          _childJob = null;
+          childJob?.close();
+        }
       }),
     );
   }
@@ -108,15 +167,29 @@ class StdioTransport extends McpTransport {
   @override
   Future<void> send(Map<String, Object?> message) async {
     final process = _process;
-    if (process == null) throw const JsonRpcError('Not started');
+    if (process == null || _closed) throw const JsonRpcError('Not started');
     process.stdin.add(utf8.encode('${jsonEncode(message)}\n'));
   }
 
   @override
-  Future<void> close() async {
+  Future<void> close() {
+    _closed = true;
+    return _closing ??= _closeImpl();
+  }
+
+  Future<void> _closeImpl() async {
     final process = _process;
+    final childJob = _childJob;
     _process = null;
-    if (process == null) return;
+    _childJob = null;
+    if (process == null) {
+      childJob?.terminateAndClose();
+      if (!_messages.isClosed) unawaited(_messages.close());
+      return;
+    }
+    // Snapshot descendants before closing stdin so an MCP launcher (e.g.
+    // `npx` or `cmd.exe`) exiting quickly cannot orphan its `node` server.
+    final snapshot = snapshotProcessTreeSync(process.pid);
     try {
       await process.stdin.close();
     } on Object {
@@ -126,7 +199,16 @@ class StdioTransport extends McpTransport {
       const Duration(seconds: 2),
       onTimeout: () => -1,
     );
-    if (exited == -1) await killTree(process.pid);
+    childJob?.terminateAndClose();
+    if (exited == -1 || !snapshot.isEmpty) {
+      await killTree(
+        process.pid,
+        exited: process.exitCode.then<void>((_) {}),
+        initialSnapshot: snapshot,
+        childJob: childJob,
+      );
+    }
+    if (!_messages.isClosed) unawaited(_messages.close());
   }
 }
 
@@ -144,7 +226,20 @@ class McpUnauthorized implements Exception {
   final Uri? resourceMetadata;
 
   @override
-  String toString() => 'Authentication required for $url';
+  String toString() {
+    final safe = url.pathSegments.length >= 2 && url.pathSegments.first == 'mcp'
+        ? '${url.scheme}://${url.host}${url.hasPort ? ':${url.port}' : ''}'
+              '/mcp/[REDACTED]'
+        : url
+              .replace(
+                userInfo: '',
+                query: url.hasQuery ? '' : null,
+                fragment: null,
+              )
+              .toString()
+              .replaceFirst(RegExp(r'\?$'), '');
+    return 'Authentication required for $safe';
+  }
 }
 
 HttpClient _httpClient(
@@ -152,8 +247,13 @@ HttpClient _httpClient(
   Duration connectionTimeout = const Duration(seconds: 30),
 }) => HttpClient()
   ..connectionTimeout = connectionTimeout
-  ..findProxy = (url) =>
-      HttpClient.findProxyFromEnvironment(url, environment: environment);
+  ..findProxy = (url) {
+    final host = url.host.toLowerCase();
+    if (host == '127.0.0.1' || host == 'localhost' || host == '::1') {
+      return 'DIRECT';
+    }
+    return HttpClient.findProxyFromEnvironment(url, environment: environment);
+  };
 
 Future<void> _drainBounded(
   HttpClientResponse response, {
@@ -209,7 +309,8 @@ class StreamableHttpTransport extends McpTransport {
     this.environment = const {},
     this.requestTimeout = const Duration(seconds: 60),
     this.streamIdleTimeout = const Duration(seconds: 120),
-  });
+    Map<String, String> oneShotInitHeaders = const {},
+  }) : _oneShotInitHeaders = Map<String, String>.of(oneShotInitHeaders);
 
   final Uri url;
   final Map<String, String> headers;
@@ -217,6 +318,7 @@ class StreamableHttpTransport extends McpTransport {
   final Map<String, String> environment;
   final Duration requestTimeout;
   final Duration streamIdleTimeout;
+  final Map<String, String> _oneShotInitHeaders;
 
   late final HttpClient _client = _httpClient(
     environment,
@@ -261,9 +363,16 @@ class StreamableHttpTransport extends McpTransport {
     for (final MapEntry(:key, :value) in headers.entries) {
       request.headers.set(key, value);
     }
+    if (message['method'] == 'initialize' && _oneShotInitHeaders.isNotEmpty) {
+      for (final MapEntry(:key, :value) in _oneShotInitHeaders.entries) {
+        request.headers.set(key, value);
+      }
+      _oneShotInitHeaders.clear();
+    }
     if (auth case final auth?) {
-      for (final MapEntry(:key, :value)
-          in (await auth().timeout(remaining())).entries) {
+      for (final MapEntry(:key, :value) in (await auth().timeout(
+        remaining(),
+      )).entries) {
         request.headers.set(key, value);
       }
     }

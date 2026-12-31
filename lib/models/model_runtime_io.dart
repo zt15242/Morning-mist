@@ -325,3 +325,20 @@ Future<Map<String, Object?>> hudModelRoute(
     'apiKey': route.token,
   };
 }
+Future<({String baseUrl, String token})?> issuePluginModelProxyToken(
+  String pluginId, {
+  required String pluginLabel,
+  required Set<String> allowedProviders,
+}) => _proxy.issuePluginToken(
+  pluginId,
+  pluginLabel: pluginLabel,
+  allowedProviders: allowedProviders,
+);
+
+void updatePluginModelProxyProviders(
+  String pluginId,
+  Set<String> allowedProviders,
+) => _proxy.updatePluginProviders(pluginId, allowedProviders);
+
+void revokePluginModelProxyToken(String pluginId) =>
+    _proxy.revokePluginToken(pluginId);

@@ -12,7 +12,9 @@ import '../hooks/hooks.dart';
 import '../util/cancel.dart';
 import '../util/json.dart';
 import '../util/processes.dart';
+import 'host_mcp_hub.dart';
 import 'jsonrpc.dart';
+import 'mcp_bridge.dart';
 import 'oauth.dart';
 import 'transports.dart';
 
@@ -63,41 +65,62 @@ class McpServer {
 
   bool get connected => status == 'connected';
 
-  Map<String, Object?> toStatus() => {
-    'name': name,
-    'status': status,
-    'scope': scope,
-    if (serverInfo.isNotEmpty)
-      'serverInfo': {
-        'name': serverInfo['name'],
-        'version': serverInfo['version'],
-      },
-    'tools': [
-      for (final tool in tools)
-        {
-          'name': tool['name'],
-          if (tool['annotations'] != null) 'annotations': tool['annotations'],
+  Map<String, Object?> toStatus() {
+    final isHub = config['baocodeHub'] == true;
+    final reportedType = isHub
+        ? (asString(config['originalType']) ?? 'stdio')
+        : type;
+    final safeError = error == null
+        ? null
+        : McpManager.redactHubText(
+            error!,
+            hubUrl: isHub ? asString(config['url']) : null,
+          );
+    return {
+      'name': name,
+      'status': status,
+      'scope': scope,
+      if (serverInfo.isNotEmpty)
+        'serverInfo': {
+          'name': serverInfo['name'],
+          'version': serverInfo['version'],
         },
-    ],
-    'error': ?error,
-    // As configured: no variable's value (a token) shown.
-    'config': {'type': type, 'url': ?asString(config['url'])},
-  };
+      'tools': [
+        for (final tool in tools)
+          {
+            'name': tool['name'],
+            if (tool['annotations'] != null) 'annotations': tool['annotations'],
+          },
+      ],
+      'error': ?safeError,
+      // As configured: never expose loopback hub token URL or variable values.
+      'config': {
+        'type': reportedType,
+        if (!isHub && asString(config['url']) != null) 'url': config['url'],
+      },
+    };
+  }
 }
 
 /// The session's MCP servers: read from where Claude Code keeps them,
 /// connected, their tools offered to the model, and switched off, on and
 /// signed in to as the host asks.
 class McpManager {
-  McpManager(this.session)
+  McpManager(this.session, {this.transportFactory})
     : oauth = McpOAuth(
         storeFile: p.join(session.paths.configDir, '.baocode-mcp-oauth.json'),
         environment: session.environment,
       );
 
   final AgentSession session;
+  final McpTransport Function(McpServer server)? transportFactory;
   final McpOAuth oauth;
   final Map<String, McpServer> servers = {};
+  final Set<Future<void>> _inFlightConnects = {};
+  bool _closed = false;
+
+  /// Whether [close] has been called; once closed, no new transports start.
+  bool get isClosed => _closed;
 
   /// Told when the tools on offer change.
   void Function()? onToolsChanged;
@@ -108,13 +131,56 @@ class McpManager {
     int fallbackMs,
   ) => Duration(milliseconds: asInt(env[name]) ?? fallbackMs);
 
+  static final RegExp _hubUrlPattern = RegExp(
+    r'''https?://(?:127\.0\.0\.1|localhost|\[::1\]):\d+/mcp/[^\s'"`,;)\]}>]+''',
+    caseSensitive: false,
+  );
+
+  /// Redacts any local `HostMcpHub` loopback URL or embedded bearer token from
+  /// [text] before exposing errors in `mcp_status` or UI surfaces.
+  static String redactHubText(String text, {String? hubUrl}) {
+    var out = text.replaceAll(_hubUrlPattern, '[hub-mcp]');
+    if (hubUrl != null && hubUrl.isNotEmpty) {
+      out = out.replaceAll(hubUrl, '[hub-mcp]');
+      final uri = Uri.tryParse(hubUrl);
+      if (uri != null &&
+          uri.pathSegments.length >= 2 &&
+          uri.pathSegments.first == 'mcp') {
+        final token = uri.pathSegments[1];
+        if (token.length >= 8) {
+          out = out.replaceAll(token, '[REDACTED]');
+        }
+      }
+    }
+    return out;
+  }
+
+  /// Whether an enterprise `managed-mcp.json` file exists in [managedDir] with
+  /// content that cannot be cleanly enumerated into `--mcp-config` (for
+  /// example malformed JSON or policy-only fields without `mcpServers`).
+  static bool hasUnsupportedManagedMcp([String? managedDir]) {
+    final file = File(
+      p.join(managedDir ?? AgentPaths.managedDir, 'managed-mcp.json'),
+    );
+    if (!file.existsSync()) return false;
+    try {
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is! Map) return true;
+      final hasServers = decoded['mcpServers'] is Map;
+      final hasExtraPolicyKeys = decoded.keys.any((k) => k != 'mcpServers');
+      return !hasServers || hasExtraPolicyKeys;
+    } on Object {
+      return true;
+    }
+  }
+
   /// Discovers the MCP servers configured for [cwd]: user (`~/.claude.json`),
   /// project (`.mcp.json`, excluding `disabledMcpjsonServers`), local
   /// (`~/.claude.json` `projects[cwd]`), flag (`flagSettings['mcpServers']`),
   /// installed Claude [plugins] (`plugin:<name>:<key>`), [extraServers] (such
-  /// as enabled BaoCode plugins' validated `manifest.mcpServers`), and
-  /// [sdkServers]. When [strictMcpConfig] is true, only flag and [sdkServers]
-  /// are included.
+  /// as enabled BaoCode plugins' validated `manifest.mcpServers`), enterprise
+  /// `managed-mcp.json`, and [sdkServers]. When [strictMcpConfig] is true,
+  /// only flag and [sdkServers] are included.
   static Map<String, McpServer> discoverConfigured({
     required AgentPaths paths,
     required String cwd,
@@ -124,6 +190,7 @@ class McpManager {
     bool strictMcpConfig = false,
     Map<String, Map<String, Object?>> extraServers = const {},
     String extraScope = 'plugin',
+    String? managedDir,
   }) {
     final found = <String, McpServer>{};
     void add(String scope, Map<String, Object?> servers) {
@@ -169,6 +236,10 @@ class McpManager {
       });
     }
     add(extraScope, extraServers);
+    final managedJson = AgentSettings.readJson(
+      p.join(managedDir ?? AgentPaths.managedDir, 'managed-mcp.json'),
+    );
+    add('managed', asMap(managedJson['mcpServers']));
     for (final name in sdkServers) {
       found[name] = McpServer(
         name: name,
@@ -203,6 +274,86 @@ class McpManager {
     'GIT_EDITOR': 'true',
   });
 
+  /// Discovers non-SDK MCP servers and resolved environments for a session in
+  /// [cwd] without instantiating an [AgentSession] (used by `HostMcpHub` and
+  /// desktop transports).
+  ///
+  /// When [stdioOnly] is true, only `stdio` servers are returned in `servers`
+  /// while non-stdio (`http`/`streamable-http`/`sse`) servers are returned
+  /// separately in `remoteServers` so callers can proxy stdio through
+  /// `HostMcpHub` while preserving native HTTP/OAuth handling.
+  static ({
+    Map<String, McpServer> servers,
+    Map<String, McpServer> remoteServers,
+    Map<String, String> environment,
+    Map<String, String> commandEnvironment,
+    Set<String> projectDisabledServers,
+    String oauthStoreFile,
+  })
+  discoverSessionServers({
+    required Map<String, String> environment,
+    required String cwd,
+    String? configDir,
+    Map<String, Object?> flagSettings = const {},
+    bool strictMcpConfig = false,
+    Map<String, Map<String, Object?>> extraServers = const {},
+    String extraScope = 'plugin',
+    bool stdioOnly = false,
+    String? managedDir,
+  }) {
+    final paths = AgentPaths.from(environment, configDir: configDir);
+    final settings = AgentSettings(paths: paths, cwd: cwd, flag: flagSettings);
+    final plugins = strictMcpConfig
+        ? const <Plugin>[]
+        : loadPlugins(paths, settings);
+    final all = discoverConfigured(
+      paths: paths,
+      cwd: cwd,
+      settings: settings,
+      plugins: plugins,
+      strictMcpConfig: strictMcpConfig,
+      extraServers: extraServers,
+      extraScope: extraScope,
+      managedDir: managedDir,
+    )..removeWhere((_, server) => server.type == 'sdk');
+    final projectDisabled = disabledServerNames(paths, cwd);
+    final commandEnv = commandEnvironmentFor(environment, settings);
+    final expandEnv = caseFoldedEnvironment({
+      ...environment,
+      for (final MapEntry(:key, :value) in settings.env.entries)
+        if ((key != 'ANTHROPIC_API_KEY' && key != 'ANTHROPIC_AUTH_TOKEN') ||
+            environment[key] == value)
+          key: value,
+    });
+    if (!stdioOnly) {
+      return (
+        servers: all,
+        remoteServers: const {},
+        environment: expandEnv,
+        commandEnvironment: commandEnv,
+        projectDisabledServers: projectDisabled,
+        oauthStoreFile: p.join(paths.configDir, '.baocode-mcp-oauth.json'),
+      );
+    }
+    final stdio = <String, McpServer>{};
+    final remote = <String, McpServer>{};
+    for (final MapEntry(:key, :value) in all.entries) {
+      if (value.type == 'stdio') {
+        stdio[key] = value;
+      } else {
+        remote[key] = value;
+      }
+    }
+    return (
+      servers: stdio,
+      remoteServers: remote,
+      environment: expandEnv,
+      commandEnvironment: commandEnv,
+      projectDisabledServers: projectDisabled,
+      oauthStoreFile: p.join(paths.configDir, '.baocode-mcp-oauth.json'),
+    );
+  }
+
   /// Creates the [McpTransport] for [server].
   static McpTransport createTransport(
     McpServer server, {
@@ -210,6 +361,8 @@ class McpManager {
     required Map<String, String> commandEnvironment,
     required String cwd,
     McpOAuth? oauth,
+    bool forceHubReconnect = false,
+    bool syncHubProjectEnabled = false,
     Future<Map<String, Object?>> Function(
       String subtype,
       Map<String, Object?> fields,
@@ -242,11 +395,23 @@ class McpManager {
         );
       case 'http' || 'streamable-http':
         final url = requireHttpUrl();
+        final isHub = config['baocodeHub'] == true;
+        final requestTimeout = isHub
+            ? _timeout(environment, 'MCP_TOOL_TIMEOUT', 300000) +
+                  const Duration(seconds: 30)
+            : const Duration(seconds: 60);
+        final oneShotHeaders = <String, String>{
+          if (isHub && forceHubReconnect) hubMcpReconnectHeader: '1',
+          if (isHub && syncHubProjectEnabled)
+            hubMcpProjectToggleHeader: 'enable',
+        };
         return StreamableHttpTransport(
           url,
           headers: strings(config['headers']),
           environment: environment,
-          auth: oauth == null
+          requestTimeout: requestTimeout,
+          oneShotInitHeaders: oneShotHeaders,
+          auth: isHub || oauth == null
               ? null
               : () => oauth.headers(McpOAuth.keyOf(server.name, url)),
         );
@@ -291,72 +456,174 @@ class McpManager {
   /// The servers set up for the session, as Claude Code finds them: the
   /// user's, the project's (`.mcp.json`), this folder's own in
   /// `~/.claude.json`, the plugins', the host's.
-  Map<String, McpServer> configured() => discoverConfigured(
-    paths: session.paths,
-    cwd: session.cwd,
-    settings: session.settings,
-    plugins: session.plugins,
-    sdkServers: session.sdkServers,
-    strictMcpConfig: session.options.strictMcpConfig,
-  );
+  Map<String, McpServer> configured() {
+    final found = discoverConfigured(
+      paths: session.paths,
+      cwd: session.cwd,
+      settings: session.settings,
+      plugins: session.plugins,
+      sdkServers: session.sdkServers,
+      strictMcpConfig: session.options.strictMcpConfig,
+    );
+    if (session.options.hubMcpServers case final hubServers?) {
+      for (final MapEntry(:key, :value) in hubServers.entries) {
+        if (found[key]?.type == 'sdk') continue;
+        final scope = asString(value['scope']) ?? found[key]?.scope ?? 'user';
+        found[key] = McpServer(name: key, scope: scope, config: value);
+      }
+    }
+    return found;
+  }
 
-  Set<String> get _disabled =>
-      disabledServerNames(session.paths, session.cwd);
+  Set<String> get _disabled => disabledServerNames(session.paths, session.cwd);
+
+  bool _isDisabledByFlag(McpServer server) {
+    if (server.config['baocodeHub'] != true) return false;
+    final flag = session.settings.layer(SettingsSource.flag);
+    final norm = mcpNormalize(server.name);
+    final disabledServers = McpBridge.disabledServersFromSettings(flag);
+    if (disabledServers.contains(server.name) ||
+        disabledServers.contains(norm)) {
+      return true;
+    }
+    final denied = McpBridge.deniedRulesFromSettings(flag);
+    return denied.contains('mcp__$norm');
+  }
 
   /// Connects every server set up, at once; returns when each has
   /// connected or failed.
   Future<void> start() async {
+    if (_closed) return;
     final disabled = _disabled;
     for (final server in configured().values) {
+      if (_closed) return;
       servers[server.name] = server;
-      if (disabled.contains(server.name)) server.status = 'disabled';
+      if (disabled.contains(server.name) || _isDisabledByFlag(server)) {
+        server.status = 'disabled';
+      }
     }
     await Future.wait([
       for (final server in servers.values)
-        if (server.status != 'disabled') connect(server),
+        if (!_closed && server.status != 'disabled') connect(server),
     ]);
   }
 
   /// Connects the servers set up since the session began (a plugin's,
   /// installed meanwhile).
   Future<void> connectNew() async {
+    if (_closed) return;
     final disabled = _disabled;
     final added = [
       for (final server in configured().values)
         if (!servers.containsKey(server.name)) server,
     ];
     for (final server in added) {
+      if (_closed) return;
       servers[server.name] = server;
-      if (disabled.contains(server.name)) server.status = 'disabled';
+      if (disabled.contains(server.name) || _isDisabledByFlag(server)) {
+        server.status = 'disabled';
+      }
     }
     await Future.wait([
       for (final server in added)
-        if (server.status != 'disabled') connect(server),
+        if (!_closed && server.status != 'disabled') connect(server),
     ]);
   }
 
+  /// Synchronizes Hub-managed servers whose enabled/disabled state changed
+  /// after an `apply_flag_settings` update (`permissions.deny` or
+  /// `claudeCode.disabledMcpServers`).
+  Future<void> syncFlagDisabled() async {
+    if (_closed) return;
+    final projectDisabled = _disabled;
+    final toConnect = <McpServer>[];
+    final toDisconnect = <McpServer>[];
+    for (final server in servers.values) {
+      if (server.config['baocodeHub'] != true) continue;
+      final shouldDisable =
+          projectDisabled.contains(server.name) || _isDisabledByFlag(server);
+      if (shouldDisable && server.status != 'disabled') {
+        toDisconnect.add(server);
+      } else if (!shouldDisable && server.status == 'disabled') {
+        toConnect.add(server);
+      }
+    }
+    for (final server in toDisconnect) {
+      await _disconnect(server);
+      server
+        ..status = 'disabled'
+        ..error = null;
+    }
+    if (toConnect.isNotEmpty) {
+      await Future.wait([
+        for (final server in toConnect)
+          if (!_closed) connect(server),
+      ]);
+    }
+    if ((toDisconnect.isNotEmpty || toConnect.isNotEmpty) && !_closed) {
+      onToolsChanged?.call();
+    }
+  }
+
   /// Connects [server] (again).
-  Future<void> connect(McpServer server) async {
+  Future<void> connect(
+    McpServer server, {
+    bool forceHubReconnect = false,
+    bool syncHubProjectEnabled = false,
+  }) {
+    if (_closed) return Future.value();
+    late final Future<void> run;
+    run = _connectImpl(
+      server,
+      forceHubReconnect: forceHubReconnect,
+      syncHubProjectEnabled: syncHubProjectEnabled,
+    ).whenComplete(() => _inFlightConnects.remove(run));
+    _inFlightConnects.add(run);
+    return run;
+  }
+
+  Future<void> _connectImpl(
+    McpServer server, {
+    bool forceHubReconnect = false,
+    bool syncHubProjectEnabled = false,
+  }) async {
     await _disconnect(server);
+    if (_closed) return;
     server
       ..status = 'pending'
       ..error = null;
     final env = session.environment;
+    McpTransport? transport;
+    JsonRpcPeer? peer;
     try {
-      final transport = server.transport = _transport(server);
-      final peer = server.peer = JsonRpcPeer(transport.send);
+      if (_closed) return;
+      transport = server.transport = _transport(
+        server,
+        forceHubReconnect: forceHubReconnect,
+        syncHubProjectEnabled: syncHubProjectEnabled,
+      );
+      peer = server.peer = JsonRpcPeer(transport.send);
+      final activeTransport = transport;
+      final activePeer = peer;
       peer.onRequest = (method, params) =>
           _serverRequest(server, method, params);
       peer.onNotification = (method, params) =>
           _notified(server, method, params);
       transport.messages.listen(
-        peer.receive,
+        activePeer.receive,
         onDone: () {
-          peer.close('the server closed the connection');
-          if (server.status == 'connected') {
+          activePeer.close('the server closed the connection');
+          if (!_closed &&
+              identical(server.peer, activePeer) &&
+              server.status == 'connected') {
             server
               ..status = 'failed'
-              ..error = transport.detail ?? 'The connection closed';
+              ..error = redactHubText(
+                activeTransport.detail ?? 'The connection closed',
+                hubUrl: server.config['baocodeHub'] == true
+                    ? asString(server.config['url'])
+                    : null,
+              );
             onToolsChanged?.call();
           }
         },
@@ -366,6 +633,15 @@ class McpManager {
         connectTimeout,
         onTimeout: () => throw JsonRpcTimeout('start', connectTimeout),
       );
+      if (_closed || !identical(server.transport, transport)) {
+        peer.close('closed');
+        if (identical(server.transport, transport)) {
+          await _disconnect(server);
+        } else {
+          await transport.close().catchError((Object _) {});
+        }
+        return;
+      }
       final init = await peer.request('initialize', {
         'protocolVersion': mcpProtocolVersion,
         'capabilities': {
@@ -374,6 +650,15 @@ class McpManager {
         },
         'clientInfo': {'name': 'baocode-agent', 'version': '1.0.0'},
       }, connectTimeout);
+      if (_closed || !identical(server.transport, transport)) {
+        peer.close('closed');
+        if (identical(server.transport, transport)) {
+          await _disconnect(server);
+        } else {
+          await transport.close().catchError((Object _) {});
+        }
+        return;
+      }
       if (transport case final StreamableHttpTransport http) {
         http.protocolVersion =
             asString(init['protocolVersion']) ?? mcpProtocolVersion;
@@ -384,30 +669,62 @@ class McpManager {
         ..instructions = asText(init['instructions']);
       await peer.notify('notifications/initialized');
       await _list(server);
+      if (_closed || !identical(server.transport, transport)) {
+        peer.close('closed');
+        if (identical(server.transport, transport)) {
+          await _disconnect(server);
+        } else {
+          await transport.close().catchError((Object _) {});
+        }
+        return;
+      }
       server.status = 'connected';
     } on McpUnauthorized catch (error) {
+      if (_closed) {
+        peer?.close('closed');
+        await transport?.close().catchError((Object _) {});
+        return;
+      }
       server
         ..status = 'needs-auth'
         ..resourceMetadata = error.resourceMetadata
         ..error = null;
       await _disconnect(server, keepStatus: true);
     } on Object catch (error) {
+      if (_closed) {
+        peer?.close('closed');
+        await transport?.close().catchError((Object _) {});
+        return;
+      }
       server
         ..status = 'failed'
-        ..error = ['$error', ?server.transport?.detail].join('\n');
+        ..error = redactHubText(
+          ['$error', ?server.transport?.detail].join('\n'),
+          hubUrl: server.config['baocodeHub'] == true
+              ? asString(server.config['url'])
+              : null,
+        );
       await _disconnect(server, keepStatus: true);
     }
-    onToolsChanged?.call();
+    if (!_closed) onToolsChanged?.call();
   }
 
-  McpTransport _transport(McpServer server) => createTransport(
-    server,
-    environment: session.environment,
-    commandEnvironment: session.commandEnvironment,
-    cwd: session.cwd,
-    oauth: oauth,
-    hostRequest: session.hostRequest,
-  );
+  McpTransport _transport(
+    McpServer server, {
+    bool forceHubReconnect = false,
+    bool syncHubProjectEnabled = false,
+  }) =>
+      transportFactory?.call(server) ??
+      createTransport(
+        server,
+        environment: session.environment,
+        commandEnvironment: session.commandEnvironment,
+        cwd: session.cwd,
+        oauth: oauth,
+        forceHubReconnect: forceHubReconnect,
+        syncHubProjectEnabled: syncHubProjectEnabled,
+        hostRequest: session.hostRequest,
+      );
 
   /// [text] with `${VAR}` and `${VAR:-default}` filled in from [env].
   static String expandEnv(String text, Map<String, String> env) =>
@@ -562,6 +879,7 @@ class McpManager {
 
   /// Switches [name] off or on, for this folder from now on.
   Future<void> toggle(String name, bool enabled) async {
+    if (_closed) return;
     final server = servers[name];
     if (server == null) throw StateError('No MCP server named $name');
     AgentSettings.editJson(session.paths.claudeJson, (json) {
@@ -576,26 +894,83 @@ class McpManager {
       projects[session.cwd] = project;
       json['projects'] = projects;
     });
+    final isHub = server.config['baocodeHub'] == true;
     if (enabled) {
-      await connect(server);
+      if (_isDisabledByFlag(server)) {
+        if (isHub) await _notifyHubProjectToggle(server, enabled: true);
+        server
+          ..status = 'disabled'
+          ..error = null;
+        if (!_closed) onToolsChanged?.call();
+      } else {
+        await connect(server, syncHubProjectEnabled: isHub);
+      }
     } else {
       await _disconnect(server);
+      if (isHub) await _notifyHubProjectToggle(server, enabled: false);
       server
         ..status = 'disabled'
         ..error = null;
-      onToolsChanged?.call();
+      if (!_closed) onToolsChanged?.call();
+    }
+  }
+
+  Future<void> _notifyHubProjectToggle(
+    McpServer server, {
+    required bool enabled,
+  }) async {
+    final url = server.urlIn(session.environment);
+    if (url == null ||
+        (url.scheme != 'http' && url.scheme != 'https') ||
+        url.host.isEmpty) {
+      return;
+    }
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 2)
+      ..findProxy = (_) => 'DIRECT';
+    try {
+      final request = await client
+          .deleteUrl(url)
+          .timeout(const Duration(seconds: 2));
+      for (final MapEntry(:key, :value) in asMap(
+        server.config['headers'],
+      ).entries) {
+        if (value != null) {
+          request.headers.set(key, expandEnv('$value', session.environment));
+        }
+      }
+      request.headers.set(
+        hubMcpProjectToggleHeader,
+        enabled ? 'enable' : 'disable',
+      );
+      final response = await request.close().timeout(
+        const Duration(seconds: 2),
+      );
+      await response.drain<void>().timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {},
+      );
+    } on Object {
+      // Best-effort notification to the local hub; never fails local toggle.
+    } finally {
+      client.close(force: true);
     }
   }
 
   Future<void> reconnect(String name) async {
+    if (_closed) return;
     final server = servers[name];
     if (server == null) throw StateError('No MCP server named $name');
-    await connect(server);
+    await connect(
+      server,
+      forceHubReconnect: server.config['baocodeHub'] == true,
+    );
   }
 
   /// Begins signing in to [name]: the page the user is to open, or null
   /// when it needs no sign-in.
   Future<Uri?> authenticate(String name) async {
+    if (_closed) return null;
     final server = servers[name];
     final url = server?.urlIn(session.environment);
     if (server == null || url == null) return null;
@@ -604,7 +979,7 @@ class McpManager {
       url,
       resourceMetadata: server.resourceMetadata,
       onSignedIn: (error) {
-        if (error == null) unawaited(connect(server));
+        if (error == null && !_closed) unawaited(connect(server));
       },
     );
   }
@@ -682,10 +1057,18 @@ class McpManager {
     return null;
   }
 
-  Future<void> close() async {
+  Future<void> close({bool waitInFlight = true}) async {
+    _closed = true;
     await Future.wait([
       for (final server in servers.values) _disconnect(server),
     ]);
+    if (waitInFlight && _inFlightConnects.isNotEmpty) {
+      await Future.wait(List.of(_inFlightConnects))
+          .timeout(const Duration(seconds: 3), onTimeout: () => const []);
+      await Future.wait([
+        for (final server in servers.values) _disconnect(server),
+      ]);
+    }
   }
 
   /// What the servers say of themselves, for the system prompt.

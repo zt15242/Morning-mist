@@ -703,6 +703,8 @@ export type KernelEvent =
       account?: string | null;
       fromAccount?: string | null;
       name?: string | null;
+      /** True when the plugin invalidated its remote thread/session id and wants the host to reset sync pointers. */
+      resetThread?: boolean;
     }
   | {
       type: "compactionRecorded";
@@ -790,6 +792,7 @@ export interface SessionEmitter {
     account?: string | null;
     fromAccount?: string | null;
     name?: string | null;
+    resetThread?: boolean;
   }): void;
   compactionRecorded(info: {
     trigger?: "manual" | "auto";
@@ -1070,6 +1073,73 @@ export interface PromptInputOptions {
   defaultValue?: string;
   secret?: boolean;
   confirmLabel?: LocalizedText;
+  cancelLabel?: LocalizedText;
+}
+
+export type PromptFormValue = string | number | boolean;
+
+export type PromptFormValues = Record<string, PromptFormValue>;
+
+export interface PromptFormEnumOption {
+  value: string;
+  label: LocalizedText;
+}
+
+export interface PromptFormStringField {
+  key: string;
+  type: "string";
+  label: LocalizedText;
+  description?: LocalizedText;
+  placeholder?: LocalizedText;
+  defaultValue?: string;
+  required?: boolean;
+  secret?: boolean;
+  multiline?: boolean;
+}
+
+export interface PromptFormNumberField {
+  key: string;
+  type: "number";
+  label: LocalizedText;
+  description?: LocalizedText;
+  placeholder?: LocalizedText;
+  defaultValue?: number;
+  required?: boolean;
+  min?: number;
+  max?: number;
+  integer?: boolean;
+}
+
+export interface PromptFormBooleanField {
+  key: string;
+  type: "boolean";
+  label: LocalizedText;
+  description?: LocalizedText;
+  defaultValue?: boolean;
+}
+
+export interface PromptFormEnumField {
+  key: string;
+  type: "enum";
+  label: LocalizedText;
+  description?: LocalizedText;
+  options: PromptFormEnumOption[];
+  defaultValue?: string;
+  required?: boolean;
+}
+
+export type PromptFormField =
+  | PromptFormStringField
+  | PromptFormNumberField
+  | PromptFormBooleanField
+  | PromptFormEnumField;
+
+export interface PromptFormOptions {
+  title: LocalizedText;
+  message?: LocalizedText;
+  fields: PromptFormField[];
+  confirmLabel?: LocalizedText;
+  cancelLabel?: LocalizedText;
 }
 
 export interface DownloadAssetOptions {
@@ -1131,6 +1201,38 @@ export interface ConfigUpdateEvent {
   proxyEnv: Record<string, string>;
 }
 
+export interface ModelProxyModelDetail {
+  id: string;
+  label?: string;
+  contextWindow?: number;
+  efforts?: string[];
+  images?: boolean;
+}
+
+export interface ModelProxyProvider {
+  id: string;
+  name: string;
+  protocol: string;
+  baseUrl: string;
+  models: string[];
+  modelDetails?: ModelProxyModelDetail[];
+  mainModel?: string | null;
+  connected?: boolean;
+}
+
+export interface ModelProxyDefault {
+  providerId: string;
+  model: string;
+  baseUrl: string;
+}
+
+export interface ModelProxyInfo {
+  baseUrl: string;
+  token: string;
+  default?: ModelProxyDefault;
+  providers: ModelProxyProvider[];
+}
+
 export interface KernelHostContext {
   protocolVersion: number;
   appVersion: string;
@@ -1160,6 +1262,7 @@ export interface KernelHostContext {
   reportStatusUpdated(status: PluginStatusPanel): void;
   reportModelsUpdated(result: ModelListResult): void;
   promptInput(opts: PromptInputOptions): Promise<string | null>;
+  promptForm(opts: PromptFormOptions): Promise<PromptFormValues | null>;
   downloadAsset(
     opts: DownloadAssetOptions,
   ): Promise<{ path: string; size?: number }>;
@@ -1167,6 +1270,7 @@ export interface KernelHostContext {
     remotePort: number,
   ): Promise<{ localPort: number; id: string }>;
   closeLoopback(id: string): Promise<void>;
+  modelProxy?(options?: { prompt?: boolean }): Promise<ModelProxyInfo | null>;
   readLocalCredentials(): Promise<Record<string, unknown> | null>;
   mcpCall(
     server: string,

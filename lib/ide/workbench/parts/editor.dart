@@ -284,6 +284,7 @@ class EditorPart extends StatelessWidget {
                                       .editorResolver,
                                   onPaste: markdown.pasteInEditor,
                                   formatOnSave: config.formatOnSave,
+                                  todoTags: config.todoTags,
                                   debug: debug,
                                   agentEdits: options.agentEdits,
                                 ),

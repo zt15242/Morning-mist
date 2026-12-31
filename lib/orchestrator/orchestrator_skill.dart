@@ -26,11 +26,17 @@ abstract final class OrchestratorSkill {
   static const String serverInstructions =
       'BaoCode Orchestrator v3 (stateless event-sourced board — NO plan/confirm '
       'gate): '
-      '(1) Handle simple or sequential tasks directly; spawn parallel workers '
-      'with `session_new(name, text, files_owned?, worktree?, agent?, model?, '
-      'effort?, fork?)` when independent slices genuinely benefit from parallel '
-      'execution; after spawning workers, END your turn and wait for automatic '
-      '`@指挥官` board wakeups — do NOT poll `board_read` in a loop; '
+      '(1) Act as Swarm coordinator: by default, hand substantive '
+      'investigation, coding, debugging, refactoring, or review (even a single '
+      'task) to workers — either spawning new workers via '
+      '`session_new(name, text, files_owned?, worktree?, agent?, model?, '
+      'effort?, fork?)` (use `worktree` when branch isolation helps, optional, '
+      'and clean up temporary worktrees/branches after merging) '
+      'or waking existing workers via `board_post` `@name` — '
+      'so the main chat stays responsive; handle directly for quick Q&A, tiny '
+      'edits, or when the user asks you to do it yourself; after delegating, '
+      'END your turn and wait for automatic `@指挥官` board wakeups — do NOT '
+      'poll `board_read` in a loop; '
       '(2) Omit `agent`/`model`/`effort` to automatically inherit the main '
       'conversation\'s current model and effort; if the user specifies another '
       'model/effort/adapter in chat, call `session_models` for exact multi-agent '
@@ -53,6 +59,9 @@ abstract final class OrchestratorSkill {
       '`session` (`<worker>`, `"workers"`, `"指挥官"`/`"coordinator"`, or '
       '`"all"` — with optional steering `text` on resume), or terminates a '
       'worker; `session_merge` merges worktree branches; '
+      'the coordinator may observe external unarchived conversations read-only '
+      'via `session_list(include_external: true)`, `session_read`, and '
+      '`session_changes` (all writes remain blocked); '
       '(5) Workers run unattended with full permissions — never ask the user '
       'questions, spawn sub-workers, or merge branches.';
 
@@ -74,12 +83,12 @@ BaoCode Orchestrator uses a lightweight, stateless-machine append-only event boa
 
 ## 1. Spawning Workers (`session_new`)
 
-- **Do not over-orchestrate**: Answer straightforward or strictly sequential tasks directly. Spawn workers only when independent parallel slices help.
+- **Delegate to workers by default (Swarm coordinator)**: Hand substantive investigation, coding, debugging, refactoring, or review (even a single task) to workers — spawn new ones via `session_new` or wake existing relevant workers via `board_post` `@name` — so the main chat stays unblocked and context stays clean. Handle directly for quick Q&A, tiny edits, or when the user asks you to do it yourself.
 - **Zero confirmation gate**: Spawn immediately with `session_new(name, text, files_owned?, worktree?, agent?, model?, effort?, fork?)`.
 - **End your turn after spawning**: Once workers are spawned via `session_new`, END your turn and wait for automatic `@指挥官` board wakeups — do **NOT** poll `board_read` or `session_wait` in a loop.
 - **Model & effort inheritance**: Omit `agent`, `model`, and `effort` to automatically inherit the coordinator's current main conversation model and effort. When the user explicitly asks for another model, effort, or adapter (`codex`, `antigravity`, custom provider), call `session_models` first to look up exact ids.
 - **Ownership locks (`files_owned`)**: Pass disjoint `files_owned` paths/globs for parallel writers. Active write locks block conflicting spawns (including concurrent `session_new` calls) and runtime edits until the owning worker posts `[done]` or is killed.
-- **Worktrees & forking**: Workers inherit the coordinator's working directory by default; pass `worktree: "<branch>"` only when branch isolation is desired, and `fork: true` to branch from the coordinator's conversation context.
+- **Worktrees & forking**: Workers inherit the coordinator's working directory by default; use `worktree: "<branch>"` when branch isolation helps (optional, not required — e.g. parallel writers or risky changes), and remember to clean up temporary worktrees and merged branches once integrated. Pass `fork: true` to branch from the coordinator's conversation context.
 
 ## 2. Shared Message Board (`board_post` & `board_read`)
 
@@ -102,6 +111,7 @@ BaoCode Orchestrator uses a lightweight, stateless-machine append-only event boa
 - **`orchestrator_control(action: "resume", session, text?)`**: Requires explicit `session` (`<worker>`, `"workers"` to resume paused workers only, `"指挥官"`/`"coordinator"`, or `"all"`). Resumes paused sessions via `send()` with an optional steering prompt `text` (never wakes unpaused idle workers).
 - **`orchestrator_control(action: "kill", session, reason?)`**: Stops a worker permanently and releases its `files_owned` lock.
 - **`session_merge(session)`**: Merges a worker's isolated worktree branch back into the current branch.
+- **External read-only observation (coordinator-only)**: Call `session_list(include_external: true)` plus `session_read` / `session_changes` to inspect unarchived sidebar conversations across projects without mutating them (writes remain blocked, and workers cannot access external conversations).
 
 ## 4. Unattended Worker Rules
 

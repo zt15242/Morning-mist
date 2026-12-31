@@ -45,8 +45,10 @@ class EngineOptions {
     this.autocompact,
     this.persist = true,
     this.directories = const [],
+    this.extraSkillDirs = const [],
     this.flagSettings = const {},
     this.sdkServers = const [],
+    this.hubMcpServers,
     this.appendSystemPrompt,
     this.promptSuggestions = false,
     this.environment = const {},
@@ -73,8 +75,17 @@ class EngineOptions {
     autocompact: asInt(json['autocompact']),
     persist: json['persist'] != false,
     directories: [...asList(json['directories']).whereType<String>()],
+    extraSkillDirs: [...asList(json['extraSkillDirs']).whereType<String>()],
     flagSettings: asMap(json['flagSettings']),
     sdkServers: [...asList(json['sdkServers']).whereType<String>()],
+    hubMcpServers: json['hubMcpServers'] is Map
+        ? {
+            for (final MapEntry(:key, :value) in asMap(
+              json['hubMcpServers'],
+            ).entries)
+              if (value is Map) key: asMap(value),
+          }
+        : null,
     appendSystemPrompt: asString(json['appendSystemPrompt']),
     promptSuggestions: json['promptSuggestions'] == true,
     environment: {
@@ -117,11 +128,20 @@ class EngineOptions {
   /// Folders worked in besides [cwd] (`--add-dir`).
   final List<String> directories;
 
+  /// Additional `<skill>/SKILL.md` directories (e.g. BaoCode-managed skills)
+  /// loaded without adding them as project working directories.
+  final List<String> extraSkillDirs;
+
   /// Settings over the user's own (`--settings`).
   final Map<String, Object?> flagSettings;
 
   /// The host's own MCP servers.
   final List<String> sdkServers;
+
+  /// Optional per-server Streamable HTTP endpoint overrides provided by
+  /// `HostMcpHub` (replacing local stdio transports with shared pooled lazy
+  /// endpoints while preserving server names and scopes).
+  final Map<String, Map<String, Object?>>? hubMcpServers;
 
   /// Added to the system prompt (`--append-system-prompt`).
   final String? appendSystemPrompt;
@@ -166,6 +186,38 @@ class EngineOptions {
   /// are not offered.
   final bool canAsk;
 
+  /// Returns a copy of these options with [hubMcpServers] set.
+  EngineOptions withHubMcpServers(Map<String, Map<String, Object?>>? servers) =>
+      EngineOptions(
+        cwd: cwd,
+        resume: resume,
+        sessionId: sessionId,
+        model: model,
+        permissionMode: permissionMode,
+        effort: effort,
+        thinkingDisplay: thinkingDisplay,
+        autocompact: autocompact,
+        persist: persist,
+        directories: directories,
+        extraSkillDirs: extraSkillDirs,
+        flagSettings: flagSettings,
+        sdkServers: sdkServers,
+        hubMcpServers: servers,
+        appendSystemPrompt: appendSystemPrompt,
+        promptSuggestions: promptSuggestions,
+        environment: environment,
+        rootCertificates: rootCertificates,
+        configDir: configDir,
+        productName: productName,
+        systemPrompt: systemPrompt,
+        coreSystemPrompt: coreSystemPrompt,
+        tools: tools,
+        maxTurns: maxTurns,
+        strictMcpConfig: strictMcpConfig,
+        slashCommands: slashCommands,
+        canAsk: canAsk,
+      );
+
   Map<String, Object?> toJson() => {
     'cwd': cwd,
     'resume': ?resume,
@@ -177,8 +229,10 @@ class EngineOptions {
     'autocompact': ?autocompact,
     'persist': persist,
     'directories': directories,
+    'extraSkillDirs': extraSkillDirs,
     'flagSettings': flagSettings,
     'sdkServers': sdkServers,
+    'hubMcpServers': ?hubMcpServers,
     'appendSystemPrompt': ?appendSystemPrompt,
     'promptSuggestions': promptSuggestions,
     'environment': environment,
@@ -553,6 +607,7 @@ class AgentSession {
         environment: commandEnvironment,
         includeParentEnvironment: false,
       );
+      trackManagedChildProcess(process.pid);
       final stdoutFuture = process.stdout
           .transform(const Utf8Decoder(allowMalformed: true))
           .join();
@@ -567,7 +622,12 @@ class AgentSession {
         return key;
       }
     } on TimeoutException {
-      if (process != null) await killTree(process.pid);
+      if (process != null) {
+        await killTree(
+          process.pid,
+          exited: process.exitCode.then<void>((_) {}),
+        );
+      }
       return null;
     } on ProcessException {
       return null;
@@ -656,11 +716,21 @@ class AgentSession {
 
   // --- Mode ---------------------------------------------------------------------
 
+  /// Whether the session left plan mode via the host (outside `ExitPlanMode`)
+  /// and still needs a one-shot reminder before the next main-loop request.
+  bool wasInPlan = false;
+
   /// Switches to [mode]; [byModel] when the model did (it entered or left
   /// plan mode), so the host is told.
   void setPermissionMode(String mode, {bool byModel = false}) {
     if (mode == permissionMode) return;
-    if (mode == 'plan') modeBeforePlan = permissionMode;
+    final leavingPlan = permissionMode == 'plan' && mode != 'plan';
+    if (mode == 'plan') {
+      modeBeforePlan = permissionMode;
+      wasInPlan = false;
+    } else if (leavingPlan) {
+      wasInPlan = !byModel;
+    }
     permissionMode = mode;
     onModeChanged?.call(mode);
     if (byModel) {
@@ -712,6 +782,7 @@ class AgentSession {
     paths.projectDir(cwd),
     ?autoMemoryDir,
     p.join(paths.configDir, 'skills'),
+    ...options.extraSkillDirs,
     p.join(paths.configDir, 'agents'),
     p.join(paths.configDir, 'commands'),
     for (final plugin in plugins) plugin.root,
@@ -923,8 +994,9 @@ class AgentSession {
     // proxies) may emit thinking blocks by default when we cannot explicitly
     // disable thinking; a small cap like 60 gets consumed entirely by
     // thinking_delta, yielding empty text.
-    final effectiveMaxTokens =
-        disableThinking ? maxTokens : math.max(maxTokens, 1024);
+    final effectiveMaxTokens = disableThinking
+        ? maxTokens
+        : math.max(maxTokens, 1024);
     var accumulator = MessageAccumulator();
     await for (final event in client.stream(
       ModelRequest({

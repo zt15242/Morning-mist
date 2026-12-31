@@ -37,6 +37,7 @@ import {
   resolveContainedBrainPath,
   stepOutputFilePath,
   subagentTranscriptFilePath,
+  transcriptArgMatches,
 } from "../src/subagent_watcher.ts";
 import { SwarmWatcher } from "../src/swarm_watcher.ts";
 import * as transportExports from "../src/transport.ts";
@@ -3224,6 +3225,133 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
     expect(kernel.results).toHaveLength(1);
   });
 
+  test("priority: later recognizes background run_command and steers even when transcript.jsonl truncates CommandLine", async () => {
+    const sid = "agy-bg-truncated-cmd";
+    const logFile = join(root, "bg-truncated.log");
+    const longCommand = `python3 - <<'PY'\nimport os, pty\nmsg = "line1\\n\\"quoted\\""\n${"x".repeat(2400)}\nPY`;
+    const jsonEncoded = JSON.stringify(longCommand);
+    const truncatedArg = `${jsonEncoded.slice(0, 2048)}\n<truncated ${jsonEncoded.length - 2048} bytes>`;
+
+    // Unit checks on transcriptArgMatches across escape boundary cuts.
+    expect(transcriptArgMatches(longCommand, truncatedArg)).toBe(true);
+    expect(transcriptArgMatches("other command", truncatedArg)).toBe(false);
+    expect(
+      transcriptArgMatches('echo "a\\nb"', '"echo \\"a\\\n<truncated 4 bytes>'),
+    ).toBe(true);
+    expect(
+      transcriptArgMatches("prefix\\tail", '"prefix\\\\\n<truncated 5 bytes>'),
+    ).toBe(true);
+    expect(
+      transcriptArgMatches("hi\u001b[0m", '"hi\\u00\n<truncated 6 bytes>'),
+    ).toBe(true);
+    expect(
+      transcriptArgMatches("hi\\u001b", '"hi\\\\u00\n<truncated 3 bytes>'),
+    ).toBe(true);
+
+    const mainLog = join(brainDir, sid, ".system_generated", "logs", "transcript.jsonl");
+    mkdirSync(dirname(mainLog), { recursive: true });
+    writeFileSync(
+      mainLog,
+      `${JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        tool_calls: [{ name: "run_command", args: { CommandLine: truncatedArg } }],
+        truncated_fields: ["tool_calls"],
+      })}\n`,
+      "utf8",
+    );
+
+    const prompt1 = deferred<Record<string, unknown>>();
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/prompt") {
+            const text = (params.prompt as Array<{ text: string }>).at(-1)!.text;
+            if (text === "first") {
+              agent.say(sid, {
+                sessionUpdate: "tool_call",
+                toolCallId: "bash_bg_trunc",
+                name: "run_command",
+                kind: "execute",
+                status: "in_progress",
+                rawInput: { CommandLine: longCommand },
+              });
+              appendFileSync(
+                mainLog,
+                `${JSON.stringify({
+                  step_index: 2,
+                  type: "GENERIC",
+                  status: "RUNNING",
+                  content: `Created At: 2026-12-29T14:33:22+08:00\nTool is running as a background task with task id: ${sid}/task-2255\nTask logs are available at: ${pathToFileURL(logFile).href}\n`,
+                })}\n`,
+                "utf8",
+              );
+              agent.say(sid, {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "(waiting for diagnostic task-2255)" },
+              });
+              appendFileSync(
+                mainLog,
+                `${JSON.stringify({
+                  step_index: 3,
+                  type: "PLANNER_RESPONSE",
+                  status: "DONE",
+                  content: "(waiting for diagnostic task-2255)",
+                })}\n`,
+                "utf8",
+              );
+              return prompt1.promise;
+            }
+            if (text === "stuck?") {
+              prompt1.resolve({ stopReason: "end_turn" });
+              agent.say(sid, {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Checking now" },
+              });
+              agent.say(sid, {
+                sessionUpdate: "tool_call_update",
+                toolCallId: "bash_bg_trunc",
+                status: "completed",
+                content: [{ type: "content", content: { text: "bg done" } }],
+              });
+              return { stopReason: "end_turn" };
+            }
+          }
+          return defaultAgent("", { sessionId: sid })(agent, method, params);
+        }),
+      brainDir,
+    );
+
+    const { ctx, stream, onStream } = createHostAndSessionCtx({ root, cwd });
+    const transport = new AgyTransport(ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+
+    const turn = kernel.send("first", { uuid: "u-trunc-1" });
+    await waitFor(() =>
+      stream.some(
+        (m) =>
+          m.type === "system" &&
+          m.subtype === "task_started" &&
+          m.task_type === "local_bash" &&
+          m.task_id === `${sid}/task-2255`,
+      ),
+    );
+    await waitFor(() =>
+      stream.some(
+        (m) =>
+          m.type === "assistant" &&
+          ((m.message as { content: Array<{ text?: string }> }).content[0]?.text ===
+            "(waiting for diagnostic task-2255)"),
+      ),
+    );
+
+    const later = kernel.send("stuck?", { uuid: "u-trunc-2", priority: "later" });
+    await Promise.all([turn, later]);
+
+    expect(runtime.started[0].requests.filter((r) => r.method === "session/prompt")).toHaveLength(2);
+    expect(kernel.results).toHaveLength(1);
+  });
+
   test("session_info_update names untitled session once, rename_session locks title, Auth error drops connection, session/set_model fallback", async () => {
     let starts = 0;
     const runtime = new FakeRuntime(() => {
@@ -5603,5 +5731,79 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
     expect(extText).toContain(outsideMedia);
 
     await transport.end();
+  });
+
+  test("session/resume omitting currentModeId explicitly sends session/set_mode('default') when resuming in Agent mode", async () => {
+    const storeFile = join(root, "resume-mode-sync.jsonl");
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/new") {
+            return { sessionId: "agy-saved-plan", modes: { currentModeId: "default" } };
+          }
+          if (method === "session/resume") {
+            // Intentionally omit modes.currentModeId as older servers do.
+            return { sessionId: String(params.sessionId) };
+          }
+          if (method === "session/set_mode") {
+            return {};
+          }
+          if (method === "session/prompt") {
+            agent.say(String(params.sessionId), {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "ok" },
+            });
+            return { stopReason: "end_turn" };
+          }
+          return defaultAgent("ok")(agent, method, params);
+        }),
+      brainDir,
+    );
+
+    // Turn 1 runs in Plan mode and persists the sync marker.
+    const c1 = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "res-mode-1",
+      storeFile,
+      permissionMode: "plan",
+    });
+    const t1 = new AgyTransport(c1.ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const k1 = new KernelHarness(t1, c1.stream, c1.onStream);
+    await k1.send("draft plan", { uuid: "u-plan-1" });
+    await t1.end();
+
+    // Persist store chain + sync extras into storeFile so c2 resumes via session/resume.
+    const lines = [
+      ...c1.store.chain.map((e) => JSON.stringify(e)),
+      ...c1.store.extras.map((e) => JSON.stringify(e)),
+    ];
+    writeFileSync(storeFile, `${lines.join("\n")}\n`, "utf8");
+
+    // Turn 2 resumes in Agent mode (bypassPermissions) against a server that omits currentModeId.
+    const c2 = createHostAndSessionCtx({
+      root,
+      cwd,
+      resumeId: "res-mode-1",
+      storeFile,
+      permissionMode: "bypassPermissions",
+      initialChain: [...c1.store.chain],
+    });
+    const t2 = new AgyTransport(c2.ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const k2 = new KernelHarness(t2, c2.stream, c2.onStream);
+    await k2.send("implement plan", { uuid: "u-agent-2" });
+
+    const resumedAgent = runtime.started[runtime.started.length - 1]!;
+    expect(resumedAgent.requests.some((r) => r.method === "session/resume")).toBe(true);
+    expect(resumedAgent.requests.some((r) => r.method === "session/new")).toBe(false);
+
+    const setModeIdx = resumedAgent.requests.findIndex(
+      (r) => r.method === "session/set_mode" && r.params.modeId === "default",
+    );
+    const promptIdx = resumedAgent.requests.findIndex((r) => r.method === "session/prompt");
+    expect(setModeIdx).toBeGreaterThanOrEqual(0);
+    expect(setModeIdx).toBeLessThan(promptIdx);
+
+    await t2.end();
   });
 });

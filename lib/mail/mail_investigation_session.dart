@@ -507,7 +507,7 @@ final class _HistoryKernel implements AgentKernel {
   @override
   void prepare() {}
   @override
-  void release() {}
+  void release({bool force = false}) {}
   @override
   void restart() {}
   @override

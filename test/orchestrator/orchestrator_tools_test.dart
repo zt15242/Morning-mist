@@ -1,12 +1,21 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:baocode/chat/chat_models.dart' show ToolKind;
+import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
+import 'package:baocode/kernel/kernel_event.dart';
+import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:baocode/orchestrator/orchestrator_skill.dart';
 import 'package:baocode/orchestrator/orchestrator_tools.dart';
 import 'package:baocode/workspace/orchestrator_session_bridge.dart'
-    show OrchestratorAgentModels, OrchestratorModelEntry;
+    show
+        OrchestratorAgentModels,
+        OrchestratorModelEntry,
+        OrchestratorSessionBridge;
+import 'package:baocode/workspace/workspace.dart';
+import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
 
 class _StubHost extends NoopOrchestratorHostDelegate {
@@ -694,4 +703,848 @@ void main() {
       orchestratorCoordinatorName,
     );
   });
+
+  test(
+    'closing and exiting orchestration releases coordinator and cwd scope '
+    'while keeping board_read history and permanent worker boundaries',
+    () async {
+      var workerStreaming = false;
+      final runtime = OrchestratorRuntime(
+        host: _MutableProbeHost(
+          probe: (name) => OrchestratorLiveProbe(
+            isOpen: true,
+            isStreaming: name == 'worker-a' && workerStreaming,
+          ),
+        ),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: 'coord-1875',
+        cwd: '/repo-1875',
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      runtime.enter();
+
+      await runtime.recordSpawn(
+        name: 'worker-a',
+        sessionId: 'w-1875',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        filesOwned: const ['lib/locked/'],
+        brief: 'Fix bug',
+      );
+      await runtime.postMessageWithDelivery(
+        from: 'worker-a',
+        text: '@指挥官 [done] finished slice',
+      );
+
+      final bridge = RuntimeOrchestratorSessionBridge();
+      final tools = {for (final t in OrchestratorTools.buildTools()) t.name: t};
+      const coordCall = ClaudeSdkCall(
+        cwd: '/repo-1875',
+        sessionId: 'coord-1875',
+      );
+
+      // Active while enabled.
+      expect(runtime.isScopeActive, isTrue);
+      expect(runtime.isClosed, isFalse);
+      expect(bridge.isOrchestratorMember('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-1875'), isTrue);
+      expect(
+        bridge.shouldSuppressAutoReport('coord-1875', 'external-1'),
+        isTrue,
+      );
+      expect(bridge.isOrchestratorMember('w-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('w-1875'), isFalse);
+
+      // 1. Coordinator posts [done] (closes board) and exits with no running workers.
+      await runtime.postMessageWithDelivery(
+        from: orchestratorCoordinatorName,
+        text: '[done] all complete',
+      );
+      expect(runtime.isClosed, isTrue);
+      expect(runtime.hasActivity, isTrue);
+      runtime.exit();
+
+      expect(runtime.isScopeActive, isFalse);
+      expect(
+        OrchestratorRuntimeRegistry.isCoordinatorSession('coord-1875'),
+        isFalse,
+      );
+      expect(OrchestratorRuntimeRegistry.hasActiveInCwd('/repo-1875'), isFalse);
+      expect(bridge.isOrchestratorMember('coord-1875'), isFalse);
+      expect(bridge.isOrchestratorCoordinator('coord-1875'), isFalse);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-1875'), isFalse);
+      expect(
+        bridge.shouldSuppressAutoReport('coord-1875', 'external-1'),
+        isFalse,
+      );
+      expect(
+        bridge.validateFileEdit(
+          workerSessionId: 'w-1875',
+          filePath: '/repo-1875/lib/locked/a.dart',
+        ),
+        isNull,
+      );
+
+      // Worker identity & isolation remain permanent regardless of coordinator exit.
+      expect(bridge.isOrchestratorMember('w-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('w-1875'), isFalse);
+      expect(bridge.shouldSuppressAutoReport('coord-1875', 'w-1875'), isTrue);
+
+      // board_read still returns historical events after exit.
+      final history =
+          await tools['board_read']!.run({'since': 0}, coordCall) as String;
+      expect(history, contains('finished slice'));
+      expect(history, contains('all complete'));
+
+      // 2. Re-enter restores isolation immediately.
+      runtime.enter();
+      expect(runtime.isScopeActive, isTrue);
+      expect(bridge.isOrchestratorMember('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-1875'), isTrue);
+
+      // 3. Exit while a worker is still streaming keeps isolation until idle.
+      workerStreaming = true;
+      runtime.notifyLiveChanged();
+      runtime.exit();
+      expect(runtime.runningMemberCount, 1);
+      expect(runtime.isScopeActive, isTrue);
+      expect(bridge.isOrchestratorMember('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-1875'), isTrue);
+
+      // Once the worker stops streaming (without needing a [done] close event),
+      // isolation releases immediately.
+      workerStreaming = false;
+      runtime.notifyLiveChanged();
+      expect(runtime.runningMemberCount, 0);
+      expect(runtime.isScopeActive, isFalse);
+      expect(bridge.isOrchestratorMember('coord-1875'), isFalse);
+      expect(bridge.isOrchestratorCoordinator('coord-1875'), isFalse);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-1875'), isFalse);
+      expect(bridge.isOrchestratorMember('w-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('w-1875'), isFalse);
+    },
+  );
+
+  test(
+    'exit without [done] releases isolation immediately when no worker runs',
+    () async {
+      final runtime = OrchestratorRuntime(
+        host: _StubHost(),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: 'coord-no-done',
+        cwd: '/repo-no-done',
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      runtime.enter();
+      await runtime.recordSpawn(
+        name: 'helper',
+        sessionId: 'w-no-done',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'One-shot check',
+      );
+      final bridge = RuntimeOrchestratorSessionBridge();
+
+      expect(runtime.isClosed, isFalse);
+      expect(bridge.isOrchestratorMember('coord-no-done'), isTrue);
+
+      runtime.exit();
+      expect(runtime.isClosed, isFalse);
+      expect(runtime.hasActivity, isTrue);
+      expect(runtime.isScopeActive, isFalse);
+      expect(bridge.isOrchestratorMember('coord-no-done'), isFalse);
+      expect(bridge.isOrchestratorCoordinator('coord-no-done'), isFalse);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-no-done'), isFalse);
+      expect(
+        bridge.shouldSuppressAutoReport('coord-no-done', 'ext-1'),
+        isFalse,
+      );
+      expect(bridge.isOrchestratorMember('w-no-done'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('w-no-done'), isFalse);
+    },
+  );
+
+  test(
+    'after exit, adopted session cannot call orchestrator_control, board_post, '
+    'or board_read, and orchestrator_control enforces positive coordinator check',
+    () async {
+      final runtime = OrchestratorRuntime(
+        host: _StubHost(),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: 'coord-adopt-sec',
+        cwd: '/repo-sec',
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      runtime.enter();
+      await runtime.recordSpawn(
+        name: 'User-Chat',
+        sessionId: 'new-adopted-sec',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'Adopted ordinary chat',
+        adopted: true,
+      );
+      runtime.updateMemberSessionId('User-Chat', 'uuid-adopted-sec');
+      await runtime.flushPendingWrites();
+
+      final tools = {
+        for (final t in OrchestratorTools.buildTools(
+          runtimeResolver: (_) => runtime,
+        ))
+          t.name: t,
+      };
+      const coordCall = ClaudeSdkCall(
+        cwd: '/repo-sec',
+        sessionId: 'coord-adopt-sec',
+      );
+      const adoptedCall = ClaudeSdkCall(
+        cwd: '/repo-sec',
+        sessionId: 'uuid-adopted-sec',
+      );
+      const adoptedSyntheticCall = ClaudeSdkCall(
+        cwd: '/repo-sec',
+        sessionId: 'new-adopted-sec',
+      );
+      const unknownCall = ClaudeSdkCall(
+        cwd: '/repo-sec',
+        sessionId: 'unrelated-sid',
+      );
+      const emptyCall = ClaudeSdkCall(cwd: '/repo-sec');
+
+      // While active, mismatched/missing sessionId cannot call orchestrator_control.
+      for (final badCall in [adoptedCall, unknownCall, emptyCall]) {
+        await expectLater(
+          () => tools['orchestrator_control']!.run({
+            'action': 'title',
+            'title': 'Hijack',
+          }, badCall),
+          throwsA(
+            isA<OrchestratorGateException>().having(
+              (e) => e.code,
+              'code',
+              'coordinator_only',
+            ),
+          ),
+        );
+      }
+
+      // Exit orchestrator mode.
+      runtime.exit();
+      expect(runtime.isScopeActive, isFalse);
+
+      // Coordinator itself is also blocked from orchestrator_control once inactive.
+      await expectLater(
+        () => tools['orchestrator_control']!.run({
+          'action': 'title',
+          'title': 'After Exit',
+        }, coordCall),
+        throwsA(
+          isA<OrchestratorGateException>().having(
+            (e) => e.code,
+            'code',
+            'coordinator_only',
+          ),
+        ),
+      );
+
+      // Former adopted session (both upgraded UUID and historical synthetic ID)
+      // MUST be blocked from orchestrator_control, board_post, and board_read.
+      for (final call in [adoptedCall, adoptedSyntheticCall]) {
+        await expectLater(
+          () => tools['orchestrator_control']!.run({
+            'action': 'title',
+            'title': 'Adopted Hijack',
+          }, call),
+          throwsA(
+            isA<OrchestratorGateException>().having(
+              (e) => e.code,
+              'code',
+              'coordinator_only',
+            ),
+          ),
+        );
+        await expectLater(
+          () => tools['board_post']!.run({'text': 'leak post'}, call),
+          throwsA(
+            isA<OrchestratorGateException>().having(
+              (e) => e.code,
+              'code',
+              'no_orchestrator_runtime',
+            ),
+          ),
+        );
+        await expectLater(
+          () => tools['board_read']!.run({}, call),
+          throwsA(
+            isA<OrchestratorGateException>().having(
+              (e) => e.code,
+              'code',
+              'no_orchestrator_runtime',
+            ),
+          ),
+        );
+      }
+
+      // Coordinator may still read board history after exit.
+      final coordRead = await tools['board_read']!.run({}, coordCall) as String;
+      expect(coordRead, isNotEmpty);
+    },
+  );
+
+  test('RuntimeOrchestratorSessionBridge exposes validateOwnershipClaim and '
+      'rateLimitSuggestionFor reusing orchestrator logic', () async {
+    final host = _StubHost(
+      models: const [
+        OrchestratorAgentModels(
+          agentId: 'claude-code',
+          agentLabel: 'Claude Code',
+          models: [
+            OrchestratorModelEntry(
+              id: '@provider-a/claude-sonnet',
+              label: 'Claude Sonnet',
+            ),
+          ],
+        ),
+        OrchestratorAgentModels(
+          agentId: 'codex',
+          agentLabel: 'Codex',
+          source: 'plugin',
+          models: [
+            OrchestratorModelEntry(
+              id: '@plugin:codex/gpt-5.4-codex',
+              label: 'GPT-5.4 Codex',
+            ),
+          ],
+        ),
+      ],
+    );
+    final runtime = OrchestratorRuntime(
+      host: host,
+      boardStore: OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      ),
+      sessionId: 'coord-foundation',
+      cwd: '/repo-foundation',
+    );
+    addTearDown(() {
+      runtime.dispose();
+      OrchestratorRuntimeRegistry.clear();
+    });
+    runtime.enter();
+    await runtime.recordSpawn(
+      name: '后端',
+      sessionId: 'w-foundation-be',
+      agent: 'claude-code',
+      model: '@provider-a/claude-sonnet',
+      filesOwned: const ['lib/server/'],
+      brief: 'API slice',
+    );
+    final bridge = RuntimeOrchestratorSessionBridge();
+
+    // Overlapping claim/edit in the same repo is blocked.
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/repo-foundation',
+        filesOwned: const ['lib/server/routes.dart'],
+      ),
+      allOf(contains('后端'), contains('lib/server/')),
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/repo-foundation',
+        filesOwned: const ['/repo-foundation/lib/server/routes.dart'],
+        isEditCheck: true,
+      ),
+      allOf(contains('Blocked edit'), contains('后端')),
+    );
+    // Cross-dir and subdir absolute path edits MUST NOT bypass orchestrator lock.
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/other-repo',
+        filesOwned: const ['/repo-foundation/lib/server/routes.dart'],
+        isEditCheck: true,
+      ),
+      allOf(contains('Blocked edit'), contains('后端')),
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/repo-foundation/packages/app',
+        filesOwned: const ['/repo-foundation/lib/server/routes.dart'],
+        isEditCheck: true,
+      ),
+      allOf(contains('Blocked edit'), contains('后端')),
+    );
+    // Relative path from inside locked subdir resolves against member root.
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/repo-foundation/lib/server',
+        filesOwned: const ['routes.dart'],
+        isEditCheck: true,
+      ),
+      allOf(contains('Blocked edit'), contains('后端')),
+    );
+    // Disjoint path or different repo/worktree is allowed.
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/repo-foundation',
+        filesOwned: const ['lib/ui/button.dart'],
+      ),
+      isNull,
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/other-repo',
+        filesOwned: const ['lib/server/routes.dart'],
+      ),
+      isNull,
+    );
+
+    // Rate-limit suggestion picks a distinct upstream in directly callable format.
+    expect(
+      bridge.rateLimitSuggestionFor(
+        'HTTP 429 rate limit exceeded',
+        failedAgentId: 'claude-code',
+        failedModel: '@provider-a/claude-sonnet',
+        callerSessionId: 'coord-foundation',
+      ),
+      'agent: "codex", model: "gpt-5.4-codex" (via session_send or session_new)',
+    );
+    // Plugin model failure does not recommend the same failed plugin model back.
+    expect(
+      bridge.rateLimitSuggestionFor(
+        'HTTP 429 rate limit exceeded',
+        failedAgentId: 'claude-code',
+        failedModel: '@plugin:codex/gpt-5.4-codex',
+        callerSessionId: 'coord-foundation',
+      ),
+      'agent: "claude-code", model: "@provider-a/claude-sonnet" (via session_new)',
+    );
+    expect(
+      bridge.rateLimitSuggestionFor(
+        'syntax error on line 429',
+        failedAgentId: 'claude-code',
+        failedModel: '@provider-a/claude-sonnet',
+        callerSessionId: 'coord-foundation',
+      ),
+      isNull,
+    );
+
+    // Out-of-root absolute files_owned is intercepted in both
+    // OrchestratorRuntime.validateFileEdit and validateOwnershipClaim.
+    await runtime.recordSpawn(
+      name: '外域',
+      sessionId: 'w-foundation-ext',
+      agent: 'claude-code',
+      model: '@provider-a/claude-sonnet',
+      filesOwned: const ['/shared-outside/secret/**'],
+      brief: 'outside slice',
+    );
+    expect(
+      runtime.validateFileEdit(
+        workerSessionId: 'w-foundation-be',
+        filePath: '/shared-outside/secret/config.yaml',
+      ),
+      allOf(contains('Blocked edit'), contains('外域')),
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/another-repo',
+        filesOwned: const ['/shared-outside/secret/config.yaml'],
+        isEditCheck: true,
+      ),
+      allOf(contains('Blocked edit'), contains('外域')),
+    );
+
+    // Base OrchestratorSessionBridge.resolveModelOption honors
+    // parsePluginGroupId and falls back to pluginDefaultModelId.
+    final baseBridge = _BaseBridgeForTest();
+    const codexGroup = KernelOptionGroup('plugin:codex', 'Codex');
+    final options = [
+      const KernelOption(
+        '@plugin:codex/default',
+        'Codex Default',
+        Icons.code,
+        '',
+        group: codexGroup,
+      ),
+      const KernelOption(
+        '@plugin:codex/gpt-5.4-codex',
+        'GPT-5.4 Codex',
+        Icons.code,
+        '',
+        group: codexGroup,
+      ),
+    ];
+    expect(
+      baseBridge
+          .resolveModelOption(options, agentId: 'codex', modelId: null)
+          ?.id,
+      '@plugin:codex/default',
+    );
+    expect(
+      baseBridge
+          .resolveModelOption(
+            options,
+            agentId: 'codex',
+            modelId: 'nonexistent-model',
+          )
+          ?.id,
+      '@plugin:codex/default',
+    );
+    expect(
+      baseBridge
+          .resolveModelOption(
+            options,
+            agentId: 'codex',
+            modelId: 'gpt-5.4-codex',
+          )
+          ?.id,
+      '@plugin:codex/gpt-5.4-codex',
+    );
+  });
+
+  test('Issue #1941: onWorkerSpawned persists cross-local & cross-SSH '
+      'projectPath, workerDescriptor resolves cwd with legacy fallback, and '
+      'files_owned locks isolate per worker root', () async {
+    final storage = MemoryOrchestratorBoardStorage();
+    final store = OrchestratorBoardStore(storage: storage);
+
+    late KernelDescriptor fakeDesc;
+    var seq = 0;
+    fakeDesc = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.bolt_rounded,
+      description: '',
+      create: (context) => _NoopTestKernel(
+        fakeDesc,
+        sessionId: context.resume?.id ?? 'w-sess-${++seq}',
+      ),
+    );
+
+    const coordProj = Project('coord', '/coord-repo');
+    const localProj = Project('other-local', '/other-local-repo');
+    final sshProj = Project.at('ssh://user@remote/srv/app');
+    final ws = Workspace(
+      kernels: [fakeDesc],
+      projects: [coordProj, localProj, sshProj],
+    );
+    addTearDown(ws.dispose);
+
+    final runtime = OrchestratorRuntime(
+      host: _StubHost(),
+      boardStore: store,
+      sessionId: 'coord-1941',
+      cwd: '/coord-repo',
+    );
+    addTearDown(runtime.dispose);
+    runtime.enter();
+
+    final bridge = RuntimeOrchestratorSessionBridge(workspace: ws);
+
+    // 1. Spawn cross-local worker via prepareSpawn + onWorkerSpawned.
+    final localPlan = await bridge.prepareSpawn(
+      callerSessionId: 'coord-1941',
+      callerCwd: '/coord-repo',
+      requestedName: 'local-w',
+      brief: 'Work in sibling repo',
+      filesOwned: const ['lib/main.dart'],
+    );
+    final localThread = ws.startAgent(localProj);
+    await bridge.onWorkerSpawned(
+      callerSessionId: 'coord-1941',
+      plan: localPlan!,
+      thread: localThread,
+    );
+
+    // 2. Spawn cross-SSH worker (no worktree) via prepareSpawn + onWorkerSpawned.
+    final sshPlan = await bridge.prepareSpawn(
+      callerSessionId: 'coord-1941',
+      callerCwd: '/coord-repo',
+      requestedName: 'ssh-w',
+      brief: 'Work on remote SSH host',
+    );
+    final sshThread = ws.startAgent(sshProj);
+    await bridge.onWorkerSpawned(
+      callerSessionId: 'coord-1941',
+      plan: sshPlan!,
+      thread: sshThread,
+    );
+
+    // 3. Spawn cross-SSH worker WITH a bare remote worktree path.
+    final sshWtPlan = await bridge.prepareSpawn(
+      callerSessionId: 'coord-1941',
+      callerCwd: '/coord-repo',
+      requestedName: 'ssh-wt',
+      brief: 'Remote worktree slice',
+      requestedWorktree: 'feat/remote',
+    );
+    final sshWtThread = ws.startAgent(sshProj);
+    await bridge.onWorkerSpawned(
+      callerSessionId: 'coord-1941',
+      plan: sshWtPlan!,
+      thread: sshWtThread,
+      worktreePath: '/srv/app-feat-remote',
+    );
+
+    // Verify raw board.jsonl lines persisted `projectPath` on spawn events.
+    final lines = await storage.readLines('coord-1941');
+    final spawnEvents = [
+      for (final line in lines)
+        if (jsonDecode(line) case final Map<String, Object?> m
+            when m['type'] == 'spawn')
+          m,
+    ];
+    expect(
+      spawnEvents.firstWhere((e) => e['name'] == 'local-w')['projectPath'],
+      '/other-local-repo',
+    );
+    expect(
+      spawnEvents.firstWhere((e) => e['name'] == 'ssh-w')['projectPath'],
+      'ssh://user@remote/srv/app',
+    );
+    expect(
+      spawnEvents.firstWhere((e) => e['name'] == 'ssh-wt')['projectPath'],
+      'ssh://user@remote/srv/app',
+    );
+
+    // Seed a legacy spawn event WITHOUT `projectPath` directly into board.jsonl.
+    await storage.appendLine(
+      'coord-1941',
+      jsonEncode({
+        'seq': lines.length + 1,
+        'ts': DateTime.utc(2026, 12, 30, 12, 0).toIso8601String(),
+        'type': 'spawn',
+        'name': 'legacy-w',
+        'sessionId': 'w-legacy-1',
+        'agent': 'claude-code',
+        'model': 'claude-sonnet-4-6',
+        'brief': 'Legacy worker without projectPath',
+      }),
+    );
+
+    // Cold-reload from board.jsonl into a fresh runtime.
+    runtime.dispose();
+    OrchestratorRuntimeRegistry.clear();
+    final reloaded = OrchestratorRuntime(
+      host: _StubHost(),
+      boardStore: store,
+      sessionId: 'coord-1941',
+      cwd: '/coord-repo',
+    );
+    addTearDown(reloaded.dispose);
+    await reloaded.loadFromDisk('coord-1941');
+
+    expect(
+      reloaded.snapshot.memberByNameOrSession('local-w')!.projectPath,
+      '/other-local-repo',
+    );
+    expect(
+      reloaded.snapshot.memberByNameOrSession('ssh-w')!.projectPath,
+      'ssh://user@remote/srv/app',
+    );
+    expect(
+      reloaded.snapshot.memberByNameOrSession('legacy-w')!.projectPath,
+      isNull,
+    );
+
+    // workerDescriptor() returns target projectPath & cwd (no fallback to rt.cwd).
+    final localDesc = bridge.workerDescriptor('local-w')!;
+    expect(localDesc.adopted, isFalse);
+    expect(localDesc.projectPath, '/other-local-repo');
+    expect(localDesc.cwd, '/other-local-repo');
+
+    final sshDesc = bridge.workerDescriptor('ssh-w')!;
+    expect(sshDesc.adopted, isFalse);
+    expect(sshDesc.projectPath, 'ssh://user@remote/srv/app');
+    expect(sshDesc.cwd, 'ssh://user@remote/srv/app');
+
+    // Bare remote worktree path is qualified with the SSH host for KernelContext.cwd.
+    final sshWtDesc = bridge.workerDescriptor('ssh-wt')!;
+    expect(sshWtDesc.projectPath, 'ssh://user@remote/srv/app');
+    expect(sshWtDesc.cwd, 'ssh://user@remote/srv/app-feat-remote');
+
+    // Legacy worker without projectPath still falls back cleanly to rt.cwd.
+    final legacyDesc = bridge.workerDescriptor('legacy-w')!;
+    expect(legacyDesc.projectPath, '/coord-repo');
+    expect(legacyDesc.cwd, '/coord-repo');
+
+    // Record an SSH worker with files_owned and a local coord worker to verify
+    // cross-project and cross-host files_owned isolation.
+    await reloaded.recordSpawn(
+      name: 'ssh-locked',
+      sessionId: 'w-ssh-locked',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      projectPath: 'ssh://user@remote/srv/app',
+      filesOwned: const ['lib/main.dart'],
+      brief: 'Remote locked slice',
+    );
+    await reloaded.recordSpawn(
+      name: 'coord-w',
+      sessionId: 'w-coord-1',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      projectPath: '/coord-repo',
+      filesOwned: const ['lib/main.dart'],
+      brief: 'Coord repo slice',
+    );
+
+    // Cross-local lock in /other-local-repo does NOT block /coord-repo claims,
+    // DOES block /other-local-repo claims and absolute edits into /other-local-repo.
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/unrelated-repo',
+        filesOwned: const ['lib/main.dart'],
+      ),
+      isNull,
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/other-local-repo',
+        filesOwned: const ['lib/main.dart'],
+      ),
+      contains('local-w'),
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/unrelated-repo',
+        filesOwned: const ['/other-local-repo/lib/main.dart'],
+        isEditCheck: true,
+      ),
+      allOf(contains('Blocked edit'), contains('local-w')),
+    );
+
+    // Cross-SSH lock in ssh://user@remote/srv/app isolates by host + path.
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: 'ssh://other@host2/srv/app',
+        filesOwned: const ['lib/main.dart'],
+      ),
+      isNull,
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: 'ssh://user@remote/srv/app',
+        filesOwned: const ['lib/main.dart'],
+      ),
+      contains('ssh-locked'),
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/coord-repo',
+        filesOwned: const ['/srv/app/lib/main.dart'],
+        isEditCheck: true,
+      ),
+      isNull,
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: 'ssh://user@remote/srv/app',
+        filesOwned: const ['/srv/app/lib/main.dart'],
+        isEditCheck: true,
+      ),
+      allOf(contains('Blocked edit'), contains('ssh-locked')),
+    );
+
+    // Runtime validateFileEdit isolates cross-project and cross-SSH edits.
+    expect(
+      reloaded.validateFileEdit(
+        workerSessionId: 'w-coord-1',
+        filePath: 'lib/main.dart',
+      ),
+      isNull,
+    );
+    expect(
+      reloaded.validateFileEdit(
+        workerSessionId: 'w-coord-1',
+        filePath: '/other-local-repo/lib/main.dart',
+      ),
+      allOf(contains('Blocked edit'), contains('local-w')),
+    );
+    expect(
+      reloaded.validateFileEdit(
+        workerSessionId: sshDesc.sessionId,
+        filePath: '/srv/app/lib/main.dart',
+      ),
+      allOf(contains('Blocked edit'), contains('ssh-locked')),
+    );
+  });
+}
+
+class _NoopTestKernel implements AgentKernel {
+  _NoopTestKernel(this.descriptor, {required this.sessionId});
+
+  @override
+  final KernelDescriptor descriptor;
+
+  @override
+  final String? sessionId;
+
+  final _events = StreamController<KernelEvent>.broadcast();
+
+  @override
+  Stream<KernelEvent> get events => _events.stream;
+
+  @override
+  KernelHealth get health => const KernelHealth(KernelHealthStatus.ready);
+
+  @override
+  void send(KernelTurn turn) {}
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void cancel() {}
+
+  @override
+  void restart() {}
+
+  @override
+  void prepare() {}
+
+  @override
+  void release({bool force = false}) {}
+
+  @override
+  Future<void> get stopped => Future<void>.value();
+
+  @override
+  void dispose() {
+    unawaited(_events.close());
+  }
+}
+
+class _BaseBridgeForTest extends OrchestratorSessionBridge {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _MutableProbeHost extends NoopOrchestratorHostDelegate {
+  _MutableProbeHost({required this.probe});
+
+  final OrchestratorLiveProbe Function(String name) probe;
+
+  @override
+  OrchestratorLiveProbe probeMember(String name, String? sessionId) =>
+      probe(name);
 }

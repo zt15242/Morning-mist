@@ -548,16 +548,22 @@ void main() {
         title: '测试',
         projectPath: app,
         agentId: 'codex',
+        model: 'gpt-5.4-codex',
+        effort: 'high',
         cwd: app,
         parentSessionId: coord.id!,
+        adopted: false,
       );
       bridge.coldWorkers['persisted-worker-claude'] = (
         sessionId: 'persisted-worker-claude',
         title: '审阅',
         projectPath: app,
         agentId: 'claude',
+        model: 'claude-sonnet-4-6',
+        effort: 'medium',
         cwd: app,
         parentSessionId: coord.id!,
+        adopted: false,
       );
       expect(links.titleOf('persisted-worker-99'), '测试');
       expect(links.statusOf('persisted-worker-99'), HandedStatus.done);
@@ -1002,6 +1008,157 @@ void main() {
       expect(links.titleOf(worker1.id!), 'api-worker');
     },
   );
+
+  test('exiting orchestrator mode with no running workers restores full '
+      'external session_tools access and _Reports while keeping old workers '
+      'hidden and avoiding short-name hijacking (#1875)', () async {
+    final coord = workspace.startAgent(workspace.projectAt(app));
+    workspace.rename(coord, 'Main Session');
+    coord.session.send(const ComposerMessage(text: 'plan'));
+    await settle(coord);
+
+    final external = workspace.startAgent(workspace.projectAt(app));
+    workspace.rename(external, 'backend');
+    external.session.send(const ComposerMessage(text: 'hello (quick)'));
+    await until(() => external.session.sessionId != null);
+    await until(() => !external.session.isStreaming);
+
+    OrchestratorRuntimeRegistry.clear();
+    final runtime = OrchestratorRuntime(
+      host: WorkspaceOrchestratorHost(
+        workspace: workspace,
+        coordinatorSessionId: coord.id,
+        cwd: app,
+      ),
+      boardStore: OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      ),
+      sessionId: coord.id,
+      cwd: app,
+    );
+    runtime.enter();
+    addTearDown(() {
+      runtime.dispose();
+      OrchestratorRuntimeRegistry.clear();
+    });
+    SessionTools.orchestratorBridge = RuntimeOrchestratorSessionBridge(
+      workspace: workspace,
+    );
+
+    // Spawn worker named "backend" (collides with external session title!).
+    final startedWorker = await callTool('session_new', {
+      'name': 'backend',
+      'text': 'build api (quick)',
+    }, from: coord.id);
+    expect(startedWorker, startsWith('Started: backend in app'));
+    final worker = workspace.threads.firstWhere(
+      (t) => workspace.isOrchestratorWorkerThread(t),
+    );
+    await until(() => worker.id != null);
+    await until(() => !worker.session.isStreaming);
+
+    // While active, default session_list hides external, session_read is
+    // read-only allowed for coordinator, and writes stay strictly blocked.
+    final activeList = await callTool('session_list', {}, from: coord.id);
+    expect(activeList, contains('backend'));
+    expect(activeList, isNot(contains(external.id!)));
+    expect(
+      await callTool('session_read', {'session': external.id!}, from: coord.id),
+      contains('Done and verified.'),
+    );
+    expect(
+      await callTool('session_send', {
+        'session': external.id!,
+        'text': 'should fail',
+      }, from: coord.id),
+      contains('outside this orchestration'),
+    );
+
+    // Coordinator closes board with [done] and exits Orchestrator Mode.
+    await runtime.postMessageWithDelivery(
+      from: orchestratorCoordinatorName,
+      text: '[done] wrapped up',
+    );
+    runtime.exit();
+    expect(runtime.isClosed, isTrue);
+    expect(runtime.isScopeActive, isFalse);
+    expect(runtime.runningMemberCount, 0);
+
+    // 1. session_list restores external ordinary session and still hides worker.
+    final exitedList = await callTool('session_list', {}, from: coord.id);
+    expect(exitedList, contains(external.id!));
+    expect(exitedList, isNot(contains(worker.id!)));
+
+    // 2. session_read / session_send / session_wait / session_stop on external
+    //    all succeed without "outside this orchestration".
+    final extRead = await callTool('session_read', {
+      'session': external.id!,
+    }, from: coord.id);
+    expect(extRead, contains(_quickReply));
+
+    final extSend = await callTool('session_send', {
+      'session': external.id!,
+      'text': 'follow up (quick)',
+    }, from: coord.id);
+    expect(extSend, contains('reports back to you by itself'));
+
+    final extWait = await callTool('session_wait', {
+      'sessions': [external.id!],
+      'seconds': 5,
+    }, from: coord.id);
+    expect(extWait, isNot(contains('outside this orchestration')));
+
+    final extStop = await callTool('session_stop', {
+      'session': external.id!,
+    }, from: coord.id);
+    expect(extStop, isNot(contains('outside this orchestration')));
+
+    // 3. Querying colliding title "backend" after exit resolves to the
+    //    ordinary external session instead of the old hidden worker.
+    final byName = await callTool('session_read', {
+      'session': 'backend',
+    }, from: coord.id);
+    expect(byName, contains('follow up (quick)'));
+    expect(byName, isNot(contains('build api (quick)')));
+
+    // 4. Former coordinator & external still cannot access the hidden old worker.
+    expect(
+      await callTool('session_read', {'session': worker.id!}, from: coord.id),
+      contains('No session'),
+    );
+    expect(
+      await callTool('session_send', {
+        'session': worker.id!,
+        'text': 'ping',
+      }, from: external.id),
+      contains('No session'),
+    );
+
+    // 5. Old worker remains permanently isolated from external sessions.
+    expect(
+      await callTool('session_read', {
+        'session': external.id!,
+      }, from: worker.id),
+      contains('outside this orchestration'),
+    );
+
+    // 6. session_new after exit creates a normal sidebar-listed session that
+    //    automatically reports back via _Reports.
+    final normalSpawn = await callTool('session_new', {
+      'name': 'followup-normal',
+      'text': 'normal task (quick)',
+    }, from: coord.id);
+    expect(normalSpawn, contains('reports back to you by itself'));
+    final normalThread = workspace.threads.firstWhere(
+      (t) => t.title == 'followup-normal',
+    );
+    expect(workspace.isOrchestratorWorkerThread(normalThread), isFalse);
+    expect(workspace.isDelegatedSubConversation(normalThread), isTrue);
+    expect(workspace.listsInSidebar(normalThread), isFalse);
+
+    await until(() => !normalThread.session.isStreaming);
+    await until(() => fromAgents(coord).any((m) => m.$2.contains(_quickReply)));
+  });
 }
 
 class _PluginRoutingChoice extends ChangeNotifier
@@ -1096,7 +1253,7 @@ class _PluginRoutingKernel implements AgentKernel, SelectsModel, SelectsEffort {
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void dispose() {
@@ -1128,8 +1285,11 @@ class _FakeBridge extends OrchestratorSessionBridge {
       String title,
       String? projectPath,
       String? agentId,
+      String? model,
+      String? effort,
       String? cwd,
       String? parentSessionId,
+      bool adopted,
     })
   >
   coldWorkers = {};
@@ -1203,6 +1363,7 @@ class _FakeBridge extends OrchestratorSessionBridge {
     String? requestedEffort,
     String? requestedWorktree,
     bool fork = false,
+    bool activateImplicit = false,
   }) async {
     if (callerSessionId != coordinatorId) return null;
     final assigned = switch (requestedName) {
@@ -1269,8 +1430,11 @@ class _FakeBridge extends OrchestratorSessionBridge {
     String title,
     String? projectPath,
     String? agentId,
+    String? model,
+    String? effort,
     String? cwd,
     String? parentSessionId,
+    bool adopted,
   })?
   workerDescriptor(String sessionIdOrName) => coldWorkers[sessionIdOrName];
 }

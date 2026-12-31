@@ -7,6 +7,9 @@ import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/orchestrator/orchestrator_host.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
+import 'package:baocode/orchestrator/orchestrator_tools.dart';
+import 'package:baocode/workspace/session_links_host.dart';
+import 'package:baocode/workspace/session_tools.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -74,7 +77,9 @@ class _FakeKernel
     String? initialModelId,
     String initialEffort = 'medium',
     this.restartingModels = const {},
-  }) : model = _ChoiceSource(
+    bool syncEvents = false,
+  }) : _events = StreamController<KernelEvent>.broadcast(sync: syncEvents),
+       model = _ChoiceSource(
          options:
              modelOptions ??
              const [
@@ -139,12 +144,15 @@ class _FakeKernel
 
   final Set<String> restartingModels;
 
-  final _events = StreamController<KernelEvent>.broadcast();
+  final StreamController<KernelEvent> _events;
   final _stopped = Completer<void>();
   final List<KernelTurn> receivedTurns = [];
   final List<(String, InteractionAnswer)> answers = [];
+  final List<bool> releaseCalls = [];
   int cancelCalls = 0;
   int _seq = 0;
+
+  int get forceReleaseCalls => releaseCalls.where((f) => f).length;
 
   @override
   Stream<KernelEvent> get events => _events.stream;
@@ -225,6 +233,16 @@ class _FakeKernel
     );
   }
 
+  void emitRetry(String text) {
+    _events.add(
+      ItemUpserted(++_seq, 'retry-$_seq', NoticeItem(NoticeKind.retry, text)),
+    );
+  }
+
+  void emitItem(String id, ChatItem item) {
+    _events.add(ItemUpserted(++_seq, id, item));
+  }
+
   void emitInteraction(InteractionRequest request) {
     _events.add(InteractionRequested(++_seq, request));
   }
@@ -247,7 +265,10 @@ class _FakeKernel
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {
+    releaseCalls.add(force);
+    if (force) finishLastTurn();
+  }
 
   @override
   void dispose() {
@@ -359,9 +380,11 @@ void main() {
     void setupWorkspace({
       Duration stallDelay = const Duration(milliseconds: 40),
       Duration liveThrottleDuration = const Duration(milliseconds: 120),
+      Duration doneIdleReleaseDelay = const Duration(seconds: 15),
       String? coordInitialModel,
       String coordInitialEffort = 'high',
       Set<String> restartingModels = const {},
+      bool syncEvents = false,
     }) {
       spawnedKernels = [];
       late KernelDescriptor claudeDesc;
@@ -381,6 +404,7 @@ void main() {
             initialModelId: idx == 1 ? coordInitialModel : null,
             initialEffort: idx == 1 ? coordInitialEffort : 'medium',
             restartingModels: restartingModels,
+            syncEvents: syncEvents,
           );
           spawnedKernels.add(k);
           return k;
@@ -396,6 +420,7 @@ void main() {
           final k = _FakeKernel(
             codexDesc,
             sessionId: 'codex-worker-$idx',
+            syncEvents: syncEvents,
             modelOptions: const [
               KernelOption(
                 'gpt-5.4-codex',
@@ -424,6 +449,7 @@ void main() {
         cwd: '/repo',
         stallDelay: stallDelay,
         liveThrottleDuration: liveThrottleDuration,
+        doneIdleReleaseDelay: doneIdleReleaseDelay,
       );
       runtime = OrchestratorRuntime(
         host: host,
@@ -518,6 +544,75 @@ void main() {
         runtime.snapshot.memberByNameOrSession('后端')!.status,
         OrchestratorLiveStatus.waiting,
       );
+    });
+
+    test('probeMember surfaces NoticeKind.retry first line while streaming '
+        'with empty tool activity', () async {
+      setupWorkspace();
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(
+        project,
+        hideFromSidebar: true,
+        parentSessionId: 'coord-retry',
+      );
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '重试员',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Retry probe',
+      );
+      host.attachWorkerThread('重试员', wThread);
+
+      wThread.session.send(const ComposerMessage(text: 'go'));
+      wKernel.emitRetry(
+        'Request failed (529): Overloaded; retrying in 2s (attempt 1 of 10)\n'
+        'detail line ignored',
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      final probe = host.probeMember('重试员', wKernel.sessionId);
+      expect(probe.isStreaming, isTrue);
+      expect(probe.stepsCount, 0);
+      expect(
+        probe.currentActivity,
+        'Request failed (529): Overloaded; retrying in 2s (attempt 1 of 10)',
+      );
+      expect(probe.failure, isNull);
+
+      // A trailing LiveStatusItem does not hide the active retry notice.
+      wKernel.emitItem('live-status', const LiveStatusItem('Retrying...'));
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        host.probeMember('重试员', wKernel.sessionId).currentActivity,
+        'Request failed (529): Overloaded; retrying in 2s (attempt 1 of 10)',
+      );
+
+      // Once a newer non-status item (e.g. ThinkingItem) appears after retry,
+      // the stale retry notice must no longer be surfaced as currentActivity.
+      wKernel.emitItem(
+        'think-1',
+        const ThinkingItem(text: 'Analyzing', tokens: 12),
+      );
+      await Future<void>.delayed(Duration.zero);
+      final afterThinking = host.probeMember('重试员', wKernel.sessionId);
+      expect(afterThinking.isStreaming, isTrue);
+      expect(afterThinking.currentActivity, isEmpty);
+      expect(afterThinking.failure, isNull);
+
+      // A retry notice left behind after the turn finishes (isStreaming=false)
+      // must not surface as currentActivity either.
+      wKernel.emitRetry(
+        'Request failed (529): Overloaded; retrying in 4s (attempt 2 of 10)',
+      );
+      wKernel.finishLastTurn();
+      await Future<void>.delayed(Duration.zero);
+      final afterDone = host.probeMember('重试员', wKernel.sessionId);
+      expect(afterDone.isStreaming, isFalse);
+      expect(afterDone.currentActivity, isEmpty);
     });
 
     test(
@@ -618,6 +713,104 @@ void main() {
       final after = runtime.snapshot.memberByNameOrSession('后端')!;
       expect(after.fallbackCount, 1);
       expect(after.sessionId, isNot(cross.sessionId));
+    });
+
+    test('explanatory reason on same-kernel switch preserves context (Path A) and still records reason', () async {
+      setupWorkspace();
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '调研',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Read codebase and summarize',
+      );
+      host.attachWorkerThread('调研', wThread);
+
+      final event = await runtime.switchMemberModel(
+        nameOrSession: '调研',
+        agent: 'claude-code',
+        model: 'gpt-6.3-astra',
+        effort: 'high',
+        reason: '升级更高推理强度',
+      );
+      expect(event.sessionId, isNull);
+      expect(event.reason, '升级更高推理强度');
+      expect(host.threadForMember('调研'), same(wThread));
+      expect(wThread.session.models!.selected.id, '@provider/gpt-6.3-astra');
+      expect(wKernel.effort.selected, 'high');
+    });
+
+    test('cross-kernel switch, switchRestarts, and explicit forceRestart take Path B and preserve reason in handover prompt', () async {
+      setupWorkspace(restartingModels: const {'@provider/gpt-6.3-astra'});
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Implement service',
+      );
+      host.attachWorkerThread('后端', wThread);
+
+      // 1. switchRestarts == true triggers Path B with reason in handover.
+      final restarted = await runtime.switchMemberModel(
+        nameOrSession: '后端',
+        agent: 'claude-code',
+        model: 'gpt-6.3-astra',
+        effort: 'high',
+        reason: '需要重启进程以切换模型',
+      );
+      expect(restarted.sessionId, isNotNull);
+      expect(restarted.sessionId, isNot(wKernel.sessionId));
+      expect(restarted.reason, '需要重启进程以切换模型');
+      final restartedThread = host.threadForMember('后端')!;
+      expect(restartedThread, isNot(same(wThread)));
+      expect(
+        spawnedKernels.last.receivedTurns.single.text,
+        contains('需要重启进程以切换模型'),
+      );
+
+      // 2. Explicit forceRestart: true triggers Path B even on same kernel
+      //    and non-restarting model, preserving reason in handover prompt.
+      final forced = await runtime.switchMemberModel(
+        nameOrSession: '后端',
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        reason: '手动重置会话',
+        forceRestart: true,
+      );
+      expect(forced.sessionId, isNotNull);
+      expect(forced.sessionId, isNot(restarted.sessionId));
+      expect(forced.reason, '手动重置会话');
+      final forcedThread = host.threadForMember('后端')!;
+      expect(forcedThread, isNot(same(restartedThread)));
+      expect(spawnedKernels.last.receivedTurns.single.text, contains('手动重置会话'));
+
+      // 3. Cross-kernel switch triggers Path B and preserves reason.
+      final cross = await runtime.switchMemberModel(
+        nameOrSession: '后端',
+        agent: 'codex',
+        model: 'gpt-5.4-codex',
+        reason: '切换到 Codex 内核',
+      );
+      expect(cross.sessionId, isNotNull);
+      expect(cross.sessionId, isNot(forced.sessionId));
+      expect(cross.reason, '切换到 Codex 内核');
+      final codexThread = host.threadForMember('后端')!;
+      expect(codexThread, isNot(same(forcedThread)));
+      expect(
+        spawnedKernels.last.receivedTurns.single.text,
+        contains('切换到 Codex 内核'),
+      );
     });
 
     test('pauseMember/resumeMember and pauseCoordinator/resumeCoordinator work kernel-agnostically via stop() + send()', () async {
@@ -777,7 +970,7 @@ void main() {
       bareHost.attachWorkerThread('后端', workerThread);
       final eventsBefore = bareRt.events.length;
 
-      // Cross-kernel / reason replacement fails with no_project BEFORE
+      // Explicit forceRestart replacement fails with no_project BEFORE
       // detaching/stopping old worker and WITHOUT recording a bogus model event.
       await expectLater(
         () => bareRt.switchMemberModel(
@@ -785,6 +978,7 @@ void main() {
           agent: 'codex',
           model: 'gpt-5.4-codex',
           reason: 'manual switch',
+          forceRestart: true,
         ),
         throwsA(
           isA<OrchestratorGateException>().having(
@@ -1408,6 +1602,127 @@ void main() {
         );
       },
     );
+
+    test(
+      'coordinator block prioritizes auth failure over quota wording',
+      () async {
+        setupWorkspace(stallDelay: const Duration(milliseconds: 25));
+        final fixedNow = DateTime.utc(2026, 12, 28, 10, 0);
+        coordKernel.emitError(
+          '401 Unauthorized: missing bearer token for quota',
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        final detected = WorkspaceOrchestratorHost.detectCoordinatorBlock(
+          coordThread.session,
+          now: fixedNow,
+        );
+        expect(detected, isNotNull);
+        expect(detected!.block.isAuth, isTrue);
+        expect(detected.block.isQuota, isFalse);
+        expect(detected.block.resetsAt, isNull);
+      },
+    );
+
+    test('worker auth error alerts once per head without handover and wins over quota', () async {
+      setupWorkspace(stallDelay: const Duration(milliseconds: 25));
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+      final kernelsBefore = spawnedKernels.length;
+
+      await runtime.recordSpawn(
+        name: 'backend',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build feature',
+      );
+      host.attachWorkerThread('backend', wThread);
+
+      wKernel.emitError('401 Unauthorized: missing bearer token for quota');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // Acknowledge the immediate worker-error post so the watchdog evaluates
+      // the member failure branch directly.
+      runtime.readBoard(reader: orchestratorCoordinatorName, since: 0);
+      coordKernel.finishLastTurn();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      expect(runtime.snapshot.stallAlert, isNotNull);
+      expect(
+        runtime.snapshot.stallAlert!.reason,
+        contains('requires manual sign-in'),
+      );
+      final member = runtime.snapshot.memberByNameOrSession('backend')!;
+      expect(member.failureIsQuota, isFalse);
+      expect(member.sessionId, wKernel.sessionId);
+      expect(spawnedKernels, hasLength(kernelsBefore));
+      final watchdogWakes = coordKernel.receivedTurns
+          .where((t) => t.text.contains('[Stall Watchdog'))
+          .toList();
+      expect(watchdogWakes, hasLength(1));
+
+      coordKernel.finishLastTurn();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(
+        coordKernel.receivedTurns
+            .where((t) => t.text.contains('[Stall Watchdog'))
+            .length,
+        1,
+      );
+    });
+
+    test('plain 401 worker error does not trigger handover and alerts once per head', () async {
+      setupWorkspace(stallDelay: const Duration(milliseconds: 25));
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+      final kernelsBefore = spawnedKernels.length;
+
+      await runtime.recordSpawn(
+        name: 'backend',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build feature',
+      );
+      host.attachWorkerThread('backend', wThread);
+
+      wKernel.emitError('401 Unauthorized');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      runtime.readBoard(reader: orchestratorCoordinatorName, since: 0);
+      coordKernel.finishLastTurn();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      expect(runtime.snapshot.stallAlert, isNotNull);
+      expect(
+        runtime.snapshot.stallAlert!.reason,
+        contains('requires manual sign-in'),
+      );
+      final member = runtime.snapshot.memberByNameOrSession('backend')!;
+      expect(member.failureIsQuota, isFalse);
+      expect(member.sessionId, wKernel.sessionId);
+      expect(spawnedKernels, hasLength(kernelsBefore));
+      expect(
+        coordKernel.receivedTurns
+            .where((t) => t.text.contains('[Stall Watchdog'))
+            .length,
+        1,
+      );
+
+      coordKernel.finishLastTurn();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(
+        coordKernel.receivedTurns
+            .where((t) => t.text.contains('[Stall Watchdog'))
+            .length,
+        1,
+      );
+    });
 
     test(
       'coordinator quota block suppresses watchdog wakes, defers peer wakes, '
@@ -2611,5 +2926,1504 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(spawnedKernels.length, beforeCloseQueue);
     });
+
+    test('recordKill force-releases both streaming and idle workers while '
+        'keeping transcript history open', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 30));
+      final project = workspace.projectAt('/repo');
+      final busyThread = workspace.startAgent(project, hideFromSidebar: true);
+      busyThread.session;
+      final busyKernel = spawnedKernels.last;
+      final idleThread = workspace.startAgent(project, hideFromSidebar: true);
+      idleThread.session;
+      final idleKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: 'busy-w',
+        sessionId: busyKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Busy work',
+      );
+      host.attachWorkerThread('busy-w', busyThread);
+      await runtime.recordSpawn(
+        name: 'idle-w',
+        sessionId: idleKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Idle work',
+      );
+      host.attachWorkerThread('idle-w', idleThread);
+
+      busyThread.session.send(const ComposerMessage(text: 'working'));
+      await Future<void>.delayed(Duration.zero);
+      expect(busyThread.session.isStreaming, isTrue);
+      expect(idleThread.session.isStreaming, isFalse);
+
+      await runtime.recordKill('busy-w', reason: 'done');
+      await runtime.recordKill('idle-w', reason: 'cleanup');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(busyKernel.cancelCalls, 1);
+      expect(busyKernel.forceReleaseCalls, 1);
+      expect(idleKernel.cancelCalls, 0);
+      expect(idleKernel.forceReleaseCalls, 1);
+      // Threads remain open so transcripts stay inspectable in the UI.
+      expect(busyThread.isOpen, isTrue);
+      expect(idleThread.isOpen, isTrue);
+    });
+
+    test('pause, stopAll, replacement, board close, and runtime dispose all '
+        'force-release live workers', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 30));
+      final project = workspace.projectAt('/repo');
+      final w1Thread = workspace.startAgent(project, hideFromSidebar: true);
+      w1Thread.session;
+      final w1Kernel = spawnedKernels.last;
+      final w2Thread = workspace.startAgent(project, hideFromSidebar: true);
+      w2Thread.session;
+      final w2Kernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: 'w1',
+        sessionId: w1Kernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'W1',
+      );
+      host.attachWorkerThread('w1', w1Thread);
+      await runtime.recordSpawn(
+        name: 'w2',
+        sessionId: w2Kernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'W2',
+      );
+      host.attachWorkerThread('w2', w2Thread);
+
+      // 1. pauseMember force-releases the worker even when idle.
+      await runtime.pauseMember('w1');
+      await Future<void>.delayed(Duration.zero);
+      expect(w1Kernel.forceReleaseCalls, 1);
+      expect(w1Thread.isOpen, isTrue);
+
+      // 2. stopAllMembers force-releases every attached worker.
+      host.stopAllMembers();
+      expect(w1Kernel.forceReleaseCalls, 2);
+      expect(w2Kernel.forceReleaseCalls, 1);
+
+      // 3. Cross-kernel replacement force-releases the replaced worker.
+      await host.switchMemberModel(
+        member: runtime.snapshot.memberByNameOrSession('w1')!,
+        agentId: 'codex',
+        modelId: 'gpt-5.4-codex',
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(w1Kernel.forceReleaseCalls, 3);
+      final w1Replacement = spawnedKernels.last;
+      expect(w1Replacement.forceReleaseCalls, 0);
+
+      // 4. Closing the board force-releases all live workers once.
+      await runtime.postMessage(from: '指挥官', text: '[done] wrap up');
+      await Future<void>.delayed(Duration.zero);
+      expect(w1Replacement.forceReleaseCalls, 1);
+      expect(w2Kernel.forceReleaseCalls, 2);
+
+      // Duplicate board-changed notification while still closed does not spam.
+      host.notifyBoardChanged();
+      expect(w1Replacement.forceReleaseCalls, 1);
+      expect(w2Kernel.forceReleaseCalls, 2);
+
+      // 5. Reopen board and verify runtime.dispose() (detachRuntime) releases.
+      await runtime.postMessage(from: '指挥官', text: 'reopen');
+      await Future<void>.delayed(Duration.zero);
+      runtime.dispose();
+      expect(w1Replacement.forceReleaseCalls, 2);
+      expect(w2Kernel.forceReleaseCalls, 3);
+    });
+
+    test('worker [done] schedules graceful idle auto-release and cancels when '
+        'viewed or woken', () async {
+      setupWorkspace(
+        stallDelay: const Duration(seconds: 30),
+        doneIdleReleaseDelay: const Duration(milliseconds: 40),
+      );
+      final project = workspace.projectAt('/repo');
+      final wAutoThread = workspace.startAgent(project, hideFromSidebar: true);
+      wAutoThread.session;
+      final wAutoKernel = spawnedKernels.last;
+      final wViewedThread = workspace.startAgent(
+        project,
+        hideFromSidebar: true,
+      );
+      wViewedThread.session;
+      final wViewedKernel = spawnedKernels.last;
+      final wWokenThread = workspace.startAgent(project, hideFromSidebar: true);
+      wWokenThread.session;
+      final wWokenKernel = spawnedKernels.last;
+
+      for (final entry in [
+        ('auto', wAutoThread, wAutoKernel),
+        ('viewed', wViewedThread, wViewedKernel),
+        ('woken', wWokenThread, wWokenKernel),
+      ]) {
+        await runtime.recordSpawn(
+          name: entry.$1,
+          sessionId: entry.$3.sessionId!,
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: entry.$1,
+        );
+        host.attachWorkerThread(entry.$1, entry.$2);
+      }
+
+      // Attach a UI view to `viewed` so it is not auto-released while open.
+      wViewedThread.session.attach();
+      addTearDown(wViewedThread.session.detach);
+
+      await runtime.postMessage(from: 'auto', text: '[done] finished');
+      await runtime.postMessage(from: 'viewed', text: '[done] finished');
+      await runtime.postMessage(from: 'woken', text: '[done] finished');
+
+      // Wake `woken` before the idle timer fires.
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await runtime.postMessage(from: '指挥官', text: '@woken follow up');
+
+      // Wait past doneIdleReleaseDelay.
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      // `auto` received graceful release(force: false).
+      expect(wAutoKernel.releaseCalls, [false]);
+      expect(wAutoKernel.forceReleaseCalls, 0);
+      // `viewed` has an attached UI view -> skipped.
+      expect(wViewedKernel.releaseCalls, isEmpty);
+      // `woken` is actively working again -> timer cancelled, not released.
+      expect(wWokenKernel.releaseCalls, isEmpty);
+    });
+
+    test('rate-limit handover from synchronous kernel event defers stop and '
+        'force-release without re-entering stream', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60), syncEvents: true);
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build API',
+      );
+      host.attachWorkerThread('后端', wThread);
+
+      wThread.session.send(const ComposerMessage(text: 'turn 1'));
+      expect(wThread.session.isStreaming, isTrue);
+
+      // Emitting a rate-limit error on a sync: true broadcast stream must NOT
+      // synchronously call `stop()` or `release(force: true)` inside the
+      // listener.
+      expect(
+        () => wKernel.emitError('429 rate limit exceeded'),
+        returnsNormally,
+      );
+      expect(wKernel.cancelCalls, 0);
+      expect(wKernel.forceReleaseCalls, 0);
+      expect(host.isRateLimitInFlight('后端'), isTrue);
+      expect(host.threadForMember('后端'), same(wThread));
+
+      // Once the microtask runs, handover stops and force-releases the old
+      // worker cleanly and spawns the fallback replacement.
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(wKernel.cancelCalls, 1);
+      expect(wKernel.forceReleaseCalls, 1);
+      final replacement = host.threadForMember('后端');
+      expect(replacement, isNotNull);
+      expect(replacement, isNot(same(wThread)));
+      expect(runtime.snapshot.memberByNameOrSession('后端')!.fallbackCount, 1);
+      expect(host.isRateLimitInFlight('后端'), isFalse);
+      expect(
+        runtime.snapshot.messages.where(
+          (m) => isOrchestratorSystemName(m.from),
+        ),
+        isEmpty,
+      );
+    });
+
+    test('rate-limit handover does not flush deferred wakes to the dying '
+        'worker even when TurnEnded precedes the 429 notice', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60), syncEvents: true);
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build API',
+      );
+      host.attachWorkerThread('后端', wThread);
+
+      wThread.session.send(const ComposerMessage(text: 'turn 1'));
+      expect(wThread.session.isStreaming, isTrue);
+      expect(wKernel.receivedTurns, hasLength(1));
+
+      // Mentioning a streaming worker queues a deferred wake.
+      await runtime.postMessage(from: '指挥官', text: '@后端 follow up');
+      expect(wKernel.receivedTurns, hasLength(1));
+
+      // End the turn (schedules `_flushDeferredWorkerWakes` microtask) and
+      // immediately emit the 429 notice on the same stack before microtasks
+      // drain: the queued wake MUST NOT revive the dying 429 worker.
+      wKernel.finishLastTurn();
+      wKernel.emitError('429 rate limit exceeded');
+
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(wKernel.receivedTurns, hasLength(1));
+      expect(wKernel.forceReleaseCalls, 1);
+      final replacement = host.threadForMember('后端');
+      expect(replacement, isNotNull);
+      expect(replacement, isNot(same(wThread)));
+      expect(host.isRateLimitInFlight('后端'), isFalse);
+    });
+
+    ({
+      AgentThread Function(Project project) startCapturedWorker,
+      List<void Function()> Function(_FakeKernel kernel) emitRateLimit,
+    })
+    makeRateLimitMicrotaskHarness() {
+      var captureMicrotasks = false;
+      final captured = <void Function()>[];
+      final captureZone = Zone.current.fork(
+        specification: ZoneSpecification(
+          scheduleMicrotask: (self, parent, zone, f) {
+            if (captureMicrotasks) {
+              captured.add(() => parent.run(zone, f));
+            } else {
+              parent.scheduleMicrotask(zone, f);
+            }
+          },
+        ),
+      );
+      return (
+        startCapturedWorker: (project) => captureZone.run(() {
+          final thread = workspace.startAgent(project, hideFromSidebar: true);
+          thread.session;
+          return thread;
+        }),
+        emitRateLimit: (kernel) {
+          captured.clear();
+          captureMicrotasks = true;
+          try {
+            kernel.emitError('429 rate limit exceeded');
+          } finally {
+            captureMicrotasks = false;
+          }
+          return List.of(captured);
+        },
+      );
+    }
+
+    test('rate-limit handover microtask skips when paused during window and '
+        'releases lock', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60), syncEvents: true);
+      final harness = makeRateLimitMicrotaskHarness();
+      final project = workspace.projectAt('/repo');
+      final wThread = harness.startCapturedWorker(project);
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build API',
+      );
+      host.attachWorkerThread('后端', wThread);
+      wThread.session.send(const ComposerMessage(text: 'turn 1'));
+
+      final spawnedBefore = spawnedKernels.length;
+      final microtasks = harness.emitRateLimit(wKernel);
+      expect(microtasks, isNotEmpty);
+      expect(host.isRateLimitInFlight('后端'), isTrue);
+
+      await runtime.pauseMember('后端');
+      for (final fn in microtasks) {
+        fn();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(spawnedKernels.length, spawnedBefore);
+      expect(host.threadForMember('后端'), same(wThread));
+      expect(runtime.snapshot.memberByNameOrSession('后端')!.fallbackCount, 0);
+      expect(host.isRateLimitInFlight('后端'), isFalse);
+    });
+
+    test('rate-limit handover microtask skips when stopAllMembers runs during '
+        'window', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60), syncEvents: true);
+      final harness = makeRateLimitMicrotaskHarness();
+      final project = workspace.projectAt('/repo');
+      final wThread = harness.startCapturedWorker(project);
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build API',
+      );
+      host.attachWorkerThread('后端', wThread);
+      wThread.session.send(const ComposerMessage(text: 'turn 1'));
+
+      final spawnedBefore = spawnedKernels.length;
+      final microtasks = harness.emitRateLimit(wKernel);
+      expect(microtasks, isNotEmpty);
+      expect(host.isRateLimitInFlight('后端'), isTrue);
+
+      host.stopAllMembers();
+      expect(host.isRateLimitInFlight('后端'), isFalse);
+      for (final fn in microtasks) {
+        fn();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(spawnedKernels.length, spawnedBefore);
+      expect(host.threadForMember('后端'), same(wThread));
+      expect(host.isRateLimitInFlight('后端'), isFalse);
+    });
+
+    test('rate-limit handover microtask skips when board closes during window '
+        'and releases lock', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60), syncEvents: true);
+      final harness = makeRateLimitMicrotaskHarness();
+      final project = workspace.projectAt('/repo');
+      final wThread = harness.startCapturedWorker(project);
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build API',
+      );
+      host.attachWorkerThread('后端', wThread);
+      wThread.session.send(const ComposerMessage(text: 'turn 1'));
+
+      final spawnedBefore = spawnedKernels.length;
+      final microtasks = harness.emitRateLimit(wKernel);
+      expect(microtasks, isNotEmpty);
+      expect(host.isRateLimitInFlight('后端'), isTrue);
+
+      await runtime.postMessage(from: '指挥官', text: '[done] close board');
+      for (final fn in microtasks) {
+        fn();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(spawnedKernels.length, spawnedBefore);
+      expect(host.threadForMember('后端'), same(wThread));
+      expect(host.isRateLimitInFlight('后端'), isFalse);
+    });
+
+    test('stale rate-limit microtask skips without clearing lock claimed by a '
+        'same-named replacement worker', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60), syncEvents: true);
+      final harness = makeRateLimitMicrotaskHarness();
+      final project = workspace.projectAt('/repo');
+      final oldThread = harness.startCapturedWorker(project);
+      final oldKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: oldKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build API',
+      );
+      host.attachWorkerThread('后端', oldThread);
+      oldThread.session.send(const ComposerMessage(text: 'turn 1'));
+
+      final oldMicrotasks = harness.emitRateLimit(oldKernel);
+      expect(oldMicrotasks, isNotEmpty);
+      expect(host.isRateLimitInFlight('后端'), isTrue);
+
+      await host.stopMember(runtime.snapshot.memberByNameOrSession('后端')!);
+      final newThread = harness.startCapturedWorker(project);
+      final newKernel = spawnedKernels.last;
+      host.attachWorkerThread('后端', newThread);
+      newThread.session.send(const ComposerMessage(text: 'turn 2'));
+
+      final newMicrotasks = harness.emitRateLimit(newKernel);
+      expect(newMicrotasks, isNotEmpty);
+      expect(host.isRateLimitInFlight('后端'), isTrue);
+
+      // Running stale microtask #1 must skip AND preserve new worker's lock.
+      for (final fn in oldMicrotasks) {
+        fn();
+      }
+      expect(host.isRateLimitInFlight('后端'), isTrue);
+      expect(host.threadForMember('后端'), same(newThread));
+      expect(newKernel.forceReleaseCalls, 0);
+
+      // Running microtask #2 completes handover cleanly for the new worker.
+      for (final fn in newMicrotasks) {
+        fn();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(newKernel.forceReleaseCalls, 1);
+      final finalThread = host.threadForMember('后端');
+      expect(finalThread, isNotNull);
+      expect(finalThread, isNot(same(oldThread)));
+      expect(finalThread, isNot(same(newThread)));
+      expect(runtime.snapshot.memberByNameOrSession('后端')!.fallbackCount, 1);
+      expect(host.isRateLimitInFlight('后端'), isFalse);
+    });
   });
+
+  group('adoptHandedMembers on mid-chat enterOrchestratorMode', () {
+    test('adopts only active (running/waitingOnUser) handed children, keeps '
+        'sidebar visible, never auto-approves or interrupts, bridges in-flight '
+        'turn completion, deduplicates handed strip while active, restores on '
+        'exit, and stays idempotent', () async {
+      final spawned = <String, _FakeKernel>{};
+      var nextSeq = 0;
+      late KernelDescriptor fakeDesc;
+      fakeDesc = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.bolt_rounded,
+        description: '',
+        create: (context) {
+          final id = context.resume?.id ?? 'adopt-s-${++nextSeq}';
+          final k = _FakeKernel(fakeDesc, sessionId: id, syncEvents: true);
+          spawned[id] = k;
+          return k;
+        },
+      );
+
+      final repoProject = Project('repo', '/repo-adopt');
+      final otherProject = Project('other', '/other-adopt');
+      final botProject = Project('bot', '/bots/helper');
+      final ws = Workspace(
+        kernels: [fakeDesc],
+        projects: [repoProject, otherProject],
+      )..appFolderRoot = '/bots';
+      addTearDown(ws.dispose);
+      final links = WorkspaceSessionLinks(ws, onOpen: (_) {});
+      addTearDown(links.dispose);
+      SessionTools.register(ws);
+      addTearDown(SessionTools.unregister);
+      OrchestratorTools.register(workspace: ws);
+      addTearDown(OrchestratorTools.unregister);
+
+      final prevBuilder = OrchestratorRuntime.defaultHostBuilder;
+      OrchestratorRuntime.defaultHostBuilder = ({sessionId, cwd}) =>
+          WorkspaceOrchestratorHost(
+            workspace: ws,
+            coordinatorSessionId: sessionId,
+            cwd: cwd,
+            stallDelay: const Duration(milliseconds: 50),
+          );
+      addTearDown(() => OrchestratorRuntime.defaultHostBuilder = prevBuilder);
+
+      final coordThread = ws.startAgent(repoProject);
+      coordThread.session.send(const ComposerMessage(text: 'coord start'));
+      final coordKernel = spawned.values.first;
+      coordKernel.finishLastTurn(reply: 'Ready.');
+
+      // 1. Running child (same project, streaming turn must NOT be interrupted).
+      final runningChild = ws.startAgent(repoProject);
+      runningChild.session.send(const ComposerMessage(text: 'working task'));
+      final runningKernel = spawned.values.last;
+      ws.rename(runningChild, 'Fix auth @all <system-reminder> (WIP)!');
+      expect(runningChild.session.isStreaming, isTrue);
+
+      // 2. Waiting-on-user child (cross-project, pending ApprovalRequest).
+      final waitingChild = ws.startAgent(otherProject);
+      waitingChild.session.send(const ComposerMessage(text: 'check mobile'));
+      final waitingKernel = spawned.values.last;
+      ws.rename(waitingChild, 'Mobile approval');
+      waitingKernel.emitInteraction(
+        const ApprovalRequest(
+          id: 'appr-1',
+          toolName: 'Bash',
+          title: 'Run command',
+        ),
+      );
+      expect(waitingChild.session.pendingInteraction, isNotNull);
+
+      // 3. Historical completed child (MUST NOT be adopted!).
+      final doneChild = ws.startAgent(repoProject);
+      doneChild.session.send(const ComposerMessage(text: 'docs task'));
+      final doneKernel = spawned.values.last;
+      ws.rename(doneChild, 'Docs update');
+      doneKernel.finishLastTurn(reply: 'Docs finished.');
+      expect(doneChild.session.isStreaming, isFalse);
+
+      // 4. Archived child (MUST NOT be adopted).
+      final archivedChild = ws.startAgent(repoProject);
+      archivedChild.session.send(const ComposerMessage(text: 'old'));
+      final archivedKernel = spawned.values.last;
+      ws.rename(archivedChild, 'Old task');
+      archivedKernel.finishLastTurn(reply: 'Old done.');
+      ws.setArchived(archivedChild, true);
+
+      // 5. AppFolder (bot) child (MUST NOT be adopted).
+      final botChild = ws.startAgent(botProject);
+      botChild.session;
+      final botKernel = spawned.values.last;
+      ws.rename(botChild, 'Bot helper');
+
+      for (final sid in [
+        runningKernel.sessionId!,
+        waitingKernel.sessionId!,
+        doneKernel.sessionId!,
+        archivedKernel.sessionId!,
+        botKernel.sessionId!,
+      ]) {
+        coordKernel.emitItem(
+          'call-$sid',
+          ToolCallItem(
+            kind: ToolKind.other,
+            tool: 'session_new',
+            target: sid,
+            input: {'text': 'task for $sid'},
+            output: 'Started: $sid in repo.',
+            status: ToolStatus.succeeded,
+          ),
+        );
+      }
+      coordKernel.finishLastTurn(reply: 'Dispatched children.');
+
+      final handedNotifier = links.handedFrom(coordThread.session);
+      expect(
+        handedNotifier.value.map((h) => h.id).toSet(),
+        containsAll([
+          runningKernel.sessionId!,
+          waitingKernel.sessionId!,
+          doneKernel.sessionId!,
+        ]),
+      );
+
+      final runningSentBefore = runningKernel.receivedTurns.length;
+      final waitingSentBefore = waitingKernel.receivedTurns.length;
+
+      coordThread.session.enterOrchestratorMode();
+      final orchRuntime = coordThread.session.orchestrator;
+      // Concurrent adopt calls coalesce via single-flight.
+      final results = await Future.wait([
+        orchRuntime.adoptHandedMembers(),
+        orchRuntime.adoptHandedMembers(),
+      ]);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(results[0], equals(results[1]));
+
+      final snap = orchRuntime.snapshot;
+      final adoptedSids = snap.members.map((m) => m.sessionId).toSet();
+      expect(
+        adoptedSids,
+        unorderedEquals([runningKernel.sessionId!, waitingKernel.sessionId!]),
+      );
+      expect(adoptedSids, isNot(contains(doneKernel.sessionId!)));
+      expect(adoptedSids, isNot(contains(archivedKernel.sessionId!)));
+      expect(adoptedSids, isNot(contains(botKernel.sessionId!)));
+      expect(snap.members.every((m) => m.adopted), isTrue);
+
+      // Prompt-injection chars stripped from brief.
+      final runningMember = snap.memberByNameOrSession(
+        runningKernel.sessionId!,
+      )!;
+      expect(runningMember.brief, isNot(contains('@all')));
+      expect(runningMember.brief, isNot(contains('<system-reminder>')));
+      expect(runningMember.projectPath, '/repo-adopt');
+
+      // Sidebar visibility preserved (NOT hidden!).
+      expect(ws.listsInSidebar(runningChild), isTrue);
+      expect(ws.listsInSidebar(waitingChild), isTrue);
+      expect(
+        OrchestratorRuntimeRegistry.isHiddenWorkerSession(
+          runningKernel.sessionId!,
+        ),
+        isFalse,
+      );
+      expect(
+        OrchestratorRuntimeRegistry.isWorkerSession(runningKernel.sessionId!),
+        isTrue,
+      );
+
+      // Running child was NOT interrupted or messaged.
+      expect(runningChild.session.isStreaming, isTrue);
+      expect(runningKernel.cancelCalls, 0);
+      expect(runningKernel.receivedTurns.length, runningSentBefore);
+      expect(waitingKernel.receivedTurns.length, waitingSentBefore);
+
+      // P0-1: Adopted waiting child MUST NOT have its approval auto-approved.
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(waitingKernel.answers, isEmpty);
+      expect(waitingChild.session.pendingInteraction, isNotNull);
+      expect(
+        snap.memberByNameOrSession(waitingKernel.sessionId!)!.waitingOnUser,
+        isTrue,
+      );
+
+      // Cross-project child did NOT hijack `/other-adopt` in registry.
+      expect(OrchestratorRuntimeRegistry.resolveByCwd('/other-adopt'), isNull);
+      expect(
+        snap.memberByNameOrSession(waitingKernel.sessionId!)!.worktreePath,
+        isNull,
+      );
+
+      // Adopted children are NOT permanently persisted into worker_ids.json.
+      final persistedWorkerIds = await orchRuntime.boardStore.loadWorkerIds();
+      expect(persistedWorkerIds, isNot(contains(runningKernel.sessionId!)));
+      expect(persistedWorkerIds, isNot(contains(waitingKernel.sessionId!)));
+      expect(
+        ws.isOrchestratorWorkerSessionId(runningKernel.sessionId!),
+        isFalse,
+      );
+
+      // Handed strip deduplicates adopted members while orchestration is active.
+      final handedAfterActive = handedNotifier.value.map((h) => h.id).toSet();
+      expect(handedAfterActive, isNot(contains(runningKernel.sessionId!)));
+      expect(handedAfterActive, isNot(contains(waitingKernel.sessionId!)));
+      expect(handedAfterActive, contains(doneKernel.sessionId!));
+
+      // In-flight running turn ends without board_post -> coordinator gets a
+      // concise system board update so the result is never silently dropped.
+      runningKernel.finishLastTurn(reply: 'Auth fix complete and verified.');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(
+        orchRuntime.snapshot.messages.any(
+          (m) =>
+              m.from == orchestratorSystemName &&
+              m.text.contains('Auth fix complete'),
+        ),
+        isTrue,
+      );
+
+      // Watchdog must NOT raise a false stall alert for waitingOnUser adopted member.
+      final waitingMember = snap.memberByNameOrSession(
+        waitingKernel.sessionId!,
+      )!;
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(orchRuntime.stallAlert?.targetName, isNot(waitingMember.name));
+      expect(
+        orchRuntime.stallAlert?.reason ?? '',
+        isNot(contains(waitingMember.name)),
+      );
+
+      // P0-3: switchMemberModel(forceRestart: true) refuses to replace adopted member.
+      await expectLater(
+        () => orchRuntime.switchMemberModel(
+          nameOrSession: runningMember.name,
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          forceRestart: true,
+        ),
+        throwsA(
+          isA<OrchestratorGateException>().having(
+            (e) => e.code,
+            'code',
+            'adopted_member_no_replace',
+          ),
+        ),
+      );
+
+      // P0-3: Closing board does NOT force-release adopted members.
+      final releaseBeforeClose = runningKernel.forceReleaseCalls;
+      final waitingReleaseBeforeClose = waitingKernel.forceReleaseCalls;
+      await orchRuntime.postMessage(from: '指挥官', text: '[done] Wrap up');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(runningKernel.forceReleaseCalls, releaseBeforeClose);
+      expect(waitingKernel.forceReleaseCalls, waitingReleaseBeforeClose);
+
+      // Exiting orchestration restores adopted members to handed strip and
+      // releases worker isolation lock.
+      final memberCountBefore = orchRuntime.snapshot.members.length;
+      final eventCountBefore = orchRuntime.events.length;
+      coordThread.session.exitOrchestratorMode();
+      expect(
+        OrchestratorRuntimeRegistry.isWorkerSession(runningKernel.sessionId!),
+        isFalse,
+      );
+      expect(
+        handedNotifier.value.map((h) => h.id).toSet(),
+        contains(runningKernel.sessionId!),
+      );
+
+      // Re-entering is strictly idempotent (zero duplicate members/events).
+      coordThread.session.enterOrchestratorMode();
+      final adoptedAgain = await orchRuntime.adoptHandedMembers();
+      expect(adoptedAgain, isEmpty);
+      expect(orchRuntime.snapshot.members.length, memberCountBefore);
+      expect(orchRuntime.events.length, eventCountBefore);
+    });
+
+    test(
+      'cold-start loadFromDisk keeps adopted member visible in sidebar and '
+      'reuses original thread on wake without shadow worker or escalation',
+      () async {
+        final storage = MemoryOrchestratorBoardStorage();
+        final store = OrchestratorBoardStore(storage: storage);
+        final spawned = <String, _FakeKernel>{};
+        late KernelDescriptor fakeDesc;
+        var seq = 0;
+        fakeDesc = KernelDescriptor(
+          id: 'claude-code',
+          label: 'Claude Code',
+          icon: Icons.bolt_rounded,
+          description: '',
+          create: (context) {
+            final id = context.resume?.id ?? 'cold-${++seq}';
+            final k = _FakeKernel(fakeDesc, sessionId: id, syncEvents: true);
+            spawned[id] = k;
+            return k;
+          },
+        );
+
+        final repo = Project('repo', '/repo-cold');
+        final ws = Workspace(kernels: [fakeDesc], projects: [repo]);
+        addTearDown(ws.dispose);
+        final userThread = ws.startAgent(repo);
+        userThread.session.send(const ComposerMessage(text: 'user convo'));
+        final userSid = spawned.values.first.sessionId!;
+        spawned.values.first.finishLastTurn(reply: 'Done once.');
+        ws.rename(userThread, 'User Existing');
+
+        // Seed board log with an adopted member pointing at `userSid`.
+        final writer = OrchestratorRuntime(
+          host: NoopOrchestratorHostDelegate(),
+          boardStore: store,
+          sessionId: 'coord-cold',
+          cwd: '/repo-cold',
+        );
+        await writer.recordSpawn(
+          name: 'User-Existing',
+          sessionId: userSid,
+          agent: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          projectPath: '/repo-cold',
+          brief: 'Adopted active conversation "User Existing"',
+          adopted: true,
+        );
+        writer.dispose();
+
+        // Load board from disk into a fresh host/runtime.
+        final host = WorkspaceOrchestratorHost(
+          workspace: ws,
+          coordinatorSessionId: 'coord-cold',
+          cwd: '/repo-cold',
+          stallDelay: const Duration(seconds: 60),
+        );
+        final restored = OrchestratorRuntime(
+          host: host,
+          boardStore: store,
+          sessionId: 'coord-cold',
+          cwd: '/repo-cold',
+        );
+        addTearDown(restored.dispose);
+        restored.enter();
+        await restored.loadFromDisk('coord-cold');
+
+        expect(ws.listsInSidebar(userThread), isTrue);
+        expect(
+          OrchestratorRuntimeRegistry.isHiddenWorkerSession(userSid),
+          isFalse,
+        );
+        expect(OrchestratorRuntimeRegistry.isWorkerSession(userSid), isTrue);
+
+        final threadsBeforeWake = ws.threads.length;
+        final post = await restored.postMessage(
+          from: '指挥官',
+          text: '@User-Existing please summarize',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(post.seq, greaterThan(0));
+        expect(ws.threads.length, threadsBeforeWake);
+        expect(host.threadForMember('User-Existing'), same(userThread));
+        expect(ws.listsInSidebar(userThread), isTrue);
+        expect(ws.isOrchestratorWorkerSessionId(userSid), isFalse);
+        // Wake prompt for adopted member must NOT include internal marker or forbid questions.
+        final lastTurn = spawned[userSid]!.receivedTurns.last;
+        final joinedNotes = lastTurn.notes.join('\n');
+        expect(joinedNotes, isNot(contains(orchestratorInternalSessionMarker)));
+        expect(joinedNotes, isNot(contains('Do NOT ask the user questions')));
+      },
+    );
+
+    test(
+      'dispose() detaches streaming adopted member without stop or forceRelease, '
+      'and watchdog branch (c) stays silent for waitingOnUser adopted member',
+      () async {
+        final storage = MemoryOrchestratorBoardStorage();
+        final store = OrchestratorBoardStore(storage: storage);
+        final spawned = <String, _FakeKernel>{};
+        late KernelDescriptor fakeDesc;
+        var seq = 0;
+        fakeDesc = KernelDescriptor(
+          id: 'claude-code',
+          label: 'Claude Code',
+          icon: Icons.bolt_rounded,
+          description: '',
+          create: (context) {
+            final id = context.resume?.id ?? 'disp-${++seq}';
+            final k = _FakeKernel(fakeDesc, sessionId: id, syncEvents: true);
+            spawned[id] = k;
+            return k;
+          },
+        );
+
+        final repo = Project('repo', '/repo-disp');
+        final ws = Workspace(kernels: [fakeDesc], projects: [repo]);
+        addTearDown(ws.dispose);
+        final coordThread = ws.startAgent(repo);
+        coordThread.session.send(const ComposerMessage(text: 'coord'));
+        final coordKernel = spawned.values.first;
+        coordKernel.finishLastTurn(reply: 'Ready.');
+
+        final userThread = ws.startAgent(repo);
+        userThread.session.send(const ComposerMessage(text: 'long task'));
+        final userKernel = spawned.values.last;
+        final userSid = userKernel.sessionId!;
+        ws.rename(userThread, 'User Streaming');
+
+        // 1. Dedicated watchdog branch (c) test: ONLY waitingOnUser adopted member,
+        //    idle coordinator, zero unread -> stallAlert MUST remain null.
+        final host = WorkspaceOrchestratorHost(
+          workspace: ws,
+          coordinatorSessionId: coordKernel.sessionId,
+          cwd: '/repo-disp',
+          stallDelay: const Duration(milliseconds: 30),
+        );
+        final runtime = OrchestratorRuntime(
+          host: host,
+          boardStore: store,
+          sessionId: coordKernel.sessionId,
+          cwd: '/repo-disp',
+        );
+        runtime.enter();
+        await runtime.recordSpawn(
+          name: 'User-Streaming',
+          sessionId: userSid,
+          agent: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          projectPath: '/repo-disp',
+          brief: 'Adopted active conversation "User Streaming"',
+          adopted: true,
+        );
+        host.attachWorkerThread('User-Streaming', userThread);
+        final revBeforeWait = runtime.structureRevision;
+        userKernel.emitInteraction(
+          const ApprovalRequest(
+            id: 'appr-watch',
+            toolName: 'Bash',
+            title: 'Approve command',
+          ),
+        );
+        // Entering waitingOnUser bumps structureRevision immediately.
+        expect(runtime.structureRevision, greaterThan(revBeforeWait));
+        expect(
+          runtime.snapshot.memberByNameOrSession(userSid)!.waitingOnUser,
+          isTrue,
+        );
+        userKernel.finishLastTurn(reply: 'Waiting for user.');
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(runtime.stallAlert, isNull);
+
+        // 2. Dispose while adopted member is streaming MUST NOT stop or force-release it.
+        userThread.session.send(const ComposerMessage(text: 'continue'));
+        expect(userThread.session.isStreaming, isTrue);
+        final cancelsBefore = userKernel.cancelCalls;
+        final releasesBefore = userKernel.releaseCalls.length;
+        runtime.dispose();
+        expect(userThread.session.isStreaming, isTrue);
+        expect(userKernel.cancelCalls, cancelsBefore);
+        expect(userKernel.releaseCalls.length, releasesBefore);
+      },
+    );
+
+    test('exit() detaches adopted listeners/queues so later errors never post to old board or wake coordinator', () async {
+      final store = OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      );
+      final spawned = <String, _FakeKernel>{};
+      late KernelDescriptor fakeDesc;
+      var seq = 0;
+      fakeDesc = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.bolt_rounded,
+        description: '',
+        create: (context) {
+          final id = context.resume?.id ?? 'exit-${++seq}';
+          final k = _FakeKernel(fakeDesc, sessionId: id, syncEvents: true);
+          spawned[id] = k;
+          return k;
+        },
+      );
+
+      final repo = Project('repo', '/repo-exit-detach');
+      final ws = Workspace(kernels: [fakeDesc], projects: [repo]);
+      addTearDown(ws.dispose);
+      final coordThread = ws.startAgent(repo);
+      coordThread.session.send(const ComposerMessage(text: 'coord'));
+      final coordKernel = spawned.values.first;
+      coordKernel.finishLastTurn(reply: 'Ready.');
+
+      final userThread = ws.startAgent(repo);
+      userThread.session.send(const ComposerMessage(text: 'ordinary work'));
+      final userKernel = spawned.values.last;
+      final userSid = userKernel.sessionId!;
+      ws.rename(userThread, 'User Exit Test');
+
+      final host = WorkspaceOrchestratorHost(
+        workspace: ws,
+        coordinatorSessionId: coordKernel.sessionId,
+        cwd: '/repo-exit-detach',
+        stallDelay: const Duration(seconds: 60),
+      );
+      final runtime = OrchestratorRuntime(
+        host: host,
+        boardStore: store,
+        sessionId: coordKernel.sessionId,
+        cwd: '/repo-exit-detach',
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      runtime.enter();
+      await runtime.recordSpawn(
+        name: 'User-Exit-Test',
+        sessionId: userSid,
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        projectPath: '/repo-exit-detach',
+        brief: 'Adopted active conversation "User Exit Test"',
+        adopted: true,
+      );
+      host.attachWorkerThread('User-Exit-Test', userThread);
+      expect(host.threadForMember('User-Exit-Test'), same(userThread));
+      // Queue a deferred wake while the adopted session is streaming.
+      await runtime.postMessage(
+        from: '指挥官',
+        text: '@User-Exit-Test check this later',
+      );
+      // Stoppable count must exclude the adopted streaming chat.
+      expect(runtime.snapshot.runningCount, 1);
+      expect(runtime.runningMemberCount, 0);
+
+      final coordTurnsBefore = coordKernel.receivedTurns.length;
+      final userTurnsBefore = userKernel.receivedTurns.length;
+      final eventsBefore = runtime.events.length;
+
+      runtime.exit();
+      expect(runtime.isScopeActive, isFalse);
+      expect(host.threadForMember('User-Exit-Test'), isNull);
+
+      // Emit error + rate limit + finish turn after exit(): must NOT post to
+      // old board, wake exited coordinator, or flush deferred orchestrator wake.
+      userKernel.emitError('429 rate limit exceeded');
+      userKernel.finishLastTurn(reply: 'Done on my own.');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(runtime.events.length, eventsBefore);
+      expect(coordKernel.receivedTurns.length, coordTurnsBefore);
+      expect(userKernel.receivedTurns.length, userTurnsBefore);
+    });
+
+    test('adoptHandedMembers interrupted by exit() during recordSpawn reconciles cleanly on re-enter', () async {
+      final gate = _BlockingBoardStorage();
+      final store = OrchestratorBoardStore(storage: gate);
+      final spawned = <String, _FakeKernel>{};
+      late KernelDescriptor fakeDesc;
+      var seq = 0;
+      fakeDesc = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.bolt_rounded,
+        description: '',
+        create: (context) {
+          final id = context.resume?.id ?? 'race-${++seq}';
+          final k = _FakeKernel(fakeDesc, sessionId: id, syncEvents: true);
+          spawned[id] = k;
+          return k;
+        },
+      );
+
+      final repo = Project('repo', '/repo-race');
+      final ws = Workspace(kernels: [fakeDesc], projects: [repo]);
+      addTearDown(ws.dispose);
+      final coordThread = ws.startAgent(repo);
+      coordThread.session.send(const ComposerMessage(text: 'coord'));
+      final coordKernel = spawned.values.first;
+      coordKernel.finishLastTurn(reply: 'Ready.');
+
+      final childThread = ws.startAgent(repo);
+      childThread.session.send(const ComposerMessage(text: 'child task'));
+      final childKernel = spawned.values.last;
+      final childSid = childKernel.sessionId!;
+      ws.rename(childThread, 'Race Child');
+
+      coordKernel.emitItem(
+        'call-$childSid',
+        ToolCallItem(
+          kind: ToolKind.other,
+          tool: 'session_new',
+          target: childSid,
+          input: {'text': 'task for $childSid'},
+          output: 'Started: $childSid in repo.',
+          status: ToolStatus.succeeded,
+        ),
+      );
+      coordKernel.finishLastTurn(reply: 'Dispatched.');
+
+      final host = WorkspaceOrchestratorHost(
+        workspace: ws,
+        coordinatorSessionId: coordKernel.sessionId,
+        cwd: '/repo-race',
+        stallDelay: const Duration(seconds: 60),
+      );
+      final runtime = OrchestratorRuntime(
+        host: host,
+        boardStore: store,
+        sessionId: coordKernel.sessionId,
+        cwd: '/repo-race',
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+
+      runtime.enter();
+      final adoptFuture = runtime.adoptHandedMembers();
+      await gate.entered.future;
+
+      // Exit while recordSpawn is blocked on board storage append.
+      runtime.exit();
+      gate.release.complete();
+      await adoptFuture;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Member is recorded once on the board, yet NOT attached while exited.
+      expect(runtime.snapshot.members.length, 1);
+      expect(runtime.snapshot.members.single.sessionId, childSid);
+      expect(host.threadForMember('Race-Child'), isNull);
+      expect(OrchestratorRuntimeRegistry.resolveBySession(childSid), isNull);
+
+      // Re-entering reconciles and attaches the existing adopted member
+      // without creating a duplicate or posting stale turn-end receipts.
+      final eventsBeforeReenter = runtime.events.length;
+      runtime.enter();
+      await runtime.adoptHandedMembers();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(runtime.snapshot.members.length, 1);
+      expect(host.threadForMember('Race-Child'), same(childThread));
+      expect(runtime.events.length, eventsBeforeReenter);
+      expect(runtime.hasRunningMembers, isTrue);
+      expect(runtime.runningMemberCount, 0);
+
+      // When the still-running original in-flight turn completes after
+      // re-enter, the coordinator receives its completion receipt.
+      childKernel.finishLastTurn(reply: 'Race done.');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(
+        runtime.snapshot.messages.any(
+          (m) =>
+              !m.isBrief &&
+              m.text.contains('finished its in-flight turn: Race done.'),
+        ),
+        isTrue,
+      );
+    });
+
+    test('adopted first in-flight turn ending with error or user stop does not post finished receipt', () async {
+      final store = OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      );
+      final spawned = <String, _FakeKernel>{};
+      late KernelDescriptor fakeDesc;
+      var seq = 0;
+      fakeDesc = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.bolt_rounded,
+        description: '',
+        create: (context) {
+          final id = context.resume?.id ?? 'inflight-${++seq}';
+          final k = _FakeKernel(fakeDesc, sessionId: id, syncEvents: true);
+          spawned[id] = k;
+          return k;
+        },
+      );
+
+      final repo = Project('repo', '/repo-inflight-err');
+      final ws = Workspace(kernels: [fakeDesc], projects: [repo]);
+      addTearDown(ws.dispose);
+      final coordThread = ws.startAgent(repo);
+      coordThread.session.send(const ComposerMessage(text: 'coord'));
+      final coordKernel = spawned.values.first;
+      coordKernel.finishLastTurn(reply: 'Ready.');
+
+      final errChild = ws.startAgent(repo);
+      errChild.session.send(const ComposerMessage(text: 'failing child'));
+      final errKernel = spawned.values.last;
+      ws.rename(errChild, 'Err Child');
+
+      final stopChild = ws.startAgent(repo);
+      stopChild.session.send(const ComposerMessage(text: 'stopped child'));
+      final stopKernel = spawned.values.last;
+      ws.rename(stopChild, 'Stop Child');
+
+      for (final sid in [errKernel.sessionId!, stopKernel.sessionId!]) {
+        coordKernel.emitItem(
+          'call-$sid',
+          ToolCallItem(
+            kind: ToolKind.other,
+            tool: 'session_new',
+            target: sid,
+            input: {'text': 'task for $sid'},
+            output: 'Started: $sid in repo.',
+            status: ToolStatus.succeeded,
+          ),
+        );
+      }
+      coordKernel.finishLastTurn(reply: 'Dispatched.');
+
+      final host = WorkspaceOrchestratorHost(
+        workspace: ws,
+        coordinatorSessionId: coordKernel.sessionId,
+        cwd: '/repo-inflight-err',
+        stallDelay: const Duration(seconds: 60),
+      );
+      final runtime = OrchestratorRuntime(
+        host: host,
+        boardStore: store,
+        sessionId: coordKernel.sessionId,
+        cwd: '/repo-inflight-err',
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+
+      runtime.enter();
+      await runtime.adoptHandedMembers();
+
+      // 1. Failing child emits error and finishes its in-flight turn.
+      errKernel.emitError('network failure');
+      errKernel.finishLastTurn(interrupted: true);
+
+      // 2. User stops the second child directly.
+      stopChild.session.stop();
+      stopKernel.finishLastTurn(reply: 'cancelled');
+
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final postTexts = [
+        for (final m in runtime.snapshot.messages)
+          if (!m.isBrief) m.text,
+      ];
+      expect(
+        postTexts.where((t) => t.contains('finished its in-flight turn')),
+        isEmpty,
+      );
+      expect(postTexts.any((t) => t.contains('[error]')), isTrue);
+    });
+
+    test('Issue #1941: cold-start _reviveWorkerThread routes cross-local and '
+        'cross-SSH workers back to original project/host with legacy fallback', () async {
+      final storage = MemoryOrchestratorBoardStorage();
+      final store = OrchestratorBoardStore(storage: storage);
+      final launchedContexts = <String, KernelContext>{};
+      final spawned = <String, _FakeKernel>{};
+      late KernelDescriptor claudeDesc;
+      var seq = 0;
+      claudeDesc = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.bolt_rounded,
+        description: '',
+        create: (context) {
+          final id = context.resume?.id ?? 'revived-${++seq}';
+          launchedContexts[id] = context;
+          final k = _FakeKernel(claudeDesc, sessionId: id, syncEvents: true);
+          spawned[id] = k;
+          return k;
+        },
+      );
+
+      // Seed board.jsonl with cross-local, cross-SSH, cross-SSH-worktree,
+      // and legacy (no projectPath) workers.
+      final writer = OrchestratorRuntime(
+        host: NoopOrchestratorHostDelegate(),
+        boardStore: store,
+        sessionId: 'coord-1941-revive',
+        cwd: '/coord-repo',
+      );
+      await writer.recordSpawn(
+        name: 'local-w',
+        sessionId: 'uuid-local-1',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        projectPath: '/other-repo',
+        brief: 'Cross-local worker',
+      );
+      await writer.recordSpawn(
+        name: 'ssh-w',
+        sessionId: 'uuid-ssh-1',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        projectPath: 'ssh://user@remote/srv/repo',
+        brief: 'Cross-SSH worker',
+      );
+      await writer.recordSpawn(
+        name: 'ssh-wt-w',
+        sessionId: 'uuid-ssh-wt-1',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        projectPath: 'ssh://user@remote/srv/repo',
+        worktreeBranch: 'feat/remote',
+        worktreePath: '/srv/repo-wt',
+        brief: 'Cross-SSH worktree worker',
+      );
+      await writer.recordSpawn(
+        name: 'legacy-w',
+        sessionId: 'uuid-legacy-1',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'Legacy worker without projectPath',
+      );
+      writer.dispose();
+      OrchestratorRuntimeRegistry.clear();
+
+      // Simulate app restart with coordinator on /coord-repo.
+      const coordProj = Project('coord', '/coord-repo');
+      final ws = Workspace(kernels: [claudeDesc], projects: [coordProj]);
+      addTearDown(ws.dispose);
+      final coordThread = ws.startAgent(coordProj);
+      ws.select(coordThread);
+
+      final host = WorkspaceOrchestratorHost(
+        workspace: ws,
+        coordinatorSessionId: 'coord-1941-revive',
+        cwd: '/coord-repo',
+        stallDelay: const Duration(seconds: 60),
+      );
+      final restored = OrchestratorRuntime(
+        host: host,
+        boardStore: store,
+        sessionId: 'coord-1941-revive',
+        cwd: '/coord-repo',
+      );
+      addTearDown(() {
+        restored.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      restored.enter();
+      await restored.loadFromDisk('coord-1941-revive');
+
+      // 1. @mention wakes cross-local worker -> revived in /other-repo.
+      await restored.postMessage(
+        from: orchestratorCoordinatorName,
+        text: '@local-w check build status',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final localThread = host.threadForMember('local-w');
+      expect(localThread, isNotNull);
+      expect(localThread!.project.path, '/other-repo');
+      expect(launchedContexts['uuid-local-1']?.cwd, '/other-repo');
+      expect(launchedContexts['uuid-local-1']?.resume?.cwd, '/other-repo');
+      expect(launchedContexts['uuid-local-1']?.resume?.id, 'uuid-local-1');
+
+      // 2. @mention wakes cross-SSH worker -> revived on ssh://user@remote/srv/repo.
+      await restored.postMessage(
+        from: orchestratorCoordinatorName,
+        text: '@ssh-w check remote logs',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final sshThread = host.threadForMember('ssh-w');
+      expect(sshThread, isNotNull);
+      expect(sshThread!.project.path, 'ssh://user@remote/srv/repo');
+      expect(sshThread.project.host, 'user@remote');
+      expect(launchedContexts['uuid-ssh-1']?.cwd, 'ssh://user@remote/srv/repo');
+      expect(
+        launchedContexts['uuid-ssh-1']?.resume?.cwd,
+        'ssh://user@remote/srv/repo',
+      );
+      expect(launchedContexts['uuid-ssh-1']?.resume?.id, 'uuid-ssh-1');
+
+      // 3. resumeMember wakes cross-SSH worktree worker -> qualified remote worktree cwd.
+      await restored.resumeMember('ssh-wt-w', text: 'continue worktree');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final sshWtThread = host.threadForMember('ssh-wt-w');
+      expect(sshWtThread, isNotNull);
+      expect(sshWtThread!.project.path, 'ssh://user@remote/srv/repo');
+      expect(
+        launchedContexts['uuid-ssh-wt-1']?.cwd,
+        'ssh://user@remote/srv/repo-wt',
+      );
+      expect(
+        launchedContexts['uuid-ssh-wt-1']?.resume?.cwd,
+        'ssh://user@remote/srv/repo-wt',
+      );
+
+      // 4. Legacy worker without projectPath falls back to coordinator project.
+      // Finish one active worker first to free a revive slot if needed.
+      spawned['uuid-local-1']?.finishLastTurn(reply: 'ok');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await restored.postMessage(
+        from: orchestratorCoordinatorName,
+        text: '@legacy-w report status',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final legacyThread = host.threadForMember('legacy-w');
+      expect(legacyThread, isNotNull);
+      expect(legacyThread!.project.path, '/coord-repo');
+      expect(launchedContexts['uuid-legacy-1']?.cwd, '/coord-repo');
+      expect(launchedContexts['uuid-legacy-1']?.resume?.cwd, '/coord-repo');
+    });
+
+    test(
+      'Issue #1941: cross-kernel _spawnReplacementWorker creates replacement '
+      'in original cross-local and cross-SSH project instead of coordinator',
+      () async {
+        final storage = MemoryOrchestratorBoardStorage();
+        final store = OrchestratorBoardStore(storage: storage);
+        final replacementContexts = <(String kernelId, KernelContext ctx)>[];
+        late KernelDescriptor claudeDesc;
+        late KernelDescriptor codexDesc;
+        var seq = 0;
+
+        claudeDesc = KernelDescriptor(
+          id: 'claude-code',
+          label: 'Claude Code',
+          icon: Icons.bolt_rounded,
+          description: '',
+          create: (context) => _FakeKernel(
+            claudeDesc,
+            sessionId: context.resume?.id ?? 'claude-${++seq}',
+            syncEvents: true,
+          ),
+        );
+        codexDesc = KernelDescriptor(
+          id: 'codex',
+          label: 'Codex',
+          icon: Icons.terminal,
+          description: '',
+          create: (context) {
+            replacementContexts.add(('codex', context));
+            return _FakeKernel(
+              codexDesc,
+              sessionId: context.resume?.id ?? 'codex-${++seq}',
+              modelOptions: const [
+                KernelOption('gpt-5.4-codex', 'GPT-5.4 Codex', Icons.code, ''),
+              ],
+              initialModelId: 'gpt-5.4-codex',
+              syncEvents: true,
+            );
+          },
+        );
+
+        const coordProj = Project('coord', '/coord-repo');
+        final ws = Workspace(
+          kernels: [claudeDesc, codexDesc],
+          projects: [coordProj],
+        );
+        addTearDown(ws.dispose);
+        final coordThread = ws.startAgent(coordProj);
+        ws.select(coordThread);
+
+        final host = WorkspaceOrchestratorHost(
+          workspace: ws,
+          coordinatorSessionId: 'coord-1941-replace',
+          cwd: '/coord-repo',
+          stallDelay: const Duration(seconds: 60),
+        );
+        final runtime = OrchestratorRuntime(
+          host: host,
+          boardStore: store,
+          sessionId: 'coord-1941-replace',
+          cwd: '/coord-repo',
+        );
+        addTearDown(() {
+          runtime.dispose();
+          OrchestratorRuntimeRegistry.clear();
+        });
+        runtime.enter();
+
+        await runtime.recordSpawn(
+          name: 'local-w',
+          sessionId: 'orig-local-1',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          projectPath: '/other-repo',
+          brief: 'Cross-local task',
+        );
+        await runtime.recordSpawn(
+          name: 'ssh-w',
+          sessionId: 'orig-ssh-1',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          projectPath: 'ssh://user@remote/srv/repo',
+          brief: 'Cross-SSH task',
+        );
+
+        // Cross-kernel switch for cross-local worker.
+        await runtime.switchMemberModel(
+          nameOrSession: 'local-w',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          reason: 'rate limit failover',
+        );
+        final replacedLocal = host.threadForMember('local-w');
+        expect(replacedLocal, isNotNull);
+        expect(replacedLocal!.project.path, '/other-repo');
+        expect(replacementContexts.last.$1, 'codex');
+        expect(replacementContexts.last.$2.cwd, '/other-repo');
+        expect(
+          runtime.snapshot.memberByNameOrSession('local-w')!.projectPath,
+          '/other-repo',
+        );
+
+        // Cross-kernel switch for cross-SSH worker.
+        await runtime.switchMemberModel(
+          nameOrSession: 'ssh-w',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          reason: 'rate limit failover',
+        );
+        final replacedSsh = host.threadForMember('ssh-w');
+        expect(replacedSsh, isNotNull);
+        expect(replacedSsh!.project.path, 'ssh://user@remote/srv/repo');
+        expect(replacedSsh.project.host, 'user@remote');
+        expect(replacementContexts.last.$1, 'codex');
+        expect(replacementContexts.last.$2.cwd, 'ssh://user@remote/srv/repo');
+        expect(
+          runtime.snapshot.memberByNameOrSession('ssh-w')!.projectPath,
+          'ssh://user@remote/srv/repo',
+        );
+      },
+    );
+  });
+}
+
+class _BlockingBoardStorage extends MemoryOrchestratorBoardStorage {
+  final Completer<void> entered = Completer<void>();
+  final Completer<void> release = Completer<void>();
+  bool _blockedOnce = false;
+
+  @override
+  Future<void> appendLine(String key, String line) async {
+    if (!_blockedOnce && line.contains('"spawn"')) {
+      _blockedOnce = true;
+      entered.complete();
+      await release.future;
+    }
+    await super.appendLine(key, line);
+  }
 }
